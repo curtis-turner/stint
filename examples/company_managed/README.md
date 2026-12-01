@@ -108,11 +108,15 @@ resumes where it stopped.
 ## 9. The control-field guard (automation)
 
 The schema also declares a `ControlFieldGuard` bound to the project with
-`__automation_rule_scheme__`. Because `Severity` is on the create/view
-screens but off the edit screen, it derives as the guard's control field:
-an Automation rule fires when `Severity` changes and puts the previous
-value back if the writer is not in `allowed_writers` — the enforcement the
-cosmetic screen lock needs (the REST API ignores screens on edit).
+`__automation_rule_scheme__`, guarding `Severity` with an explicit
+`fields=` — and `Severity` sits ON the Edit screen: Automation's Edit
+issue action only writes fields the issue's Edit screen exposes, so a
+guard on a field off it cannot restore anything (measured live;
+`stint validate` rejects it). The enforcement against other writers is
+the PermissionScheme's narrow `EDIT_ISSUES` grant, plus the guard: an
+Automation rule fires when `Severity` changes and puts the previous value
+back if the writer is not in `allowed_writers` (the REST API ignores
+screens on edit, so the guard — not the screen — is the control).
 
 Before the guard can apply, the account stint authenticates as must be
 exempt from it. The example allow-lists the group `stint-service-accounts`:

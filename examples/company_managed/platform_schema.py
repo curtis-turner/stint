@@ -3,16 +3,15 @@
 Demonstrates:
 
 - CustomField declarations with select-type options.
-- Screen and ScreenScheme composition, including the restricted-Edit-screen
-  pattern: Severity is on create/view but OFF edit, so regular users cannot
-  change it in the UI.
+- Screen and ScreenScheme composition: Severity is on every screen (it
+  must be on the Edit screen for the guard's restore to work) while the
+  PermissionScheme's EDIT_ISSUES grant is what stops other writers.
 - FieldConfiguration declaration.
 - IssueType with dual role: schema-plane metadata (__alias__, __display_name__,
   __screen_scheme__) and data-plane Pydantic fields (summary, severity, ...).
 - Project with __style__ = "company-managed".
-- The automation layer: a ControlFieldGuard (the detect-and-revert rule the
-  cosmetic screen lock needs) and an AutomationRule from a UI export, bound
-  with __automation_rule_scheme__.
+- The automation layer: a ControlFieldGuard (the detect-and-revert rule) and
+  an AutomationRule from a UI export, bound with __automation_rule_scheme__.
 
 Run `python -m stint.validate` against this module to confirm no internal
 inconsistencies. (CLI not implemented in M0 spike; see tests/test_m0_spike.py.)
@@ -76,10 +75,13 @@ bug_create_screen = Screen(
 bug_edit_screen = Screen(
     alias="bug_edit",
     name="SEC Edit Screen",
-    # Severity is a control field: OFF the edit screen. Regular users see it
-    # on create/view but cannot change it in the UI. The lock is cosmetic for
-    # REST clients (JRACLOUD-98054) — the guard below is the enforcement.
-    fields=["Summary", "Description", "Reporter", "Assignee", root_cause_field, test_text_field_cf],
+    # Every guarded field must sit on the Edit screen: Automation's Edit
+    # issue action only writes fields the issue's Edit screen exposes
+    # (editmeta follows the Edit screen), so a guard on a field OFF it
+    # fires, comments, and never restores (measured live 2026-12-01).
+    # Severity is still "locked" behaviorally — the PermissionScheme's
+    # EDIT_ISSUES grant, not the screen, is what stops other writers.
+    fields=["Summary", "Description", "Reporter", "Assignee", severity_field, root_cause_field, test_text_field_cf],
 )
 
 bug_view_screen = Screen(
@@ -137,15 +139,17 @@ class Bug(IssueType):
 
 # ── Automation: the control-field guard ──────────────────────────────
 # The REST API ignores screens on edit (JRACLOUD-98054), so the screen
-# lock above does not stop a determined writer — the guard is the
-# enforcement: an Automation rule that reverts edits to the derived
-# control fields (create/view minus edit — here, Severity) by anyone
-# outside allowed_writers, then comments on the issue.
+# lock does not stop a determined writer — the guard is the enforcement:
+# an Automation rule that reverts edits to the guarded fields by anyone
+# outside allowed_writers, then comments on the issue. The guarded field
+# is declared explicitly (it sits on the Edit screen — see bug_edit_screen;
+# a field off it cannot be restored by Automation) and Severity gets one
+# rule of its own, since fieldChange carries only the first changed value.
 plat_guard = ControlFieldGuard(
     alias="plat_control_guard",
     name="PLAT: revert control-field edits",
     description="Reverts edits to control fields by non-allowed writers.",
-    # No fields=: the control fields derive from the screens.
+    fields=[severity_field],
     allowed_writers=[
         # The account stint authenticates as (STINT_USER) must be exempt, or
         # apply refuses — the guard would otherwise revert the service's own

@@ -11,10 +11,12 @@ Two declarations:
   Automation UI's `GET rule/{uuid}` export), with tenant ids replaced by
   `{{stint.*}}` references that stint substitutes at apply time.
 - `ControlFieldGuard` — the detect-and-revert rule generated from the
-  schema's control fields and allowed writers. The enforcement layer the
-  restricted-Edit-screen pattern cannot provide (the screen lock is
-  cosmetic for API clients since the override-screen-security
-  deprecation, JRACLOUD-98054).
+  schema's guarded fields and allowed writers. One rule per guarded field
+  (`fieldChange` carries only the first changed value), and every guarded
+  field must sit on the issue's Edit screen (Automation's Edit issue
+  action honors it). The enforcement layer the screen lock cannot provide
+  (the REST API ignores screens on edit since the
+  override-screen-security deprecation, JRACLOUD-98054).
 
 **The escape hatch is capture, not authoring.** The payload file is an
 export of a rule the Automation UI built — edit it, never write one from

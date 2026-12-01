@@ -340,14 +340,24 @@ required set with `--required-permissions`.
 
 ## Automation rules and the control-field guard
 
-Some fields are *control* fields: the schema puts them on the create/view
-screens and keeps them off the edit screen, so regular users cannot change
-them in the UI. On Jira Cloud that lock is cosmetic — since the
-override-screen-security deprecation, the REST API ignores screens on edit
-(JRACLOUD-98054), and anyone holding `EDIT_ISSUES` can write the field
-anyway. The practical control left is detect-and-revert with Jira
-Automation, and stint manages those rules like every other scheme object:
-declared, reflected, diffed, applied, recorded in state by uuid.
+Some fields are *control* fields the automation depends on. On Jira Cloud
+the REST API ignores screens on edit (JRACLOUD-98054), so a screen lock is
+cosmetic and anyone holding `EDIT_ISSUES` can write the field anyway. The
+practical control left is detect-and-revert with Jira Automation, and
+stint manages those rules like every other scheme object: declared,
+reflected, diffed, applied, recorded in state by uuid.
+
+Two hard requirements, both measured live (see
+`notes/automation_api_research.md` section 6):
+
+- **Every guarded field must sit on the Edit screen.** Automation's Edit
+  issue action only writes fields the issue's edit metadata exposes, and
+  editmeta follows the Edit screen — a guard on a field off it fires,
+  comments, and never restores. `stint validate` rejects such guards.
+- **One rule per guarded field.** `fieldChange` carries only the first
+  changed value, so a single rule restoring several fields would write the
+  first change's old value into all of them. stint expands a multi-field
+  guard into one rule per field.
 
 ```python
 from stint import AutomationRule, AutomationRuleScheme, ControlFieldGuard, ProjectRole, User
@@ -355,8 +365,9 @@ from stint import AutomationRule, AutomationRuleScheme, ControlFieldGuard, Proje
 guard = ControlFieldGuard(
     alias="trk_control_guard",
     name="TRK: revert control-field edits",
-    # Default: the control fields derived from the bound project's screens
-    # (create/view minus edit). Pass fields= to add or narrow.
+    # Explicit fields, ON the Edit screen. A multi-field guard expands to
+    # one rule per field (aliases trk_control_guard.<field>).
+    fields=[severity],
     allowed_writers=[User("svc-automation@example.com"), ProjectRole("Administrators")],
     on_violation=["revert", "comment"],  # revert, then note it on the issue
 )
@@ -390,17 +401,33 @@ How the generated guard works:
   native user condition (users, groups, project roles). "Allow rule
   trigger" stays off, so the revert cannot re-trigger the rule; Jira's
   loop detection (10 rapid triggers) is not a substitute.
-- **Revert**: one Edit issue action with one SET operation per guarded
-  field restoring the raw previous value (`{{fieldChange.from}}` — the
-  `changelog` smart value is empty on this trigger; option ids for
-  selects, full previous sets for multi-value fields, accountIds for user
-  fields). The value is a SMART-typed operations entry with the field
-  referenced by id — verified live at ~2s per revert; the NAME reference
-  the Automation UI writes is ambiguous on tenants with duplicate field
-  names (three same-named "Severity" fields break UI-built rules). The
-  `advancedFields` form saves but the action silently never executes on
-  this build. Notifications are off, so the bad value does not page
-  watchers twice. Then the optional comment, mentioning the initiator.
+- **Revert**: one Edit issue action restoring the guarded field's previous
+  value, keyed by field type (each verified against a live tenant; see
+  `scripts/live_gate_022.py`):
+  - id-backed fields (selects, user, version, group) restore the raw
+    `{{fieldChange.from}}` as a SMART-typed operations entry — ~2s per
+    revert. The `changelog` smart value is empty on this trigger.
+  - string-backed fields (text, textarea, url, number; the system
+    summary/description) restore `{{fieldChange.fromString}}` as a bare
+    string: their raw `from` is EMPTY, and a restore from it wipes the
+    field while the rule reports success (the 0.21.0 form did exactly
+    that — data loss reported as success).
+  - labels restore through the Edit action's advancedFields
+    (`{{fieldChange.fromString.split(" ").asJsonStringArray}}`): no
+    operation form restores labels (rejected at create, or accepted and
+    silently dead at runtime). The advancedFields form is build-
+    dependent — it restored live on one tenant and silently no-ops on
+    another — so pin a labels guard per tenant with
+    `scripts/probe_text_labels_restore.py`.
+  - system fields always carry `fieldType` (its absence answers 500).
+  The field is referenced by id everywhere — the NAME reference the
+  Automation UI writes is ambiguous on tenants with duplicate field names
+  (three same-named "Severity" fields break UI-built rules). Notifications
+  are off, so the bad value does not page watchers twice (and the actor
+  needs `ADMINISTER_PROJECTS` to suppress them). Then the optional
+  comment, naming the field and the initiator — the comment is NOT proof
+  the restore landed (Automation reports a skipped-field edit as
+  "successful"); the rule's audit log is.
 
 The revert happens after the fact: the bad value exists for seconds, and
 both changes appear in history, webhooks, and notifications. Automation
@@ -411,7 +438,10 @@ Cross-cutting rule: **never let the guard fight the service.** The
 authenticated account (the service account) must be among the guard's
 `allowed_writers` — `stint validate` flags it and the ops refuse to apply
 a guard that would revert the service's own writes (escape with
-`--allow-lockout`). The rule's actor is always allowed.
+`--allow-lockout`). A `ProjectRole` writer exempts the account once its
+membership in that role on the bound project is verifiable at apply time;
+when no project id is resolvable yet, roles never exempt and the error
+says so. The rule's actor is always allowed.
 
 Diff and apply behavior, same rules as the other scheme families:
 adoption by exact name (or uuid from state) never rewrites; the payload
@@ -458,14 +488,19 @@ editable field, UI and API alike), so detect-and-revert is the only
 control. The runnable version lives in
 [`examples/team_managed/vuln_management.py`](https://github.com/curtis-turner/stint/tree/main/examples/team_managed).
 
-`engine.check` uses the guard to split the cosmetic-lock warning: control
-fields with no enabled guard covering them warn as before, covered fields
-report as info naming the rule, and a drifted guard (disabled in Jira,
-fields no longer matching the screens, or an allow-list that no longer
-includes the authenticated account) warns. `engine.audit_control_fields`
-accepts the guard as the allow-list source and classifies each
-out-of-band write as reverted (a restore followed) or unreverted — the
-ones a service should alert on.
+`engine.check` uses the guard to split the cosmetic-lock warning: fields
+locked off the Edit screen with no guard protecting them warn as before,
+guard-protected fields report as info naming the rules, and a drifted
+guard (disabled in Jira, missing from state or Jira, or an allow-list
+that no longer includes the authenticated account) warns. `engine.check`
+additionally verifies each applied guard can actually restore: it errors
+when a guarded field is off the live Edit screen, and warns when the
+rule's actor cannot reach the issues (missing `BROWSE_PROJECTS`/
+`EDIT_ISSUES`, not a member of the default security level, or lacking
+`ADMINISTER_PROJECTS` while notifications are off).
+`engine.audit_control_fields` accepts the guard as the allow-list source
+and classifies each out-of-band write as reverted (a restore followed) or
+unreverted — the ones a service should alert on.
 
 ## Validation and the registry
 

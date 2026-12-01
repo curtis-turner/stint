@@ -4,6 +4,87 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **ControlFieldGuard data corruption on multi-field guards.** The
+  generated rule was one Edit action with one SET per guarded field, every
+  operation restoring `{{fieldChange.from}}` — but `fieldChange` carries
+  only the FIRST changed field, so editing one guarded field overwrote
+  every other guarded field with that change's old value. A guard is now
+  one rule per guarded field: aliases `<guard>.<field>` (single-field
+  guards keep the plain alias and name), rule names suffixed with the
+  field. Guards spanning several rules check their state entries per
+  alias, and `stint validate`/`engine.check` reject a guard whose fields
+  are off the bound Edit screen (the restore cannot run there).
+- **Guard restore wiped text and labels fields.** `fieldChange.from` is
+  EMPTY for string-backed fields (text, textarea, url, number, and the
+  system summary/description) — a restore "SET field = from" wrote an
+  empty value, wiped the field, and the rule reported success. Those
+  fields now restore from `{{fieldChange.fromString}}`; id-backed fields
+  (select, user, version, group) keep the raw `from`. The text round
+  trip is verified live: a violating write restored to its previous
+  value in ~3s.
+- **Guard restore rejected for text, labels, and system fields.** The
+  value shape the rule API accepts depends on the field type (probed
+  live on 2026-11-30/12-01 and again 2026-12-01): string-backed fields
+  take a **bare string** value with `fieldType` kept (the SMART object
+  is rejected there with the generic type-mismatch 400); system fields
+  always need `fieldType` set to their own id (its absence answers 500).
+  Labels never restore through an operation — every operation form is
+  rejected at create or silently dead at runtime — so labels restore
+  through the Edit action's advancedFields
+  (`{{fieldChange.fromString.split(" ").asJsonStringArray}}`), the only
+  form accepted everywhere. That form is build-dependent: it restored
+  live on the second report's tenant and silently no-ops on the probe
+  tenant, so a labels guard must be pinned per tenant with
+  `scripts/probe_text_labels_restore.py` before it is trusted (no form
+  corrupts the field). The live acceptance gate for the shapes is
+  `scripts/live_gate_022.py`.
+- **Expired API token read as "No Jira user found for email ...".** An
+  expired/revoked token makes Jira Cloud run requests anonymously instead
+  of 401-ing, so user searches return `[]` and the error blamed the
+  address. An empty search now probes `GET /myself`; a 401 or an
+  identity-less answer fails with "credentials rejected (token expired or
+  revoked?)" before any resolution.
+- **4xx error messages hid the rejected field pointer.** Jira's error
+  bodies carry per-field pointers (`{"errors": [{"title": ..., "field":
+  "component:..."}]}`) that the 200-character message cut swallowed — the
+  report needed a wrapper printing `TransportError.body` to find which
+  component a 400 named. Error messages now extract and print the
+  pointers (the full body stays on the exception unchanged).
+- **The rule diff ignored a declared actor change** (the payload
+  normalizer drops `actor`, the ops own it): changing a declared guard's
+  actor produced "no changes" and only a hand-written migration could
+  re-send it. The diff now compares the declared actor (resolved through
+  member params) against the reflected `actor.actor` accountId and emits
+  an update on drift. An undeclared actor (the A4J app account) is not
+  resolvable offline and stays out of the comparison.
+- **Latency quoted two ways**: the guard's "select restore lands in
+  ~58s" comment (a one-off measurement) contradicted the "~2s per revert"
+  the changelog and live gate report; comments now all say ~2s.
+
+### Changed
+
+- **Control fields come from the guards when guards exist.** Once guard
+  fields sit on the Edit screen (the only restorable arrangement), the
+  create/view-minus-edit derivation finds nothing: `audit_control_fields`
+  and `engine.check` now take the guarded space from the declared guards'
+  explicit `fields` (the union) and fall back to the screen derivation
+  only for projects without explicit guards. The cosmetic-lock warning
+  still keys on the screen derivation — it is about the screens.
+- **The allowed-writer check verifies ProjectRole membership.** A guard
+  whose `allowed_writers` is a ProjectRole always needed
+  `--allow-lockout`, even when the authenticated account was in that
+  role. When a bound project's id is resolvable from state, the check
+  evaluates role membership; the error names the limitation when roles
+  cannot be verified yet.
+- **Autogenerate emits screen-field adds.** Declared fields missing from
+  a reflected screen now emit `add_screen_tab_field` (adds only — moving
+  a guarded field onto an existing Edit screen no longer needs a
+  hand-written migration; the warning covers removals, which no op emits).
+
 ## [0.21.0] - 2026-11-27
 
 ### Added
