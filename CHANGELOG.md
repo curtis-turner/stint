@@ -15,9 +15,12 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   every other guarded field with that change's old value. A guard is now
   one rule per guarded field: aliases `<guard>.<field>` (single-field
   guards keep the plain alias and name), rule names suffixed with the
-  field. Guards spanning several rules check their state entries per
-  alias, and `stint validate`/`engine.check` reject a guard whose fields
-  are off the bound Edit screen (the restore cannot run there).
+  field. Verified live: one edit changing two guarded fields
+  simultaneously fires both per-field rules, and each restores its own
+  field to its own previous value in ~3s. Guards spanning several rules
+  check their state entries per alias, and `stint
+  validate`/`engine.check` reject a guard whose fields are off the bound
+  Edit screen (the restore cannot run there).
 - **Guard restore wiped text and labels fields.** `fieldChange.from` is
   EMPTY for string-backed fields (text, textarea, url, number, and the
   system summary/description) — a restore "SET field = from" wrote an

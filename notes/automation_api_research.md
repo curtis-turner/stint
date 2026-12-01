@@ -421,6 +421,16 @@ Against cumulusec.atlassian.net (project SEC, id 10100):
   BROWSE/EDIT/ADMINISTER on the probe project.
 - **Phase 4 (live revert)**: PASS — the select guard restored the
   violating write in ~4s (changelog authored by "Automation for Jira").
+- **Multi-field edit, one rule per field** (scripts/
+  probe_multi_field_edit.py): PASS — ONE edit changing two guarded
+  fields simultaneously fired BOTH per-field rules, and each restored
+  its OWN field to its own previous value in ~3s (a: violation-a →
+  orig-a; b: violation-b → orig-b). The event-global-fieldChange
+  corruption risk did not materialize: each rule's ``fieldChange`` is
+  scoped to the field whose change fired it. (First probe run looked
+  like a failure — the rules restored correctly ~2s after the
+  violation while the probe's poll loop, `all(restored.values())` over
+  an empty dict, never ran and deleted the rules mid-flight.)
 - **Text E2E** (scripts/probe_text_labels_restore.py): PASS — a violating
   text write restored to the pre-set value in ~3s.
 - **Labels E2E**: FAIL on this build — see 6c (no form restores).
