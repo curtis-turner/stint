@@ -742,84 +742,143 @@ def build_desired_snapshot(
         for rule in scheme.rules:
             if rule.alias not in scope.automation_rules:
                 continue
-            desired.automation_rules[rule.alias] = automation_rule_record(
+            for record in automation_rule_records(
                 rule,
                 bound_projects=bound_projects,
                 proj_cls=(scope.projects.get(bound_projects[0]) if bound_projects else None),
-            )
+            ):
+                desired.automation_rules[record.alias] = record
 
     return desired
 
 
-def automation_rule_record(
+def automation_rule_records(
     rule: Any,
     *,
     bound_projects: tuple[str, ...],
     proj_cls: Any = None,
-) -> DesiredAutomationRule:
-    """One declared rule (``AutomationRule`` or ``ControlFieldGuard``) as a
-    desired record: payload with placeholders intact plus the ref specs the
-    ops resolve at apply time.
+) -> list[DesiredAutomationRule]:
+    """Every desired rule one declared rule expands to.
 
-    A guard's payload is generated here: explicit ``fields=`` win; without
-    them the control fields derive from the bound project's screens
-    (create/view minus edit — the restricted-Edit-screen pattern). The
-    team-managed path passes ``proj_cls=None`` (no screens exist there;
-    declaration validation already required explicit fields).
+    An ``AutomationRule`` is one record. A ``ControlFieldGuard`` expands to
+    ONE record per guarded field (aliases ``<guard>.<field>`` when the
+    guard covers several fields — ``fieldChange`` carries only the first
+    changed value, so one rule restoring N fields corrupts N-1 of them);
+    a single-field guard keeps the guard's own alias and name.
     """
-    if getattr(rule, "is_guard", False):
-        from stint.audit import declared_control_fields
+    if not getattr(rule, "is_guard", False):
+        return [
+            DesiredAutomationRule(
+                alias=rule.alias,
+                name=rule.name or rule.alias,
+                description=rule.description or "",
+                payload=dict(rule.payload_data),
+                refs=tuple(rule.ref_specs()),
+                enabled=rule.enabled,
+                is_guard=False,
+                allowed_writers=(),
+                scope_projects=bound_projects,
+                actor=rule.actor.value if rule.actor else None,
+            )
+        ]
+    return _guard_rule_records(rule, bound_projects=bound_projects, proj_cls=proj_cls)
 
-        fields: list[Any]
-        if rule.fields is not None:
-            if not rule.fields:
-                raise RegistryError(
-                    f"ControlFieldGuard {rule.alias!r}: fields= is empty — pass at "
-                    f"least one field, or omit fields= to derive the control fields."
-                )
-            fields = list(rule.fields)
-        elif proj_cls is not None:
-            derived = declared_control_fields(proj_cls)
-            ref_keys = [k for keys in derived.values() for k in keys]
-            if not ref_keys:
-                raise RegistryError(
-                    f"ControlFieldGuard {rule.alias!r}: the bound project "
-                    f"{bound_projects[0]!r} derives no control fields (its "
-                    f"declared Edit screen is not narrower than create/view) — "
-                    f"there is nothing for the guard to protect. Pass fields= "
-                    f"or check the screen declarations."
-                )
-            fields = [_field_ref_for_key(key) for key in ref_keys]
-        else:
-            rule.field_refs()  # raises with the actionable error
-            fields = []  # unreachable
-        payload = rule.build_payload(fields)
-        # Refs cover every placeholder the payload carries: the guarded
-        # custom fields ({{stint.field.<alias>}}) and the allowed writers
-        # ({{stint.user|group|role.writerN}}). System fields are inlined
-        # (no placeholder, no ref).
-        field_ref_specs = [(f_obj.alias, "field", f_obj.alias) for f_obj in fields if isinstance(f_obj, CustomField)]
-        return DesiredAutomationRule(
-            alias=rule.alias,
-            name=rule.name or rule.alias,
-            description=rule.description or "",
-            payload=payload,
-            refs=tuple(field_ref_specs) + tuple(rule.writer_specs()),
-            enabled=rule.enabled,
-            is_guard=True,
-            allowed_writers=tuple((kind, declared) for _name, kind, declared in rule.writer_specs()),
-            scope_projects=bound_projects,
-            actor=rule.actor.value if rule.actor else None,
+
+def _guard_rule_records(
+    rule: Any,
+    *,
+    bound_projects: tuple[str, ...],
+    proj_cls: Any = None,
+) -> list[DesiredAutomationRule]:
+    """A ``ControlFieldGuard`` as one desired rule per guarded field.
+
+    Explicit ``fields=`` win; without them the control fields derive from
+    the bound project's screens (create/view minus edit — the
+    restricted-Edit-screen pattern; a field off the Edit screen cannot be
+    restored by Automation's Edit action, which ``stint validate`` calls
+    out). The team-managed path passes ``proj_cls=None`` (no screens exist
+    there; declaration validation already required explicit fields).
+    Derived keys dedupe while keeping order — two issue types sharing one
+    ScreenScheme would otherwise list the same fields twice.
+    """
+    from stint.audit import declared_control_fields
+
+    fields: list[Any]
+    if rule.fields is not None:
+        if not rule.fields:
+            raise RegistryError(
+                f"ControlFieldGuard {rule.alias!r}: fields= is empty — pass at "
+                f"least one field, or omit fields= to derive the control fields."
+            )
+        fields = list(rule.fields)
+    elif proj_cls is not None:
+        derived = declared_control_fields(proj_cls)
+        seen: set[str] = set()
+        ref_keys: list[str] = []
+        for keys in derived.values():
+            for key in keys:
+                if key not in seen:
+                    seen.add(key)
+                    ref_keys.append(key)
+        if not ref_keys:
+            raise RegistryError(
+                f"ControlFieldGuard {rule.alias!r}: the bound project "
+                f"{bound_projects[0]!r} derives no control fields (its "
+                f"declared Edit screen is not narrower than create/view) — "
+                f"there is nothing for the guard to protect. Pass fields= "
+                f"or check the screen declarations."
+            )
+        fields = [_field_ref_for_key(key) for key in ref_keys]
+    else:
+        rule.field_refs()  # raises with the actionable error
+        fields = []  # unreachable
+
+    if len(fields) == 1:
+        return [
+            _guard_rule_record(
+                rule, fields[0], alias=rule.alias, name=rule.name or rule.alias, bound_projects=bound_projects
+            )
+        ]
+
+    records: list[DesiredAutomationRule] = []
+    for field_obj in fields:
+        key = field_obj.alias if isinstance(field_obj, CustomField) else str(field_obj)
+        records.append(
+            _guard_rule_record(
+                rule,
+                field_obj,
+                alias=f"{rule.alias}.{key}",
+                name=f"{rule.name or rule.alias} ({key})",
+                bound_projects=bound_projects,
+            )
         )
+    return records
+
+
+def _guard_rule_record(
+    rule: Any,
+    field_obj: Any,
+    *,
+    alias: str,
+    name: str,
+    bound_projects: tuple[str, ...],
+) -> DesiredAutomationRule:
+    """One per-field desired rule from a ``ControlFieldGuard``."""
+    payload = rule.build_payload([field_obj])
+    # Refs cover every placeholder the payload carries: the guarded
+    # custom field ({{stint.field.<alias>}}) and the allowed writers
+    # ({{stint.user|group|role.writerN}}). System fields are inlined
+    # (no placeholder, no ref).
+    field_ref_specs = [(field_obj.alias, "field", field_obj.alias)] if isinstance(field_obj, CustomField) else []
     return DesiredAutomationRule(
-        alias=rule.alias,
-        name=rule.name or rule.alias,
+        alias=alias,
+        name=name,
         description=rule.description or "",
-        payload=dict(rule.payload_data),
-        refs=tuple(rule.ref_specs()),
+        payload=payload,
+        refs=tuple(field_ref_specs) + tuple(rule.writer_specs()),
         enabled=rule.enabled,
-        is_guard=False,
-        allowed_writers=(),
+        is_guard=True,
+        allowed_writers=tuple((kind, declared) for _name, kind, declared in rule.writer_specs()),
         scope_projects=bound_projects,
         actor=rule.actor.value if rule.actor else None,
     )

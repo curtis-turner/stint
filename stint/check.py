@@ -24,13 +24,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from stint.exceptions import ConfigurationError
+from stint.exceptions import ConfigurationError, StintError
 from stint.fields import (
     CheckboxesField,
     CustomField,
     MultiSelectField,
     RadioButtonsField,
     SelectField,
+    jira_system_field_id,
 )
 
 if TYPE_CHECKING:
@@ -98,6 +99,7 @@ async def check_project(engine: Engine, project_cls: type[Project], state: State
     await _check_roles(dialect, project_cls, state, snapshot, report)
     await _check_permission_scheme(dialect, project_cls, state, snapshot, report)
     await _check_screen_lock_coverage(dialect, project_cls, state, snapshot, report)
+    await _check_guards(dialect, project_cls, state, snapshot, report)
     await _check_workflows(dialect, project_cls, state, snapshot, report)
     return report
 
@@ -162,18 +164,33 @@ async def _check_screen_lock_coverage(
     that to every licensed user. The practical control is detect-and-revert
     with an automation guard, so the warning splits three ways:
 
-    - **Uncovered** — control fields are UI-locked, ``EDIT_ISSUES`` is
-      wide, and no enabled guard covers them. The original warning.
-    - **Covered** — a guard covers them. An info line naming the rule.
-    - **Drift** — the guard is disabled, its fields no longer match the
-      derived control fields, or its allow-list no longer includes the
-      authenticated account. A warning per cause.
-    """
-    from stint.audit import allowed_writer_checker, declared_control_fields
+    - **Uncovered** — screen-locked fields (create/view minus edit) with
+      ``EDIT_ISSUES`` wide and no guard protecting them. The original
+      warning.
+    - **Covered** — the guards' fields cover the locked set (guards may
+      cover MORE than the locked set: their fields sit on the Edit screen
+      so Automation's restore can write them). An info line naming the
+      rules.
+    - **Drift** — a guard is disabled, its rules are missing from state or
+      Jira, or its allow-list no longer includes the authenticated
+      account. A warning per cause.
 
-    control = declared_control_fields(project_cls)
-    if not control:
-        return
+    The guard's field space is its declared ``fields`` (explicit) — the
+    fields a guard can actually restore, on the Edit screen by
+    construction. The screen-locked set stays the create/view-minus-edit
+    derivation: that warning is about the SCREENS, and it only fires for
+    locked fields no guard protects.
+    """
+    from stint.audit import (
+        allowed_writer_checker,
+        control_fields_for_project,
+        declared_control_fields,
+        declared_guards,
+        guard_rule_aliases,
+    )
+
+    locked = declared_control_fields(project_cls)
+    fields = sorted({name for names in locked.values() for name in names})
     proj_snap = snapshot.projects.get(project_cls.__key__)
     if proj_snap is None:
         return
@@ -197,45 +214,38 @@ async def _check_screen_lock_coverage(
             return f"application role {g.holder_parameter!r}" if g.holder_parameter else "any logged-in user"
         return f"{g.holder_type} {g.holder_parameter!r}".strip()
 
-    fields = sorted({name for names in control.values() for name in names})
-    scheme = getattr(project_cls, "__automation_rule_scheme__", None)
-    guards = (
-        [rule for rule in (getattr(scheme, "rules", None) or ()) if getattr(rule, "is_guard", False)] if scheme else []
-    )
-
+    guards = declared_guards(project_cls)
     covered: set[str] = set()
     account_id: str | None = None
     for guard in guards:
         guard_fields = set(_guard_field_refs(guard, project_cls))
         if not guard_fields:
             continue  # nothing derivable yet; the diff will surface it
-        mapping = state.automation_rules.get(guard.alias)
-        if mapping is None:
+        # A multi-field guard is one rule per field under suffixed aliases
+        # (mirroring autogen.desired); check every alias it applies under.
+        missing_rules: list[str] = []
+        rule_states: list[str] = []
+        for rule_alias in guard_rule_aliases(guard, project_cls):
+            mapping = state.automation_rules.get(rule_alias)
+            if mapping is None:
+                missing_rules.append(rule_alias)
+                continue
+            rule_snap = snapshot.automation_rules.get(mapping.id)
+            if rule_snap is None:
+                missing_rules.append(f"{rule_alias} (uuid {mapping.id!r} not in Jira)")
+                continue
+            rule_states.append(rule_snap.state)
+        if missing_rules:
             report.warnings.append(
-                f"project {report.project}: guard {guard.alias!r} is not applied yet (not in "
-                f"state) — control field(s) {sorted(guard_fields)} are UI-locked only and "
+                f"project {report.project}: guard {guard.alias!r} is not fully applied "
+                f"(missing: {missing_rules}) — guarded field(s) {sorted(guard_fields)} are "
                 f"editable through the REST API by anyone holding EDIT_ISSUES."
             )
             continue
-        rule_snap = snapshot.automation_rules.get(mapping.id)
-        if rule_snap is None:
+        if any(state_ == "DISABLED" for state_ in rule_states):
             report.warnings.append(
-                f"project {report.project}: guard {guard.alias!r} is in state (uuid "
-                f"{mapping.id!r}) but Jira has no such rule (out-of-band delete?) — control "
-                f"field(s) {sorted(guard_fields)} are unprotected."
-            )
-            continue
-        if rule_snap.state == "DISABLED":
-            report.warnings.append(
-                f"project {report.project}: guard {guard.alias!r} is disabled in Jira — control "
-                f"field(s) {sorted(guard_fields)} are unprotected until it is enabled."
-            )
-            continue
-        if guard_fields != set(fields):
-            report.warnings.append(
-                f"project {report.project}: guard {guard.alias!r} covers {sorted(guard_fields)} "
-                f"but the derived control fields are {fields} (a screen change moved a "
-                f"field?) — regenerate and reapply the guard."
+                f"project {report.project}: guard {guard.alias!r} has a disabled rule in Jira — "
+                f"guarded field(s) {sorted(guard_fields)} are unprotected until every rule is enabled."
             )
             continue
         if account_id is None:
@@ -254,8 +264,9 @@ async def _check_screen_lock_coverage(
     if guards and covered and not uncovered:
         guard_names = ", ".join(repr(guard.name) for guard in guards)
         report.infos.append(
-            f"project {report.project}: control field(s) {fields} are covered by automation "
-            f"guard rule(s) {guard_names} (edits by non-allowed writers are reverted)."
+            f"project {report.project}: control field(s) {sorted(covered)} are covered by automation "
+            f"guard rule(s) {guard_names} (edits by non-allowed writers are reverted); the audit "
+            f"space is the guards' fields ({', '.join(sorted(control_fields_for_project(project_cls)))})."
         )
         return
     if not uncovered:
@@ -269,6 +280,167 @@ async def _check_screen_lock_coverage(
         f"or declare a ControlFieldGuard; the restricted Edit screen is cosmetic for "
         f"API clients."
     )
+
+
+async def _check_guards(
+    dialect: Any,
+    project_cls: type[Project],
+    state: Any,
+    snapshot: Any,
+    report: CheckReport,
+) -> None:
+    """Runtime health of applied guards: can each rule actually restore?
+
+    Two failure modes the rule API reports as healthy (measured live
+    2026-12-01, both silent until the rule's audit log was opened):
+
+    - **Field off the Edit screen** — Automation's Edit issue action only
+      writes fields the issue's edit metadata exposes, and editmeta
+      follows the Edit screen. An error per guard field absent from the
+      live Edit screen of any issuetype on the project (the guard fires,
+      comments, and never restores).
+    - **Actor cannot reach the issues** — the rule actor (declared, or
+      Jira's "Automation for Jira" app account) must hold
+      ``BROWSE_PROJECTS``/``EDIT_ISSUES``, be a member of the project's
+      default security level when one is stamped, and hold
+      ``ADMINISTER_PROJECTS`` (the generated restore runs with
+      notifications off, and suppressing them needs project admin). A
+      warning per missing piece — the guard is then a silent no-op.
+    """
+    from stint.audit import declared_guards, guard_rule_aliases
+    from stint.fields import CustomField
+
+    proj_snap = snapshot.projects.get(project_cls.__key__)
+    if proj_snap is None:
+        return  # project existence already reported
+    guards = [g for g in declared_guards(project_cls) if g.fields is not None]
+    if not guards:
+        return
+    edit_fields_by_issue_type = _live_edit_screen_fields(snapshot, proj_snap, state)
+    security_scheme = snapshot.security_schemes.get(proj_snap.issue_security_scheme_id or "")
+
+    for guard in guards:
+        applied = any(alias in state.automation_rules for alias in guard_rule_aliases(guard, project_cls))
+        if not applied:
+            continue  # the diff will create the rule(s); runtime checks apply once it exists
+        field_ids: dict[str, str] = {}
+        for ref in guard.fields:
+            mapping = state.custom_fields.get(ref.alias) if isinstance(ref, CustomField) else None
+            field_ids[ref.alias if isinstance(ref, CustomField) else str(ref)] = (
+                mapping.id if mapping is not None else jira_system_field_id(str(ref))
+            )
+        if edit_fields_by_issue_type:
+            for label, live_fields in sorted(edit_fields_by_issue_type.items()):
+                off_screen = sorted(key for key, fid in field_ids.items() if fid not in live_fields)
+                if off_screen:
+                    report.errors.append(
+                        f"project {report.project}: guard {guard.alias!r} guards {off_screen}, "
+                        f"which are not on the live Edit screen of issuetype {label!r}. "
+                        f"Automation's Edit issue action only writes fields the issue's Edit "
+                        f"screen exposes — the guard fires, comments, and never restores (its "
+                        f"audit log shows the field ignored). Add the field(s) to the Edit "
+                        f"screen or drop them from the guard."
+                    )
+        try:
+            actor_id: str | None = (
+                await dialect.resolve_user(guard.actor.value)
+                if guard.actor
+                else (await dialect.find_automation_actor_id())
+            )
+        except ConfigurationError as exc:
+            report.warnings.append(f"project {report.project}: cannot resolve guard {guard.alias!r}'s actor: {exc}")
+            continue
+        except StintError as exc:
+            report.warnings.append(f"project {report.project}: cannot find guard {guard.alias!r}'s actor: {exc}")
+            continue
+        if security_scheme is not None:
+            default_level = next(
+                (lvl for lvl in security_scheme.levels if lvl.id == (security_scheme.default_security_level_id or "")),
+                None,
+            ) or next((lvl for lvl in security_scheme.levels if lvl.is_default), None)
+            if default_level is not None:
+                member_user_ids = {m.parameter for m in default_level.members if m.type == "user" and m.parameter}
+                member_groups = {m.parameter for m in default_level.members if m.type == "group" and m.parameter}
+                ok = actor_id in member_user_ids
+                if not ok and member_groups:
+                    try:
+                        ok = bool(await dialect.user_groups(actor_id) & member_groups)
+                    except StintError:
+                        ok = False
+                if not ok:
+                    report.warnings.append(
+                        f"project {report.project}: guard {guard.alias!r} actor ({actor_id}) is not a "
+                        f"member of the project's default security level ({default_level.name!r}) — the "
+                        f"actor cannot see the issues it is supposed to revert, so the guard never "
+                        f"fires (audit log: \"The flow actor doesn't have permission to view the "
+                        f'event that triggered this flow"). Add the actor to the level or declare '
+                        f"actor=User(...) with a member."
+                    )
+        perms = await dialect.user_project_permissions(
+            actor_id, proj_snap.id, ["BROWSE_PROJECTS", "EDIT_ISSUES", "ADMINISTER_PROJECTS"]
+        )
+        if perms is None:
+            report.infos.append(
+                f"project {report.project}: guard {guard.alias!r} actor permissions could not be "
+                f"verified (the /permissions/check endpoint is not usable for this account)."
+            )
+            continue
+        missing = sorted(key for key, has in perms.items() if not has)
+        if "BROWSE_PROJECTS" in missing or "EDIT_ISSUES" in missing:
+            report.warnings.append(
+                f"project {report.project}: guard {guard.alias!r} actor ({actor_id}) lacks "
+                f"{[m for m in missing if m in ('BROWSE_PROJECTS', 'EDIT_ISSUES')]} — it cannot see "
+                f"or edit the issues, so the guard never restores."
+            )
+        if "ADMINISTER_PROJECTS" in missing:
+            report.warnings.append(
+                f"project {report.project}: guard {guard.alias!r} actor ({actor_id}) lacks "
+                f"ADMINISTER_PROJECTS — the generated restore runs with notifications off, and "
+                f'Jira only lets a project admin suppress them (audit log: "To discard the user '
+                f'notification either admin or project admin permissions are required"). Give '
+                f"the actor project admin or accept watcher notifications."
+            )
+
+
+def _live_edit_screen_fields(
+    snapshot: Any,
+    proj_snap: Any,
+    state: Any,
+) -> dict[str, set[str]]:
+    """issuetype label -> the field ids on its live Edit screen.
+
+    Resolved through the reflected chain: the project's issue-type screen
+    scheme, its per-issuetype screen-scheme mappings, each mapped screen
+    scheme's "edit" screen, and that screen's tabs. Empty when any link is
+    missing (a project on the global defaults has nothing to compare
+    against here).
+    """
+    itss_id = proj_snap.issuetype_screen_scheme_id or ""
+    itss = snapshot.issuetype_screen_schemes.get(itss_id) if itss_id else None
+    if itss is None:
+        return {}
+    label_by_id: dict[str, str] = {}
+    for _alias, mapping in (state.issuetypes or {}).items():
+        snap = snapshot.issuetypes.get(mapping.id)
+        if snap is not None:
+            label_by_id[mapping.id] = snap.name
+    out: dict[str, set[str]] = {}
+    for m in itss.mappings:
+        screen_scheme = snapshot.screen_schemes.get(m.screen_scheme_id)
+        if screen_scheme is None:
+            continue
+        edit_screen_id = screen_scheme.mappings.get("edit")
+        if not edit_screen_id:
+            continue
+        screen = snapshot.screens.get(edit_screen_id)
+        if screen is None:
+            continue
+        label = "default" if m.issuetype_id == "default" else label_by_id.get(m.issuetype_id, m.issuetype_id)
+        fields: set[str] = set()
+        for tab in screen.tabs:
+            fields.update(tab.fields)
+        out[label] = fields
+    return out
 
 
 def _guard_field_refs(guard: Any, project_cls: type[Project]) -> list[str]:

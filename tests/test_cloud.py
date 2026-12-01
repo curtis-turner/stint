@@ -904,6 +904,43 @@ async def test_transport_error_carries_full_body_and_truncated_message():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_error_message_names_the_rejected_field_pointer():
+    """Jira's 4xx bodies carry per-field pointers (the rule-management API
+    answers {"errors": [{"title": ..., "field": "component:..."}]}). A raw
+    200-char cut hid the pointer that names the rejected component — the
+    report needed a wrapper printing TransportError.body to find it. The
+    message now extracts the pointers."""
+    from stint.exceptions import TransportError
+
+    respx.post(f"{CLOUD_ROOT}/anything").mock(
+        return_value=httpx.Response(
+            400,
+            json={
+                "errors": [
+                    {
+                        "id": "e1",
+                        "status": 400,
+                        "code": "FIELD_TYPE_MISMATCH",
+                        "title": "It looks like this field's type doesn't match the type in your Jira instance.",
+                        "field": "component:__NEW__ACTION__x.customfield_12084",
+                    }
+                ]
+            },
+        ),
+    )
+    engine = _cloud_engine()
+    try:
+        with pytest.raises(TransportError) as exc_info:
+            await engine.dialect.client.post_json(f"{CLOUD_ROOT}/anything", json={})
+    finally:
+        await engine.close()
+    message = str(exc_info.value)
+    assert "component:__NEW__ACTION__x.customfield_12084" in message
+    assert "field's type doesn't match" in message
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_add_screen_tab_field_tolerates_already_exists_400():
     """Re-running a partially applied migration hits "The field with id
     summary already exists on the screen." for every field the first run

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from stint.autogen.desired import DesiredAutomationRule, automation_rule_record
+from stint.autogen.desired import DesiredAutomationRule, automation_rule_records
 from stint.dialects.jira.tmp.types import tmp_type_key_for
 from stint.fields import CustomField
 from stint.registry import registry as default_registry
@@ -140,5 +140,6 @@ def build_tmp_desired(project_cls: type[Project]) -> TmpDesired:
     scheme = getattr(project_cls, "__automation_rule_scheme__", None)
     if scheme is not None:
         for rule in scheme.rules:
-            automation_rules[rule.alias] = automation_rule_record(rule, bound_projects=(project_key,), proj_cls=None)
+            for record in automation_rule_records(rule, bound_projects=(project_key,), proj_cls=None):
+                automation_rules[record.alias] = record
     return TmpDesired(project_key=project_key, fields=fields, worktypes=worktypes, automation_rules=automation_rules)

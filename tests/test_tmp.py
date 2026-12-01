@@ -599,7 +599,7 @@ def test_tmp_desired_carries_automation_rules():
 def test_plan_tmp_automation_create_adopt_update_delete():
     import json
 
-    from stint.autogen.desired import automation_rule_record
+    from stint.autogen.desired import automation_rule_records
     from stint.dialects.jira.tmp.reconcile import (
         DeleteAutomationRule,
         UpsertAutomationRule,
@@ -657,11 +657,11 @@ def test_plan_tmp_automation_create_adopt_update_delete():
     # Payload drift (a real structural change: the comment action dropped —
     # a description-only change is invisible to the diff by design, the op
     # parameters own it): the recorded refs make the comparison decisive.
-    changed_rule = automation_rule_record(
+    changed_rule = automation_rule_records(
         _tmp_guard_rule(on_violation=["revert"]),
         bound_projects=("VULN",),
         proj_cls=None,
-    )
+    )[0]
     changed_rules = {"vuln_control_guard": changed_rule}
     changes, _ = plan_tmp_automation(changed_rules, reflected, state, {})
     assert [(c.alias, c.action) for c in changes if isinstance(c, UpsertAutomationRule)] == [

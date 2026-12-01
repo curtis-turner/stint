@@ -7,6 +7,8 @@ that module's registrations.
 
 from __future__ import annotations
 
+from typing import Any
+
 from stint.exceptions import ConfigurationError
 from stint.fields import CustomField
 from stint.registry import registry
@@ -177,6 +179,54 @@ def validate() -> list[str]:
                     problems.append(
                         f"ControlFieldGuard {guard_alias!r} guards CustomField {field_ref.alias!r} "
                         f"which is not registered."
+                    )
+
+    # 13. Guard fields must sit on the bound project's Edit screen:
+    # Automation's Edit issue action only writes fields the issue's edit
+    # metadata exposes, and editmeta follows the Edit screen — a guard on a
+    # field off it fires, posts its comment, and never restores (audit log:
+    # "some of the set fields aren't available ... Fields ignored"; measured
+    # live 2026-12-01). A guard that cannot restore is worse than none: its
+    # comment still tells the editor the field was reverted.
+    for project_cls in registry.projects.values():
+        scheme = getattr(project_cls, "__automation_rule_scheme__", None)
+        if scheme is None:
+            continue
+        guards = [rule for rule in (getattr(scheme, "rules", None) or ()) if getattr(rule, "is_guard", False)]
+        if not guards:
+            continue
+
+        def _ref_key(ref: Any) -> str:
+            return ref.alias if isinstance(ref, CustomField) else str(ref)
+
+        edit_screens: dict[str, set[str]] = {}  # issuetype label -> edit-screen ref keys
+        for it in getattr(project_cls, "__issuetypes__", ()) or ():
+            ss = getattr(it, "__screen_scheme__", None)
+            if ss is not None:
+                edit_screens[getattr(it, "__alias__", it.__name__)] = {_ref_key(ref) for ref in ss.edit.fields}
+        for guard in guards:
+            if guard.fields is None:
+                problems.append(
+                    f"ControlFieldGuard {guard.alias!r} (bound to project {project_cls.__key__!r}) "
+                    f"derives its fields from create/view minus edit — fields OFF the Edit "
+                    f"screen. Automation's Edit issue action only writes fields the issue's "
+                    f"Edit screen exposes, so such a guard fires, comments, and never "
+                    f"restores. Put the guarded fields on the declared Edit screen and guard "
+                    f"them with an explicit fields= list."
+                )
+                continue
+            for field_ref in guard.fields:
+                key = _ref_key(field_ref)
+                missing_on = sorted(label for label, refs in edit_screens.items() if key not in refs)
+                if missing_on:
+                    problems.append(
+                        f"ControlFieldGuard {guard.alias!r} guards {key!r}, which is not on the "
+                        f"declared Edit screen of issuetype(s) {missing_on} on project "
+                        f"{project_cls.__key__!r}. Automation's Edit issue action only writes "
+                        f"fields the issue's Edit screen exposes (editmeta follows the Edit "
+                        f"screen), so the guard cannot restore it there — it fires, comments, "
+                        f"and the audit log shows the field ignored. Add {key!r} to the Edit "
+                        f"screen(s) or drop it from fields=."
                     )
 
     return problems

@@ -102,6 +102,54 @@ def test_declared_control_fields():
     assert control == {"ticket": ("ticket_impact", "Labels")}
 
 
+def test_control_fields_follow_explicit_guards_when_guards_exist():
+    """Once guard fields sit on the Edit screen (the only restorable
+    arrangement), the create/view-minus-edit derivation finds nothing: the
+    audit/check space is the guards' explicit fields, deduped in
+    declaration order (the fallback stays the screen-locked set)."""
+    from stint.audit import control_fields_for_project
+    from stint.schema.automation import AutomationRuleScheme, ControlFieldGuard
+    from stint.schema.permissions import ProjectRole
+    from stint.schema.roles import User
+
+    # The screen-locked space for the base schema (fields off the edit screen).
+    assert control_fields_for_project(_schema()) == ("Labels", "ticket_impact")
+
+    # A project whose guards declare explicit fields: those win, in order,
+    # even though they are not screen-locked at all.
+    labels_field = CustomField(alias="cve_ids", name="CVE Ids", type=SelectField, options=["Low", "High"])
+    impact_guard = ControlFieldGuard(
+        alias="g_impact",
+        name="TRK: revert Impact edits",
+        fields=[impact_field],
+        allowed_writers=[User("svc@example.com"), ProjectRole("Administrators")],
+    )
+    labels_guard = ControlFieldGuard(
+        alias="g_labels",
+        name="TRK: revert CVE edits",
+        fields=["Labels", labels_field, "Labels"],  # explicit dup dedupes
+        allowed_writers=[User("svc@example.com"), ProjectRole("Administrators")],
+    )
+    rules = AutomationRuleScheme(alias="trk_rules", name="TRK Automation", rules=[impact_guard, labels_guard])
+
+    class Ticket(IssueType):
+        __alias__ = "ticket"
+        __screen_scheme__ = ScreenScheme(
+            alias="t_screens",
+            name="S",
+            create=Screen(alias="v", name="V", fields=["Summary"]),
+            edit=Screen(alias="e", name="E", fields=["Summary"]),
+            view=Screen(alias="v2", name="V2", fields=["Summary"]),
+        )
+
+    class Tracker(Project):
+        __key__ = "TRK"
+        __issuetypes__ = [Ticket]
+        __automation_rule_scheme__ = rules
+
+    assert control_fields_for_project(Tracker) == ("ticket_impact", "Labels", "cve_ids")
+
+
 def test_immutable_system_fields_are_never_control_fields():
     """Created/Updated cannot be written via REST by anyone, so they are not
     cosmetic-lock candidates (live-verified false positive on a tenant whose

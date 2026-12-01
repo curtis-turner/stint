@@ -827,17 +827,36 @@ def _diff_screens(
                 )
             )
         # L21: tab/field membership of existing screens used to be a silent
-        # gap ("no changes detected" while members had drifted). Op-level
-        # membership updates are still not emitted (op surface has no
-        # remove-reorder path), but checkable drift must not go unreported:
-        # warn naming every declared field absent from the reflected screen.
-        missing = _missing_screen_fields(want, actual, state)
-        if missing:
+        # gap ("no changes detected" while members had drifted). Declared
+        # fields missing from the reflected screen ARE actionable in the
+        # add direction — emit AddScreenTabField so a guard's fields land
+        # on the Edit screen without a hand-written migration (removals
+        # stay warning-only: no op removes, and silently dropping a
+        # reflected field would break adoption).
+        missing_adds: list[tuple[str, str]] = []
+        missing_only: list[str] = []
+        for tab in want.tabs:
+            for ref in tab.field_refs:
+                mapping = state.custom_fields.get(ref)
+                field_id = mapping.id if mapping is not None else jira_system_field_id(ref)
+                on_screen = any(field_id in t.fields for t in actual.tabs)
+                if not on_screen:
+                    missing_adds.append((tab.name, ref))
+                    missing_only.append(f"{ref!r} ({field_id!r})")
+        for tab_name, ref in missing_adds:
+            r.changes.append(
+                AddScreenTabField(
+                    screen_alias=alias,
+                    tab_name=tab_name,
+                    field_alias=ref,
+                )
+            )
+        if missing_only:
             r.warnings.append(
-                f"screen {alias!r}: declared field(s) {', '.join(missing)} "
-                f"are not on the reflected screen in Jira; membership changes "
-                f"are not emitted — add them in the Jira UI, delete and "
-                f"recreate the screen, or edit its migration by hand"
+                f"screen {alias!r}: declared field(s) {', '.join(missing_only)} "
+                f"were not on the reflected screen in Jira — add(s) were emitted "
+                f"onto their declared tab(s); field REMOVALS are not emitted "
+                f"(a field in Jira but not in the schema is left alone)"
             )
 
     if allow_delete:
@@ -2055,7 +2074,11 @@ def _diff_automation_rules(
         # The payload's name is dropped by the normalization (the op's name
         # parameter owns it), so a declared rename is detected here.
         name_drift = mapping.name != want.name
-        if comparison is False or name_drift:
+        # The actor is payload-level noise to the normalizer (the ops send
+        # it from the declaration), so a declared actor change is invisible
+        # without an explicit comparison against the reflected actor id.
+        actor_drift = _actor_drift(want, actual, member_params)
+        if comparison is False or name_drift or actor_drift:
             r.changes.append(
                 UpdateAutomationRule(
                     alias=alias,
@@ -2113,6 +2136,40 @@ def _scope_apis(scope_projects: tuple[str, ...], state: StateFile) -> list[str]:
         if project_id and cloud_id:
             apis.append(f"ari:cloud:jira:{cloud_id}:project/{project_id}")
     return sorted(apis)
+
+
+def _actor_drift(
+    want: DesiredAutomationRule,
+    actual: Any,
+    member_params: dict[str, str] | None,
+) -> bool | None:
+    """Does the reflected rule run as someone other than the declared actor?
+
+    The declared actor (email or raw accountId) resolves through
+    ``member_params`` like every other email; a rule with no declared
+    actor runs as Jira's "Automation for Jira" app account, whose id is
+    only resolvable live — the comparison degrades to None (skip) there,
+    and the apply-time resolution stays authoritative either way.
+
+    The comparison is explicit because the payload normalizer drops
+    ``actor`` (the ops send it from the declaration): without this check a
+    declared actor change produced "no changes" and only a hand-written
+    migration could re-send it.
+    """
+    if want.actor is None:
+        return None
+    declared = want.actor
+    if "@" in declared:
+        resolved = (member_params or {}).get(declared)
+        if not resolved:
+            return None  # email not resolvable offline: skip, like group ids
+    else:
+        resolved = declared
+    reflected_actor = (actual.payload or {}).get("actor") or {}
+    reflected_id = str(reflected_actor.get("actor", "") or "") if isinstance(reflected_actor, dict) else ""
+    if not reflected_id:
+        return None  # nothing reflected to compare against
+    return resolved != reflected_id
 
 
 def _rule_payload_comparable(

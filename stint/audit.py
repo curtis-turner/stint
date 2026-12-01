@@ -106,6 +106,13 @@ def declared_control_fields(project_cls: type[Project]) -> dict[str, tuple[str, 
     so they can never be cosmetic-lock candidates (verified live: a tenant
     whose only create/view-minus-edit fields are these two fired the
     cosmetic-lock warning against a wide-open scheme).
+
+    NOTE: fields derived this way are off the Edit screen by construction —
+    exactly the fields Automation's Edit action cannot write back, so a
+    guard derived from them is a no-op. ``control_fields_for_project``
+    prefers a declared guard's explicit fields for exactly that reason;
+    this function remains the derivation of record for the cosmetic-lock
+    warning, which is about the SCREENS, not about guard coverage.
     """
     out: dict[str, tuple[str, ...]] = {}
     for it in getattr(project_cls, "__issuetypes__", ()) or ():
@@ -128,6 +135,79 @@ def declared_control_fields(project_cls: type[Project]) -> dict[str, tuple[str, 
         if control:
             out[getattr(it, "__alias__", it.__name__)] = tuple(control)
     return out
+
+
+def declared_guards(project_cls: type[Project]) -> list[Any]:
+    """The ``ControlFieldGuard``s the project's automation scheme declares."""
+    scheme = getattr(project_cls, "__automation_rule_scheme__", None)
+    if scheme is None:
+        return []
+    return [rule for rule in (getattr(scheme, "rules", None) or ()) if getattr(rule, "is_guard", False)]
+
+
+def guard_rule_aliases(guard: Any, project_cls: type[Project] | None = None) -> list[str]:
+    """The state aliases a guard's generated rules use — the mirror of
+    ``autogen.desired._guard_rule_records``.
+
+    A single-field guard keeps the guard's own alias; a multi-field guard
+    expands to one rule per field (``<guard>.<field>``). The mirror keeps
+    ``engine.check`` from looking up an alias the apply path never wrote
+    (a multi-field guard has no state entry under its own alias).
+    """
+    if guard.fields is not None:
+        keys = [ref.alias if isinstance(ref, CustomField) else str(ref) for ref in guard.fields]
+    elif project_cls is not None:
+        keys: list[str] = []
+        seen: set[str] = set()
+        for names in declared_control_fields(project_cls).values():
+            for key in names:
+                if key not in seen:
+                    seen.add(key)
+                    keys.append(key)
+    else:
+        keys = []
+    if len(keys) <= 1:
+        return [guard.alias]
+    return [f"{guard.alias}.{key}" for key in keys]
+
+
+def control_fields_for_project(project_cls: type[Project]) -> tuple[str, ...]:
+    """The fields the project's guards protect — the audit/check space.
+
+    When the project declares guards with explicit ``fields=``, those win:
+    Automation's Edit action only writes fields the issue's Edit screen
+    exposes, so the fields a guard can actually restore are the ones it
+    declares (on the Edit screen), not the create/view-minus-edit set.
+    Falling back to the screen derivation keeps the audit meaningful for a
+    project with no guards (or guards whose fields still derive) — the
+    fields it scans are then the screen-locked ones, which is what the
+    restricted-Edit-screen pattern protects in the UI.
+
+    Explicit guard fields dedupe across guards while keeping order; the
+    guard order (declaration order) is the order of the tuple.
+    """
+    seen: set[str] = set()
+    ordered: list[str] = []
+    explicit_declared = False
+    for guard in declared_guards(project_cls):
+        if guard.fields is None:
+            continue
+        explicit_declared = True
+        for ref in guard.fields:
+            key = ref.alias if isinstance(ref, CustomField) else str(ref)
+            if key not in seen:
+                seen.add(key)
+                ordered.append(key)
+    if explicit_declared:
+        return tuple(ordered)
+    seen2: set[str] = set()
+    flat: list[str] = []
+    for keys in declared_control_fields(project_cls).values():
+        for key in keys:
+            if key not in seen2:
+                seen2.add(key)
+                flat.append(key)
+    return tuple(sorted(flat))
 
 
 def _writer_label(writer: Any) -> str:
@@ -239,8 +319,9 @@ async def audit_control_fields(
     Read-only: one JQL search plus changelog GETs per updated issue.
     """
     dialect = engine.dialect
-    control_by_issuetype = declared_control_fields(project_cls)
-    flat = tuple(sorted({name for names in control_by_issuetype.values() for name in names}))
+    # The fields a guard can actually restore (its declared, Edit-screen
+    # fields) when guards exist; the screen-locked set otherwise.
+    flat = control_fields_for_project(project_cls)
     if guard is not None:
         writer_labels = [_writer_label(w) for w in guard.allowed_writers]
     else:

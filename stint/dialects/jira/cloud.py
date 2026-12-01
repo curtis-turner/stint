@@ -15,10 +15,12 @@ from stint.client.http import JiraHTTPClient
 from stint.dialects.jira import common
 from stint.dialects.jira.automation import AutomationRuleClient
 from stint.exceptions import (
+    AuthenticationError,
     ConfigurationError,
     NotFoundError,
     PermissionError,
     ReflectionError,
+    StintError,
     TransportError,
 )
 from stint.registry import registry
@@ -47,6 +49,28 @@ from stint.state.snapshot import (
     WorkflowSnapshot,
     WorkflowStatusSnapshot,
 )
+
+
+async def _anonymous_credentials_problem(client: Any) -> str | None:
+    """Why ``GET /myself`` says the credentials are not accepted, or None.
+
+    Called when a user search comes back empty: an expired/revoked API
+    token makes Jira Cloud run requests anonymously instead of 401-ing,
+    so empty lookups are ambiguous between "no such user" and "no
+    credentials". 401 or an identity-less 200 from /myself names the
+    credential cause; any other failure is not a credentials problem.
+    """
+    try:
+        payload = await client.get_json("/rest/api/3/myself")
+    except AuthenticationError:
+        return "GET /myself answered 401 — the credentials were rejected"
+    except TransportError:
+        return None  # network-level failure, not a credential problem
+    except StintError:
+        return None
+    if isinstance(payload, dict) and payload.get("accountId"):
+        return None  # credentials fine: the search genuinely found nobody
+    return "GET /myself returned no account identity — the request ran anonymously"
 
 
 class JiraCloudDialect(AutomationRuleClient):
@@ -2127,6 +2151,23 @@ class JiraCloudDialect(AutomationRuleClient):
                 f"Grant it, or set the field to a resolved "
                 f"{self.user_search_id_field} directly."
             ) from exc
+        if not isinstance(users, list) or not users:
+            # An empty search is ambiguous: either the address is wrong/hidden
+            # or Jira ran the request ANONYMOUSLY — an expired/revoked API
+            # token makes tenant reads come back as-if-unauthenticated
+            # instead of 401-ing (GET /project/{key} misses, GET /user/search
+            # returns []). Distinguish the cause via /myself before blaming
+            # the address (measured live 2026-11-30: the lead migration
+            # failed with "No Jira user found" for several rounds before the
+            # expired token was found).
+            credentials_problem = await _anonymous_credentials_problem(self.client)
+            if credentials_problem:
+                raise ConfigurationError(
+                    f"Cannot resolve user {value!r}: {credentials_problem} "
+                    f"(an expired or revoked API token makes Jira Cloud run "
+                    f"requests anonymously, so every lookup comes back empty — "
+                    f"check the token before the address)."
+                )
         resolved = self._pick_user_id(value, users)
         self._user_cache[value] = resolved
         return resolved
@@ -2404,6 +2445,39 @@ class JiraCloudDialect(AutomationRuleClient):
         for key, entry in entries.items():
             if isinstance(entry, dict):
                 out[str(key)] = bool(entry.get("havePermission", False))
+        return out
+
+    async def user_project_permissions(
+        self, account_id: str, project_id: str, permissions: list[str]
+    ) -> dict[str, bool] | None:
+        """Which of ``permissions`` ANOTHER account holds on a project
+        (``POST /permissions/check``, documented shape: accountId +
+        projectPermissions entries), permission-key → has-it-on-project.
+        ``None`` when the endpoint is not usable for this caller — the
+        documented requirement for checking ANOTHER user is the
+        ``ADMINISTER`` global permission, and the caller decides whether
+        that degrades to a warning. The live gate pins the shape
+        (scripts/live_gate_022.py phase 3)."""
+        try:
+            payload = await self.client.post_json(
+                f"{self.api_root}/permissions/check",
+                json={
+                    "accountId": account_id,
+                    "globalPermissions": [],
+                    "projectPermissions": [{"permissions": list(permissions), "projects": [int(project_id)]}],
+                },
+            )
+        except (PermissionError, NotFoundError, TransportError):
+            return None
+        out: dict[str, bool] = {key: False for key in permissions}
+        for entry in (payload or {}).get("projectPermissions") or []:
+            if not isinstance(entry, dict):
+                continue
+            permission = entry.get("permission")
+            if permission not in out:
+                continue
+            granted_projects = {str(p) for p in entry.get("projects") or []}
+            out[permission] = str(project_id) in granted_projects
         return out
 
     async def update_project(
