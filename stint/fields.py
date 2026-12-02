@@ -109,7 +109,7 @@ class GroupField(_FieldType):
 
 class MultiGroupField(_FieldType):
     jira_type_id = _CFT + "multigrouppicker"
-    searcher_key = _CFT + "multiselectsearcher"
+    searcher_key = _CFT + "grouppickersearcher"
 
 
 class MultiUserField(_FieldType):

@@ -343,21 +343,34 @@ def test_guard_without_comment_omits_comment_action():
 
 
 def test_guard_restore_forms_by_field_type():
-    from stint.fields import TextAreaField, TextField
+    from stint.fields import DateField, MultiSelectField, TextAreaField, TextField, VersionField
 
     text = CustomField(alias="asset_id", name="Asset Id", type=TextField, options=[])
     textarea = CustomField(alias="notes", name="Notes", type=TextAreaField, options=[])
     number = CustomField(alias="score", name="Score", type=NumberField, options=[])
+    date = CustomField(alias="due", name="Due", type=DateField, options=[])
     # String-backed fields restore fromString as a BARE string: their raw
     # ``from`` is EMPTY (a restore from it wipes the field — measured live
     # 2026-12-01, the guard turned a user's edit into data loss and reported
     # success), and the SMART object form is REJECTED for them (live probe:
     # the bare string creates with 201, the SMART object answers the generic
-    # type-mismatch 400).
+    # type-mismatch 400). Number verified restoring (~3s); date/datetime
+    # accept the form but do not restore on build 100297 — no form does.
     assert _custom_field_restore(text) == "{{fieldChange.fromString}}"
     assert _custom_field_restore(textarea) == "{{fieldChange.fromString}}"
+    assert _custom_field_restore(number) == "{{fieldChange.fromString}}"
+    assert _custom_field_restore(date) == "{{fieldChange.fromString}}"
     # Id-backed fields restore the raw from (select: option id; user: accountId).
-    assert _custom_field_restore(number) == {"type": "SMART", "value": "{{fieldChange.from}}"}
+    select = CustomField(alias="sev", name="Sev", type=SelectField, options=["Low", "High"])
+    assert _custom_field_restore(select) == {"type": "SMART", "value": "{{fieldChange.from}}"}
+    # Version restores the split-of-fromString SMART object (a name) — the
+    # form verified live (~3s); the plain SMART-from object does NOT restore.
+    version = CustomField(alias="target", name="Target", type=VersionField, options=[])
+    assert _custom_field_restore(version) == {"type": "SMART", "value": '{{fieldChange.fromString.split(", ")}}'}
+    # Array-typed customs restore the list-of-SMART split — the only shape
+    # create accepts for arrays (the SMART-object split answers 400).
+    multiselect = CustomField(alias="tags", name="Tags", type=MultiSelectField, options=["a", "b"])
+    assert _custom_field_restore(multiselect) == [{"type": "SMART", "value": '{{fieldChange.fromString.split(", ")}}'}]
     assert labels_restore_entry("customfield_12084") == {
         "customfield_12084": '{{fieldChange.fromString.split(" ").asJsonStringArray}}'
     }
@@ -371,11 +384,33 @@ def test_restore_operations_carry_field_type_for_system_fields():
     assert summary_op["field"] == {"type": "ID", "value": "summary"}
     assert summary_op["fieldType"] == "summary"  # a system op without fieldType 500s
     assert summary_op["value"] == "{{fieldChange.fromString}}"
+    # System text fields (environment, duedate) restore fromString like the
+    # summary family (both verified live ~3s).
+    assert _restore_operation("Environment", "Environment")["value"] == "{{fieldChange.fromString}}"
+    assert _restore_operation("DueDate", "DueDate")["value"] == "{{fieldChange.fromString}}"
     reporter_op = _restore_operation("Reporter", "Reporter")
     assert reporter_op["fieldType"] == "reporter"
     assert reporter_op["value"] == {"type": "SMART", "value": "{{fieldChange.from}}"}
+    # System arrays (fixVersions, components) restore the list-of-SMART split.
+    fix_versions_op = _restore_operation("Fix Versions", "Fix Versions")
+    assert fix_versions_op["fieldType"] == "fixversions"
+    assert fix_versions_op["value"] == [{"type": "SMART", "value": '{{fieldChange.fromString.split(", ")}}'}]
+    # System labels never restore through an operation — advancedFields only.
+    from stint.exceptions import RegistryError
+
+    with pytest.raises(RegistryError, match="never restores through an operation"):
+        _restore_operation("Labels", "Labels")
     text_op = _restore_operation("asset_id", CustomField(alias="asset_id", name="Asset", type=TextField, options=[]))
     assert text_op["value"] == "{{fieldChange.fromString}}"  # bare string: SMART is rejected for textfields
+
+
+def test_guard_system_labels_restore_rides_advanced_fields():
+    guard = ControlFieldGuard(alias="guard", fields=["Labels"], allowed_writers=[User("svc@example.com")])
+    payload = guard.build_payload(["Labels"])
+    (edit,) = [c for c in payload["components"] if c["type"] == "jira.issue.edit"]
+    assert edit["value"]["operations"] == []
+    advanced = json.loads(edit["value"]["advancedFields"])
+    assert advanced == {"fields": {"labels": '{{fieldChange.fromString.split(" ").asJsonStringArray}}'}}
 
 
 # ── Desired snapshot ─────────────────────────────────────────────────

@@ -45,14 +45,18 @@ from stint.exceptions import ConfigurationError, RegistryError
 from stint.fields import (
     CheckboxesField,
     CustomField,
+    DateField,
+    DateTimeField,
     LabelsField,
     MultiGroupField,
     MultiSelectField,
     MultiUserField,
     MultiVersionField,
+    NumberField,
     TextAreaField,
     TextField,
     URLField,
+    VersionField,
     jira_system_field_id,
 )
 from stint.registry import _declaring_module, registry
@@ -546,40 +550,58 @@ def guard_restore_value(kind: str) -> Any:
     FIRST changed value, which is why a multi-field guard generates one
     rule per guarded field (see ``build_guard_payload``).
 
-    The template depends on how the field stores its previous value:
+    The template depends on how the field stores its previous value.
+    Every shape below was probed AND round-tripped live on build
+    1001.0.0-SNAPSHOT/100297 (2026-12-01, scripts/probe_field_type_matrix.py):
 
-    - ``id``-backed fields (select, radio, user, version, group: the
-      previous value exists as an id): ``{{fieldChange.from}}`` is the raw
-      previous value (select: option id, user: the accountId) — the
-      verified select restore uses it. **NOT** ``fromString``.
-    - string-backed fields (text, textarea, url, number, and the system
-      summary/description): ``from`` is EMPTY and the old value only
-      exists in ``fromString`` — restoring from ``from`` writes an empty
-      value and wipes the field (measured live 2026-12-01: a text restore
-      from ``from`` blanked the field and the rule reported success).
-      These restore from ``{{fieldChange.fromString}}`` — as a **bare
-      string value** (live-probed 2026-12-01 on a fresh text custom field:
-      the bare string creates with 201, the SMART object is rejected with
-      the generic type-mismatch 400).
-    - ``labels``: ``fromString`` is the previous set joined by spaces, and
-      every *operation* form either is rejected at create (SMART object /
-      bare string / the list-of-SMART form — the last one silently no-ops
-      at runtime), so labels never restore through an operation — they
-      ride the Edit action's ``advancedFields`` form (see
-      ``labels_restore_entry``), split with ``asJsonStringArray``. That
-      form itself is build-dependent (restores on some tenants, silently
-      no-ops on others) — pin it per tenant with
-      ``scripts/probe_text_labels_restore.py``.
+    - ``scalar`` — SMART object ``{"type": "SMART", "value":
+      "{{fieldChange.from}}"}``: id-backed fields whose raw ``from`` is a
+      valid write value (select/radio: option id; user: accountId;
+      system reporter/assignee/priority). A bare string is rejected there
+      ("no String-argument constructor ... SimpleValue"). Restores ~3s.
+    - ``text`` — bare string ``"{{fieldChange.fromString}}"``: string-
+      backed fields whose ``from`` is EMPTY (text/textarea/url/number/
+      date/datetime custom; system summary/description/environment/
+      duedate). Restoring from ``from`` wipes the field while the rule
+      reports success (measured live). The SMART object is rejected for
+      these with the generic type-mismatch 400. Restores ~3s for every
+      type except date/datetime (below).
+    - ``split`` — SMART object with a split template
+      ``{"type": "SMART", "value": "{{fieldChange.fromString.split(\", \")}}"}``:
+      single-value pickers whose previous value is a NAME (version).
+      Restores ~3s.
+    - ``multi`` — LIST value ``[{"type": "SMART", "value":
+      "{{fieldChange.fromString.split(\", \")}}"}]``: array-typed fields
+      (multiselect/checkboxes/multiuser/multigroup/multiversion custom;
+      system fixVersions/components). The list form is the only shape
+      create accepts for arrays; ``multiversion`` restores with it (~3s),
+      the others are accepted-but-dead on build 100297 (see below).
 
-    ``kind`` selects the template: ``"scalar"`` returns the SMART ``from``
-    object (id-backed fields), ``"text"`` returns the bare
-    ``fromString`` string. ``"labels"`` raises here — labels restore
-    through advancedFields.
+    Build-dependent verdicts on 100297 — accepted forms that did NOT
+    restore, pinned per tenant with ``scripts/probe_field_type_matrix.py``:
+
+    - date/datetime: ``text`` accepted, did not restore; ``scalar``
+      rejected at create.
+    - multiselect/checkboxes/multiuser/multigroup: ``multi`` accepted,
+      did not restore (fromString carries display names, which are not
+      valid user/group/option write refs).
+    - group: every operation form dead (object forms accepted, bare
+      strings rejected); SMART ``from`` kept as the accepted form.
+    - labels (custom and system): every operation form dead; the
+      advancedFields split (``labels_restore_entry``) restores on other
+      tenants — the report author verified it 2026-12-01 — but not here.
+
+    ``kind`` selects the template; ``"labels"`` raises here — labels
+    restore through advancedFields.
     """
     if kind == "scalar":
         return {"type": RESTORE_VALUE_TYPE_SMART, "value": "{{fieldChange.from}}"}
     if kind == "text":
         return "{{fieldChange.fromString}}"
+    if kind == "split":
+        return {"type": RESTORE_VALUE_TYPE_SMART, "value": SPLIT_COMMA_FROM_STRING_TEMPLATE}
+    if kind == "multi":
+        return [{"type": RESTORE_VALUE_TYPE_SMART, "value": SPLIT_COMMA_FROM_STRING_TEMPLATE}]
     raise RegistryError(
         f"unknown guard restore kind {kind!r}: labels restore through the Edit action's "
         f'advancedFields ({{{{fieldChange.fromString.split(" ").asJsonStringArray}}}}), '
@@ -587,36 +609,58 @@ def guard_restore_value(kind: str) -> Any:
     )
 
 
+SPLIT_COMMA_FROM_STRING_TEMPLATE = '{{fieldChange.fromString.split(", ")}}'
+
 # Custom-field types whose previous value is a string: ``fieldChange.from``
 # is empty for them and ``fromString`` carries the old value (measured live
-# 2026-12-01, see notes/automation_api_research.md). Everything else in the
-# declared set is id-backed and restores from ``fieldChange.from``.
-_TEXT_BACKED_FIELD_TYPES: frozenset[type] = frozenset({TextField, TextAreaField, URLField})
+# 2026-12-01, see notes/automation_api_research.md). Number/date/datetime
+# join the text fields: their ``from`` is empty too, and the bare-string
+# ``fromString`` form is the accepted shape (number restores with it).
+_STRING_BACKED_FIELD_TYPES: frozenset[type] = frozenset(
+    {TextField, TextAreaField, URLField, NumberField, DateField, DateTimeField}
+)
+
+# Array-typed customs: create accepts ONLY a list value for them (the
+# SMART-object and bare-string split forms answer the generic
+# type-mismatch 400; measured live 2026-12-01).
+_ARRAY_FIELD_TYPES: frozenset[type] = frozenset(
+    {MultiSelectField, CheckboxesField, MultiUserField, MultiGroupField, MultiVersionField}
+)
+
+# Single-value picker whose previous value is a NAME: the split-of-
+# fromString SMART object restores it (measured live: version ~3s).
+_SPLIT_RESTORE_FIELD_TYPES: frozenset[type] = frozenset({VersionField})
+
+# System text fields: ``from`` is empty, ``fromString`` carries the value.
+_SYSTEM_TEXT_FIELDS: frozenset[str] = frozenset({"summary", "description", "environment", "duedate"})
+
+# System array fields: create accepts only the list value form.
+# (jira_system_field_id lowercases: "Fix Versions" -> "fixversions")
+_SYSTEM_ARRAY_FIELDS: frozenset[str] = frozenset({"fixversions", "components"})
 
 
-def _custom_field_restore(cf: CustomField) -> dict[str, Any]:
+def _custom_field_restore(cf: CustomField) -> Any:
     """Restore value by declared field type (see ``guard_restore_value``).
 
     String-backed customs restore ``fromString`` (their ``from`` is empty —
     restoring from it wipes the field, measured live). Id-backed scalars
-    restore the raw ``from`` (select: option id, user: accountId). Labels
-    never reach this function: they restore through the Edit action's
-    advancedFields (``labels_restore_entry``). Multi-value customs
-    (multiselect/checkboxes/versions/groups/users) keep the split form —
-    the only restore shape on this table still awaiting a live round-trip.
+    restore the raw ``from`` (select: option id, user: accountId). Version
+    restores the split-of-fromString SMART object (a name). Array-typed
+    customs restore the list-of-SMART split form. Labels never reach this
+    function: they restore through the Edit action's advancedFields
+    (``labels_restore_entry``).
     """
     if cf.type is LabelsField:
         raise RegistryError(
             f"labels field {cf.alias!r} restores through the Edit action's advancedFields "
             f"(labels_restore_entry), not an operation"
         )
-    if cf.type in _TEXT_BACKED_FIELD_TYPES:
+    if cf.type in _ARRAY_FIELD_TYPES:
+        return guard_restore_value("multi")
+    if cf.type in _SPLIT_RESTORE_FIELD_TYPES:
+        return guard_restore_value("split")
+    if cf.type in _STRING_BACKED_FIELD_TYPES:
         return guard_restore_value("text")
-    if cf.type in (MultiSelectField, CheckboxesField, MultiVersionField, MultiGroupField, MultiUserField):
-        # Unverified live: the comma-joined split is the documented-best-known
-        # template (the 2026-11-30 probe round did not cover multi-value
-        # fields). scripts/live_gate_022.py pins it before shipping.
-        return {"type": RESTORE_VALUE_TYPE_SMART, "value": '{{fieldChange.from.split(", ")}}'}
     return guard_restore_value("scalar")
 
 
@@ -632,31 +676,32 @@ def _restore_operation(ref: str, field_obj: Any) -> dict[str, Any]:
 
     ``fieldType`` is the field's Jira type key — required for system fields
     too (measured live 2026-11-30: a system-field operation without
-    ``fieldType`` answers 500; a bare-string value without ``fieldType``
-    answers 500). System fields carry their own id ("summary",
-    "description", "reporter", ...); custom fields carry the declared
-    field type's id. The value shape also depends on the type: string-backed
-    fields take the bare-string ``fromString`` form (no SMART wrapper — the
-    SMART object is rejected there with the generic type-mismatch 400),
-    while id-backed fields take the SMART ``from`` object (a bare string
-    fails Reporter with "no String-argument constructor ... SimpleValue").
+    ``fieldType`` answers 500). System fields carry their own id
+    ("summary", "reporter", ...); custom fields carry the declared field
+    type's id. The value shape depends on the type (see
+    ``guard_restore_value`` for the live-probed table): id-backed scalars
+    take the SMART ``from`` object; string-backed fields (including the
+    system summary/description/environment/duedate) take the bare-string
+    ``fromString``; the system arrays fixVersions/components take the
+    list-of-SMART split. Labels (custom or system) never restore through
+    an operation — ``build_guard_payload`` routes them to advancedFields.
     """
     is_custom = isinstance(field_obj, CustomField)
     field_value = ref_placeholder("field", field_obj.alias) if is_custom else jira_system_field_id(ref)
-    if is_custom and field_obj.type is LabelsField:
-        raise RegistryError(f"labels field {field_obj.alias!r} never restores through an operation")
+    system_id = jira_system_field_id(ref)
+    if (is_custom and field_obj.type is LabelsField) or (not is_custom and system_id == "labels"):
+        raise RegistryError(f"labels field {ref!r} never restores through an operation")
     if is_custom:
         value: Any = _custom_field_restore(field_obj)
         field_type: str = field_obj.type.jira_type_id
+    elif system_id in _SYSTEM_TEXT_FIELDS:
+        value = guard_restore_value("text")
+        field_type = system_id
+    elif system_id in _SYSTEM_ARRAY_FIELDS:
+        value = guard_restore_value("multi")
+        field_type = system_id
     else:
-        system_id = jira_system_field_id(ref)
-        # System text fields (summary/description) restore fromString as a
-        # bare string; id-backed system fields (reporter, priority, ...)
-        # restore the raw from as a SMART object.
-        if system_id in ("summary", "description"):
-            value = "{{fieldChange.fromString}}"
-        else:
-            value = {"type": RESTORE_VALUE_TYPE_SMART, "value": "{{fieldChange.from}}"}
+        value = guard_restore_value("scalar")
         field_type = system_id
     return {
         "field": {"type": "ID", "value": field_value},
@@ -753,7 +798,12 @@ def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str
     field_obj = fields[0]
     ref = field_obj.alias if isinstance(field_obj, CustomField) else str(field_obj)
     trigger_fields = [{"value": _trigger_field_form(ref, field_obj), "type": "field"}]
-    is_labels = isinstance(field_obj, CustomField) and field_obj.type is LabelsField
+    # Labels (custom type or the system "labels" field) never restore
+    # through an operation: every operation form is rejected or silently
+    # dead, so they ride the Edit action's advancedFields split.
+    is_labels = (isinstance(field_obj, CustomField) and field_obj.type is LabelsField) or (
+        not isinstance(field_obj, CustomField) and jira_system_field_id(str(field_obj)) == "labels"
+    )
     operations: list[dict[str, Any]] = []
     advanced_fields: dict[str, Any] | None = None
     if is_labels:
