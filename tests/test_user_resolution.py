@@ -189,6 +189,11 @@ async def test_unresolvable_email_fails_that_issue_without_dropping_the_value():
             httpx.Response(200, json=_SEARCH_RESULT),  # alice resolves fine
         ]
     )
+    # The empty search probes /myself to rule out anonymous (expired-token)
+    # execution before blaming the address; credentials are fine here.
+    respx.get(f"{CLOUD_ROOT}/myself").mock(
+        return_value=httpx.Response(200, json={"accountId": "acct-me", "emailAddress": "me@example.com"})
+    )
     respx.post(f"{CLOUD_ROOT}/issue").mock(return_value=httpx.Response(201, json={"key": "PLAT-1", "id": "1"}))
     async with AsyncSession(_cloud_engine(), _state()) as session:
         session.add(AssigneeTicket(summary="first", assignee="ghost@example.com"), project="PLAT")

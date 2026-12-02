@@ -39,6 +39,55 @@ RETRYABLE_STATUSES = (429, 503)
 IDEMPOTENT_METHODS = ("GET", "PUT", "DELETE", "HEAD")
 
 
+def _describe_error_body(body: str) -> str:
+    """A readable, pointer-complete rendering of an error response body.
+
+    Jira's 4xx/5xx bodies carry per-field pointers — the rule-management
+    API answers ``{"errors": [{"title": ..., "field": "component:..."}]}``
+    and the v3 REST API nests ``errors`` under ``errors``/``fieldErrors`` —
+    that name the exact rejected field. A raw 200-character cut hides them
+    (a field-scoped 400 reads as a generic failure and costs a debug
+    round), so JSON bodies are parsed and the pointers are printed; any
+    non-JSON body falls back to the truncated raw text.
+    """
+    try:
+        parsed = json.loads(body) if body.strip() else None
+    except json.JSONDecodeError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        return body[:200] if body else "(empty body)"
+
+    parts: list[str] = []
+
+    def _collect(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                _collect(item)
+            return
+        if not isinstance(node, dict):
+            return
+        # {"errors": [{"title": ..., "field": ...}]} — the rule-management
+        # API's error envelope (and some v3 endpoints' top-level shape).
+        title = node.get("title") or node.get("message")
+        field = node.get("field")
+        if title or field:
+            parts.append(f"{field}: {title}" if field else str(title))
+            return
+        # Nested containers ({"errors": {"summary": "..."}} shapes).
+        if "errors" in node or "fieldErrors" in node:
+            _collect(node.get("errors"))
+            _collect(node.get("fieldErrors"))
+            return
+        for key, value in node.items():
+            if isinstance(value, str):
+                parts.append(f"{key}: {value}")
+
+    _collect(parsed)
+    if not parts:
+        return body[:200]
+    return "; ".join(parts)[:600]
+
+
 def _default_user_agent() -> str:
     """``stint/<version>``, matching the installed release.
 
@@ -241,28 +290,33 @@ class JiraHTTPClient:
         # Keep the full body on the exception: dialect helpers classify
         # errors by parsing the JSON in it (per-field parameter denials,
         # per-field association failures). Only the human-readable message
-        # truncates — a 200-char cut turns multi-item JSON into something
-        # unparseable and a tolerable error would surface as a failure.
+        # truncates — but through _describe_error_body, which extracts the
+        # per-field pointers (Jira's 4xx bodies carry {"errors": [{title,
+        # field}]} whose 200-char cut hides the field pointer that names
+        # the rejected component).
         full_body = response.text
-        truncated = full_body[:200]
+        described = _describe_error_body(full_body)
         if status == 401:
-            raise AuthenticationError(f"401 from {url}: {truncated}")
+            raise AuthenticationError(f"401 from {url}: {described}")
         if status == 403:
             raise PermissionError(
-                f"403 from {url}: likely insufficient permission. "
-                f"Admin endpoints typically require Jira Site Admin or Org Admin."
+                f"403 from {url}: likely insufficient permission. Check the "
+                f"permission the endpoint needs (issue operations take their "
+                f"project-permission grant — CREATE_ISSUES / EDIT_ISSUES / "
+                f"DELETE_ISSUES on the project); admin endpoints typically "
+                f"require Jira Site Admin or Org Admin."
             )
         if status == 404:
             raise NotFoundError(f"404 from {url}")
         if 500 <= status < 600:
             raise TransportError(
-                f"{status} from {url}: {truncated}",
+                f"{status} from {url}: {described}",
                 status_code=status,
                 body=full_body,
             )
         if status >= 400:
             raise TransportError(
-                f"{status} from {url}: {truncated}",
+                f"{status} from {url}: {described}",
                 status_code=status,
                 body=full_body,
             )
@@ -276,7 +330,7 @@ class JiraHTTPClient:
             # Captive portals, proxies, or a wrong base_url can answer 2xx
             # with HTML/text. Surface it as a StintError, not a raw traceback.
             raise TransportError(
-                f"non-JSON response from {url}: {truncated}",
+                f"non-JSON response from {url}: {described}",
                 status_code=status,
                 body=full_body,
             ) from exc

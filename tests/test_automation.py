@@ -12,6 +12,7 @@ integration.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from typing import Any
@@ -36,7 +37,6 @@ from stint import (
     SelectField,
     StateFile,
     User,
-    UserField,
     create_engine,
     op,
     registry,
@@ -60,12 +60,13 @@ from stint.schema.automation import (
     AutomationRuleScheme,
     ControlFieldGuard,
     _custom_field_restore,
+    labels_restore_entry,
     normalized_rule_payload,
     ref_placeholder,
     substitute_refs,
     unresolved_refs,
 )
-from stint.state.file import AutomationRuleMapping, CustomFieldMapping, ProjectMapping
+from stint.state.file import AutomationRuleMapping, CustomFieldMapping, ProjectMapping, SimpleMapping
 from stint.state.snapshot import (
     AutomationRuleSnapshot,
     PermissionGrantSnapshot,
@@ -262,29 +263,26 @@ def test_unresolved_refs_reports_leftovers():
 
 
 # ── Guard payload generation ─────────────────────────────────────────
-def test_build_guard_payload_trigger_condition_actions():
+# One rule per guarded field: fieldChange carries only the first changed
+# value, so a single multi-field rule would write the first change's old
+# value into every guarded field (measured live 2026-11-30).
+def test_build_guard_payload_per_field_trigger_condition_actions():
     severity = CustomField(alias="severity", name="Severity", type=SelectField, options=["Low", "High"])
-    owner = CustomField(alias="owner", name="Owner", type=UserField)
     cve = CustomField(alias="cve_ids", name="CVE Ids", type=LabelsField, options=[])
     guard = ControlFieldGuard(
         alias="guard",
         name="TRK: revert control-field edits",
-        fields=[severity, owner, cve, "Priority"],
+        fields=[severity, cve, "Priority"],
         allowed_writers=[User("svc@example.com"), Group("on-call"), ProjectRole("Administrators")],
         on_violation=["revert", "comment"],
     )
-    payload = guard.build_payload([severity, owner, cve, "Priority"])
+    payload = guard.build_payload([severity])
     assert payload["name"] == "TRK: revert control-field edits"
     assert payload["canOtherRuleTrigger"] is False
     trigger = payload["trigger"]
     assert trigger["type"] == "jira.issue.field.changed"
     assert trigger["value"]["actions"] == ["edit"]  # create stays allowed
-    assert trigger["value"]["fields"] == [
-        {"value": "{{stint.field.severity}}", "type": "field"},
-        {"value": "{{stint.field.owner}}", "type": "field"},
-        {"value": "{{stint.field.cve_ids}}", "type": "field"},
-        {"value": "priority", "type": "field"},  # system field inlined
-    ]
+    assert trigger["value"]["fields"] == [{"value": "{{stint.field.severity}}", "type": "field"}]
     condition_components = [c for c in payload["components"] if c["type"] == "jira.user.condition"]
     # One condition component per writer kind (mixing checks crashes the
     # create on this build); chained components AND implicitly = the AND of
@@ -305,18 +303,37 @@ def test_build_guard_payload_trigger_condition_actions():
     # the NAME form (the UI's own) is ambiguous: this tenant carries three
     # select fields named "Severity", and NAME-based edits fail at runtime.
     assert edit["value"]["advancedFields"] is None
-    severity_op, owner_op, cve_op, priority_op = edit["value"]["operations"]
+    (severity_op,) = edit["value"]["operations"]
     assert severity_op["field"] == {"type": "ID", "value": "{{stint.field.severity}}"}
     assert severity_op["fieldType"] == "com.atlassian.jira.plugin.system.customfieldtypes:select"
     assert severity_op["value"] == {"type": "SMART", "value": "{{fieldChange.from}}"}
-    assert owner_op["field"] == {"type": "ID", "value": "{{stint.field.owner}}"}
-    assert owner_op["value"] == {"type": "SMART", "value": "{{fieldChange.from}}"}
-    assert '.split(" ")' in cve_op["value"]["value"]  # labels restore as a set
-    assert priority_op["field"] == {"type": "ID", "value": "priority"}
-    assert "fieldType" not in priority_op  # system-field type key unmeasured in this form
     assert edit["value"]["sendNotifications"] is False  # the bad value must not page watchers twice
     (comment,) = [c for c in payload["components"] if c["type"] == "jira.issue.comment"]
     assert "[~accountid:{{initiator.accountId}}]" in comment["value"]["comment"]
+
+
+def test_multi_field_guard_builds_one_payload_per_field():
+    severity = CustomField(alias="severity", name="Severity", type=SelectField, options=["Low", "High"])
+    guard = ControlFieldGuard(alias="guard", fields=[severity, "Summary"], allowed_writers=[User("svc@example.com")])
+    with pytest.raises(RegistryError, match="ONE rule for ONE guarded field"):
+        guard.build_payload([severity, "Summary"])
+
+
+def test_guard_labels_restore_rides_advanced_fields():
+    cve = CustomField(alias="cve_ids", name="CVE Ids", type=LabelsField, options=[])
+    guard = ControlFieldGuard(alias="guard", fields=[cve], allowed_writers=[User("svc@example.com")])
+    payload = guard.build_payload([cve])
+    (edit,) = [c for c in payload["components"] if c["type"] == "jira.issue.edit"]
+    # Labels never restore through an operation: every operation form writes
+    # the space-joined fromString as ONE label, which Jira rejects ("The
+    # label 'A B' can't contain spaces"). The verified form is the Edit
+    # action's advancedFields with asJsonStringArray (live 2026-12-01).
+    assert edit["value"]["operations"] == []
+    advanced = json.loads(edit["value"]["advancedFields"])
+    assert advanced == {
+        "fields": {"{{stint.field.cve_ids}}": '{{fieldChange.fromString.split(" ").asJsonStringArray}}'}
+    }
+    assert edit["value"]["sendNotifications"] is False
 
 
 def test_guard_without_comment_omits_comment_action():
@@ -326,10 +343,74 @@ def test_guard_without_comment_omits_comment_action():
 
 
 def test_guard_restore_forms_by_field_type():
+    from stint.fields import DateField, MultiSelectField, TextAreaField, TextField, VersionField
+
+    text = CustomField(alias="asset_id", name="Asset Id", type=TextField, options=[])
+    textarea = CustomField(alias="notes", name="Notes", type=TextAreaField, options=[])
     number = CustomField(alias="score", name="Score", type=NumberField, options=[])
-    labels = CustomField(alias="tags", name="Tags", type=LabelsField, options=[])
-    assert _custom_field_restore(number) == {"type": "SMART", "value": "{{fieldChange.from}}"}
-    assert _custom_field_restore(labels) == {"type": "SMART", "value": '{{fieldChange.from.split(" ")}}'}
+    date = CustomField(alias="due", name="Due", type=DateField, options=[])
+    # String-backed fields restore fromString as a BARE string: their raw
+    # ``from`` is EMPTY (a restore from it wipes the field — measured live
+    # 2026-12-01, the guard turned a user's edit into data loss and reported
+    # success), and the SMART object form is REJECTED for them (live probe:
+    # the bare string creates with 201, the SMART object answers the generic
+    # type-mismatch 400). Number verified restoring (~3s); date/datetime
+    # accept the form but do not restore on build 100297 — no form does.
+    assert _custom_field_restore(text) == "{{fieldChange.fromString}}"
+    assert _custom_field_restore(textarea) == "{{fieldChange.fromString}}"
+    assert _custom_field_restore(number) == "{{fieldChange.fromString}}"
+    assert _custom_field_restore(date) == "{{fieldChange.fromString}}"
+    # Id-backed fields restore the raw from (select: option id; user: accountId).
+    select = CustomField(alias="sev", name="Sev", type=SelectField, options=["Low", "High"])
+    assert _custom_field_restore(select) == {"type": "SMART", "value": "{{fieldChange.from}}"}
+    # Version restores the split-of-fromString SMART object (a name) — the
+    # form verified live (~3s); the plain SMART-from object does NOT restore.
+    version = CustomField(alias="target", name="Target", type=VersionField, options=[])
+    assert _custom_field_restore(version) == {"type": "SMART", "value": '{{fieldChange.fromString.split(", ")}}'}
+    # Array-typed customs restore the list-of-SMART split — the only shape
+    # create accepts for arrays (the SMART-object split answers 400).
+    multiselect = CustomField(alias="tags", name="Tags", type=MultiSelectField, options=["a", "b"])
+    assert _custom_field_restore(multiselect) == [{"type": "SMART", "value": '{{fieldChange.fromString.split(", ")}}'}]
+    assert labels_restore_entry("customfield_12084") == {
+        "customfield_12084": '{{fieldChange.fromString.split(" ").asJsonStringArray}}'
+    }
+
+
+def test_restore_operations_carry_field_type_for_system_fields():
+    from stint.fields import TextField
+    from stint.schema.automation import _restore_operation
+
+    summary_op = _restore_operation("Summary", "Summary")
+    assert summary_op["field"] == {"type": "ID", "value": "summary"}
+    assert summary_op["fieldType"] == "summary"  # a system op without fieldType 500s
+    assert summary_op["value"] == "{{fieldChange.fromString}}"
+    # System text fields (environment, duedate) restore fromString like the
+    # summary family (both verified live ~3s).
+    assert _restore_operation("Environment", "Environment")["value"] == "{{fieldChange.fromString}}"
+    assert _restore_operation("DueDate", "DueDate")["value"] == "{{fieldChange.fromString}}"
+    reporter_op = _restore_operation("Reporter", "Reporter")
+    assert reporter_op["fieldType"] == "reporter"
+    assert reporter_op["value"] == {"type": "SMART", "value": "{{fieldChange.from}}"}
+    # System arrays (fixVersions, components) restore the list-of-SMART split.
+    fix_versions_op = _restore_operation("Fix Versions", "Fix Versions")
+    assert fix_versions_op["fieldType"] == "fixversions"
+    assert fix_versions_op["value"] == [{"type": "SMART", "value": '{{fieldChange.fromString.split(", ")}}'}]
+    # System labels never restore through an operation — advancedFields only.
+    from stint.exceptions import RegistryError
+
+    with pytest.raises(RegistryError, match="never restores through an operation"):
+        _restore_operation("Labels", "Labels")
+    text_op = _restore_operation("asset_id", CustomField(alias="asset_id", name="Asset", type=TextField, options=[]))
+    assert text_op["value"] == "{{fieldChange.fromString}}"  # bare string: SMART is rejected for textfields
+
+
+def test_guard_system_labels_restore_rides_advanced_fields():
+    guard = ControlFieldGuard(alias="guard", fields=["Labels"], allowed_writers=[User("svc@example.com")])
+    payload = guard.build_payload(["Labels"])
+    (edit,) = [c for c in payload["components"] if c["type"] == "jira.issue.edit"]
+    assert edit["value"]["operations"] == []
+    advanced = json.loads(edit["value"]["advancedFields"])
+    assert advanced == {"fields": {"labels": '{{fieldChange.fromString.split(" ").asJsonStringArray}}'}}
 
 
 # ── Desired snapshot ─────────────────────────────────────────────────
@@ -370,6 +451,54 @@ def test_desired_guard_derives_control_fields():
     assert rule.allowed_writers == (("user", "svc-automation@example.com"), ("role", "Administrators"))
     assert rule.scope_projects == ("TRK",)
     assert desired.projects["TRK"].automation_rule_scheme == "trk_rules"
+
+
+def test_desired_multi_field_guard_expands_to_one_rule_per_field():
+    """Two issue types sharing one ScreenScheme, one multi-field guard: one
+    desired rule per guarded field (deduped across the issue types), each
+    alias- and name-suffixed."""
+    severity = CustomField(alias="severity", name="Severity", type=SelectField, options=["Low", "High"])
+    cve = CustomField(alias="cve_ids", name="CVE Ids", type=LabelsField, options=[])
+    # Fields sit on every screen (the Edit screen included): the new pattern
+    # the guard can actually restore under.
+    shared_screen = Screen(alias="trk_screen", name="TRK", fields=["Summary", severity, cve])
+    screen_scheme = ScreenScheme(
+        alias="trk_screens", name="TRK Screens", create=shared_screen, edit=shared_screen, view=shared_screen
+    )
+    guard = ControlFieldGuard(
+        alias="trk_guard",
+        name="TRK: revert control-field edits",
+        fields=[severity, cve],
+        allowed_writers=[User("svc@example.com")],
+    )
+    rules = AutomationRuleScheme(alias="trk_rules", name="TRK Automation", rules=[guard])
+
+    class Bug(IssueType):
+        __alias__ = "bug"
+        __screen_scheme__ = screen_scheme
+
+    class Task(IssueType):
+        __alias__ = "task"
+        __screen_scheme__ = screen_scheme  # same scheme: same fields, twice
+
+    class Tracked(Project):
+        __key__ = "TRK"
+        __issuetypes__ = [Bug, Task]
+        __automation_rule_scheme__ = rules
+
+    desired = build_desired_snapshot()
+    guard_rules = {a: r for a, r in desired.automation_rules.items() if a.startswith("trk_guard")}
+    # Deduped (two issue types on one scheme do NOT duplicate the fields)
+    # and one rule per field.
+    assert set(guard_rules) == {"trk_guard.severity", "trk_guard.cve_ids"}
+    severity_rule = guard_rules["trk_guard.severity"]
+    assert severity_rule.name == "TRK: revert control-field edits (severity)"
+    assert severity_rule.payload["trigger"]["value"]["fields"] == [
+        {"value": "{{stint.field.severity}}", "type": "field"}
+    ]
+    assert severity_rule.is_guard and severity_rule.scope_projects == ("TRK",)
+    cve_rule = guard_rules["trk_guard.cve_ids"]
+    assert cve_rule.payload["trigger"]["value"]["fields"] == [{"value": "{{stint.field.cve_ids}}", "type": "field"}]
 
 
 def test_desired_guard_explicit_fields_win():
@@ -503,6 +632,55 @@ def test_diff_idempotent_when_payload_matches():
         if isinstance(c, (UpdateAutomationRule, SetAutomationRuleState, SetAutomationRuleScope))
     ]
     assert not result.warnings
+
+
+def test_diff_flags_actor_drift():
+    """The payload normalizer drops ``actor`` (the ops send it from the
+    declaration), so a declared actor change is only visible through an
+    explicit comparison against the reflected ``actor.actor`` accountId."""
+    severity = CustomField(alias="severity", name="Severity", type=SelectField, options=["Low", "High"])
+    guard = _guard(fields=[severity], actor=User("new-actor@example.com"))
+    AutomationRuleScheme(alias="trk_rules", name="TRK Automation", rules=[guard])
+
+    class Bug(IssueType):
+        __alias__ = "bug"
+
+    class Tracked(Project):
+        __key__ = "TRK"
+        __issuetypes__ = [Bug]
+        __automation_rule_scheme__ = AutomationRuleScheme(alias="trk_rules", rules=[guard])
+
+    desired = build_desired_snapshot()
+    want = desired.automation_rules["trk_control_guard"]
+    state = _state()
+    state.custom_fields["severity"] = CustomFieldMapping(id="customfield_10056")
+    mapping_refs = {"severity": "customfield_10056", "writer0": "acct-svc", "writer1": "10360"}
+    state.automation_rules["trk_control_guard"] = AutomationRuleMapping(id="uuid-1", name=want.name, refs=mapping_refs)
+    resolved = {ref_placeholder(kind, name): mapping_refs[name] for name, kind, _value in want.refs}
+    reflected = substitute_refs(json.loads(json.dumps(want.payload)), resolved)
+    reflected["actor"] = {"type": "ACCOUNT_ID", "actor": "acct-old-actor"}  # runs as someone else
+    snap = _snapshot()
+    snap.automation_rules["uuid-1"] = _rule_snapshot(want.name, reflected)
+    result = diff(
+        desired=desired,
+        snapshot=snap,
+        state=state,
+        member_params={"new-actor@example.com": "acct-new-actor", "svc-automation@example.com": "acct-svc"},
+    )
+    updates = [c for c in result.changes if isinstance(c, UpdateAutomationRule)]
+    assert len(updates) == 1
+    assert updates[0].actor == "new-actor@example.com"
+
+    # Same actor on both sides: no update.
+    reflected["actor"] = {"type": "ACCOUNT_ID", "actor": "acct-new-actor"}
+    snap.automation_rules["uuid-1"] = _rule_snapshot(want.name, reflected)
+    result = diff(
+        desired=desired,
+        snapshot=snap,
+        state=state,
+        member_params={"new-actor@example.com": "acct-new-actor", "svc-automation@example.com": "acct-svc"},
+    )
+    assert not [c for c in result.changes if isinstance(c, UpdateAutomationRule)]
 
 
 def test_diff_flags_payload_drift():
@@ -791,6 +969,89 @@ async def test_guard_writer_check_refuses_and_allows():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_guard_writer_check_verifies_project_role_membership():
+    """A ProjectRole allowed writer exempts the account only when its
+    membership in that role on the bound project is verifiable (state
+    carries the project id). Without a resolvable project id, the role
+    never exempts and the error says so (finding: a guard with
+    allowed_writers=[ProjectRole(...)] always needed --allow-lockout even
+    when the account was in the role)."""
+    mock = respx.mock
+    # Only what _guard_allowed_writer_check reads: myself, groups, and the
+    # project-role reads (a full _stub_automation would answer /role first).
+    mock.get(f"{CLOUD_ROOT}/myself").mock(return_value=httpx.Response(200, json={"accountId": "acct-svc"}))
+    mock.get(f"{CLOUD_ROOT}/user").mock(return_value=httpx.Response(200, json={"groups": {"size": 0, "items": []}}))
+    # acct-svc is in the Administrators role on project 10010.
+    mock.get(f"{CLOUD_ROOT}/project/10010/role").mock(
+        return_value=httpx.Response(200, json={"Administrators": f"{CLOUD_ROOT}/project/10010/role/10360"})
+    )
+    mock.get(f"{CLOUD_ROOT}/project/10010/role/10360").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "name": "Administrators",
+                "actors": [{"id": "a1", "type": "User", "actorUser": {"accountId": "acct-svc"}}],
+            },
+        )
+    )
+    engine = _engine()
+    state = _state()  # projects["TRK"] -> id 10010
+
+    async with engine:
+        # Role membership verifiable and matching: exempt.
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op._guard_allowed_writer_check(
+                engine.dialect,
+                "guard",
+                [("role", "Administrators")],
+                allow_lockout=False,
+                scope_projects=["TRK"],
+                state=state,
+            ),
+        )
+        # No bound project resolvable: roles never exempt, and the error
+        # names that limitation. (Fresh engine per case: memberships cache
+        # on the dialect instance would otherwise pin the first answer.)
+        with pytest.raises(Exception, match="verifiable"):
+            engine2 = _engine()
+            async with engine2:
+                await _run_in_ctx(
+                    engine2,
+                    state,
+                    lambda: op._guard_allowed_writer_check(
+                        engine2.dialect,
+                        "guard",
+                        [("role", "Administrators")],
+                        allow_lockout=False,
+                        scope_projects=[],
+                        state=state,
+                    ),
+                )
+        # Role exists but the account is not a member: refuse.
+        mock.get(f"{CLOUD_ROOT}/project/10010/role/10360").mock(
+            return_value=httpx.Response(200, json={"name": "Administrators", "actors": []})
+        )
+        with pytest.raises(Exception, match="not among the guard's allowed writers"):
+            engine3 = _engine()
+            async with engine3:
+                await _run_in_ctx(
+                    engine3,
+                    state,
+                    lambda: op._guard_allowed_writer_check(
+                        engine3.dialect,
+                        "guard",
+                        [("role", "Administrators")],
+                        allow_lockout=False,
+                        scope_projects=["TRK"],
+                        state=state,
+                    ),
+                )
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_update_automation_rule_puts_resolved_payload(tmp_path: Any):
     mock = respx.mock
     _stub_automation(mock)
@@ -1003,7 +1264,7 @@ async def test_check_guard_drift_disabled_and_allow_list():
     snap = _check_snapshot_with_wide_grant()
     snap.automation_rules["uuid-1"] = _rule_snapshot(want.name, want.payload, state="DISABLED")
     report = await _run_check(project_cls, state, snap)
-    assert any("guard 'trk_control_guard' is disabled in Jira" in w for w in report.warnings)
+    assert any("guard 'trk_control_guard' has a disabled rule in Jira" in w for w in report.warnings)
 
     # Allow-list no longer covers the authenticated account.
     drift_guard = _guard(allowed_writers=[User("someone-else@example.com")])
@@ -1024,6 +1285,163 @@ async def test_check_guard_drift_disabled_and_allow_list():
     snap.automation_rules["uuid-1"] = _rule_snapshot(want.name, want.payload)
     report = await _run_check(Other, state, snap)
     assert any("no longer includes the authenticated account" in w for w in report.warnings)
+
+
+# ── Guard runtime checks (edit screen + actor) ───────────────────────
+def _guard_runtime_schema() -> tuple[type[Project], Any]:
+    """Guard fields ON the Edit screen (the restorable pattern) with a
+    declared actor; the snapshot helpers flip individual pieces."""
+    severity = CustomField(alias="severity", name="Severity", type=SelectField, options=["Low", "High"])
+    shared = Screen(alias="trk_screen", name="TRK", fields=["Summary", severity])
+    screen_scheme = ScreenScheme(alias="trk_screens", name="TRK Screens", create=shared, edit=shared, view=shared)
+    guard = _guard(fields=[severity], actor=User("svc-automation@example.com"))
+    rules = AutomationRuleScheme(alias="trk_rules", name="TRK Automation", rules=[guard])
+
+    class Bug(IssueType):
+        __alias__ = "bug"
+        __screen_scheme__ = screen_scheme
+
+    class Tracked(Project):
+        __key__ = "TRK"
+        __issuetypes__ = [Bug]
+        __automation_rule_scheme__ = rules
+
+    return Tracked, guard
+
+
+def _guard_runtime_snapshot(*, edit_fields: tuple[str, ...] = ("summary", "customfield_10056")) -> Snapshot:
+    from stint.state.snapshot import (
+        IssueTypeScreenSchemeMappingSnapshot,
+        IssueTypeScreenSchemeSnapshot,
+        IssueTypeSnapshot,
+        ScreenSchemeSnapshot,
+        ScreenSnapshot,
+        ScreenTabSnapshot,
+        SecurityLevelMemberSnapshot,
+        SecurityLevelSnapshot,
+        SecuritySchemeSnapshot,
+    )
+
+    snap = _check_snapshot_with_wide_grant()
+    snap.issuetypes["10001"] = IssueTypeSnapshot(id="10001", name="Bug")
+    snap.issuetype_screen_schemes["itss-1"] = IssueTypeScreenSchemeSnapshot(
+        id="itss-1",
+        name="TRK ITSS",
+        mappings=(IssueTypeScreenSchemeMappingSnapshot(issuetype_id="10001", screen_scheme_id="ss-1"),),
+    )
+    snap.screen_schemes["ss-1"] = ScreenSchemeSnapshot(id="ss-1", name="TRK Screens", mappings={"edit": "scr-1"})
+    snap.screens["scr-1"] = ScreenSnapshot(
+        id="scr-1", name="Edit", tabs=(ScreenTabSnapshot(id="t1", name="Fields", fields=edit_fields),)
+    )
+    snap.security_schemes["sec-1"] = SecuritySchemeSnapshot(
+        id="sec-1",
+        default_security_level_id="10021",
+        levels=[
+            SecurityLevelSnapshot(
+                id="10021",
+                name="Sec",
+                is_default=True,
+                members=(SecurityLevelMemberSnapshot(type="user", id="m1", name="svc", parameter="acct-svc"),),
+            ),
+        ],
+    )
+    snap.projects["TRK"] = dataclasses.replace(
+        snap.projects["TRK"], issuetype_screen_scheme_id="itss-1", issue_security_scheme_id="sec-1"
+    )
+    return snap
+
+
+async def _run_guard_check(project_cls: type[Project], state: StateFile, snapshot: Snapshot) -> Any:
+    from stint.check import CheckReport, _check_guards
+
+    report = CheckReport(project=project_cls.__key__)
+    engine = _engine()
+    async with engine:
+        await _check_guards(engine.dialect, project_cls, state, snapshot, report)
+    return report
+
+
+def _guard_runtime_state() -> StateFile:
+    state = _state()
+    state.issuetypes["bug"] = SimpleMapping(id="10001")
+    state.custom_fields["severity"] = CustomFieldMapping(id="customfield_10056")
+    want = build_desired_snapshot().automation_rules["trk_control_guard"]
+    state.automation_rules["trk_control_guard"] = AutomationRuleMapping(id="uuid-1", name=want.name)
+    return state
+
+
+def _perms_check_response(*granted: str) -> dict[str, Any]:
+    """The /permissions/check shape (live-pinned 2026-12-01): projectPermissions
+    entries keyed by permission, each carrying the granted numeric project ids."""
+    return {
+        "globalPermissions": [],
+        "projectPermissions": [{"permission": key, "projects": [10010], "issues": []} for key in granted],
+    }
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_check_guard_field_on_live_edit_screen_is_clean():
+    mock = respx.mock
+    _stub_automation(mock)
+    # The /permissions/check probe: the actor holds everything.
+    mock.post(f"{CLOUD_ROOT}/permissions/check").mock(
+        return_value=httpx.Response(
+            200, json=_perms_check_response("BROWSE_PROJECTS", "EDIT_ISSUES", "ADMINISTER_PROJECTS")
+        )
+    )
+    project_cls, _guard = _guard_runtime_schema()
+    report = await _run_guard_check(project_cls, _guard_runtime_state(), _guard_runtime_snapshot())
+    assert not report.errors
+    assert not [w for w in report.warnings if "guard" in w]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_check_guard_field_off_live_edit_screen_is_an_error():
+    mock = respx.mock
+    _stub_automation(mock)
+    mock.post(f"{CLOUD_ROOT}/permissions/check").mock(
+        return_value=httpx.Response(
+            200, json=_perms_check_response("BROWSE_PROJECTS", "EDIT_ISSUES", "ADMINISTER_PROJECTS")
+        )
+    )
+    project_cls, _guard = _guard_runtime_schema()
+    # The Edit screen no longer exposes the guarded custom field.
+    report = await _run_guard_check(
+        project_cls, _guard_runtime_state(), _guard_runtime_snapshot(edit_fields=("summary",))
+    )
+    assert any("not on the live Edit screen" in e and "Automation's Edit issue action" in e for e in report.errors)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_check_guard_actor_not_in_default_security_level_warns():
+    mock = respx.mock
+    _stub_automation(mock)
+    mock.post(f"{CLOUD_ROOT}/permissions/check").mock(
+        return_value=httpx.Response(
+            200, json=_perms_check_response("BROWSE_PROJECTS", "EDIT_ISSUES", "ADMINISTER_PROJECTS")
+        )
+    )
+    project_cls, _guard = _guard_runtime_schema()
+    snap = _guard_runtime_snapshot()
+    snap.security_schemes["sec-1"].levels[0].members = ()  # the actor is not a member
+    report = await _run_guard_check(project_cls, _guard_runtime_state(), snap)
+    assert any("default security level" in w and "never" in w for w in report.warnings)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_check_guard_actor_without_project_admin_warns():
+    mock = respx.mock
+    _stub_automation(mock)
+    mock.post(f"{CLOUD_ROOT}/permissions/check").mock(
+        return_value=httpx.Response(200, json=_perms_check_response("BROWSE_PROJECTS", "EDIT_ISSUES"))
+    )
+    project_cls, _guard = _guard_runtime_schema()
+    report = await _run_guard_check(project_cls, _guard_runtime_state(), _guard_runtime_snapshot())
+    assert any("ADMINISTER_PROJECTS" in w for w in report.warnings)
 
 
 # ── Audit integration ────────────────────────────────────────────────

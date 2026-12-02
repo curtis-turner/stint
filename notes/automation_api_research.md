@@ -263,7 +263,9 @@ the same shape stint writes.
   `ruleHome`, `billingType`, `authorAccountId`, `collaborators`,
   `state` (own op), `ruleScopeARIs` (own op), `projects` (export noise),
   `schemaVersion` (the echo nulls it), `eventFilters` (scope-derived),
-  `actor` for guards, and defaults absent `children`/`conditions` to `[]`
+  `actor` for guards (compared explicitly against the reflected
+  `actor.actor` — the declaration's actor is re-sent by every create/
+  update op), and defaults absent `children`/`conditions` to `[]`
   (the echo omits or nulls them where create sends `[]`).
 
 ## 5. Live-gate verdict (2026-11-25, scripts/live_gate_021.py)
@@ -281,3 +283,211 @@ the same shape stint writes.
   empty allow-list, restored a violating select write in ~2s, the
   changelog entry authored by "Automation for Jira", and the guard's
   comment fired. detect ✓ comment ✓ revert ✓.
+
+## 6. Second tenant round (2026-11-30 / 2026-12-01): guard bugs found wiring
+   a multi-field guard, and the shapes that fix them
+
+Everything below was found offline by inspecting the payload stint
+generates, then probed live with disabled, immediately-deleted rules (one
+`POST rule` per variant) and, where noted, live reverts.
+
+### 6a. `fieldChange` carries only the FIRST changed value — one rule per field
+
+A single rule with one SET per guarded field restores **every** guarded
+field to the first change's old value (data corruption; the 0.21 notes'
+"an edit that changes two guarded fields restores only the first" was the
+optimistic half). The compare-condition if-block (condition on
+`{{fieldChange.fieldId}}`) would fix it inside one rule, but its component
+shape is undocumented and unprobed — the fix stint ships is one rule per
+guarded field (alias `<guard>.<field>`).
+
+### 6b. The restore value shape depends on the field type (probe table)
+
+All on a Jira Cloud company-managed project. `{"type": "SMART"}` value
+forms unless noted; `fieldType` present as stint sends it.
+
+| Field (type) | 0.21.0 form | Accepted form |
+|---|---|---|
+| single-line text custom (`:textfield`) | 400 type mismatch | bare string `"value": "{{...}}"`, keep `fieldType` |
+| labels custom (`:labels`) | 400 type mismatch | list `[{"type": "SMART", ...}]` accepted at create — **but live it writes ONE label** (see 6c) |
+| Summary (system) | 500 (no `fieldType`) | bare string + `"fieldType": "summary"` |
+| Description (system) | 500 (no `fieldType`) | bare string + `"fieldType": "description"` |
+| Reporter (system) | 500 (no `fieldType`) | SMART object + `"fieldType": "reporter"`; a bare string fails ("no String-argument constructor ... `SimpleValue`") |
+
+Also rejected for labels: a bare string, a SMART object with or without
+`.split(" ")`, a list of bare strings, and the KB export form (field by
+NAME). A bare string without `fieldType` gives a 500 for system fields.
+The generic error body carries the rejected component pointer under
+`errors[].field` (`component:__NEW__ACTION__<id>.customfield_NNNNN`) —
+the 200-char message cut hid it, which is why stint's error messages now
+extract those pointers.
+
+### 6c. `from` vs `fromString`, and labels (live reverts)
+
+- For **id-backed** fields (select, user) `{{fieldChange.from}}` is the
+  raw previous value (option id / accountId) — restore from it.
+- For **string-backed** fields (text custom fields, summary,
+  description) `from` is EMPTY and the old value is only in
+  `{{fieldChange.fromString}}` — restoring from `from` writes an empty
+  value and **wipes the field while the rule reports success** (measured
+  live: text and labels both ended up `None`).
+- For **labels**, `fromString` is the previous set joined by spaces. All
+  operation forms are dead ends (cumulusec, 2026-12-01): the SMART object
+  and a bare string are rejected at create with the generic type-mismatch
+  400, and the create-accepted list-of-SMART
+  `[{"type": "SMART", "value": "{{fieldChange.fromString}}"}]` silently
+  does nothing at runtime. The split advancedFields form —
+  `{"fields": {"<field>": {{fieldChange.fromString.split(" ").asJsonStringArray}}}}`
+  — is accepted everywhere and **restored live on the second report's
+  tenant (their 2026-12-01 probe) but silently no-ops on cumulusec**
+  (comment fires, no changelog entry — the 2026-11-25 harvest's
+  "advancedFields with a smart value" finding again).
+
+  **Net: labels restore is build-dependent.** No probed form corrupts the
+  field, but on a build where no form runs, the guard detects, comments,
+  and does NOT restore labels. Pin a labels guard per tenant with
+  `scripts/probe_text_labels_restore.py` (creates a throwaway labels
+  field, adds it to the Edit screen, pre-sets a value, violates, and
+  verifies the pre-set value returns; the text kind is the verified
+  `fromString` round trip).
+
+This section's acceptance evidence is why stint's restore table is
+pinned by `scripts/live_gate_022.py` per field type: an accepted payload
+and a successful audit-log run can still not restore anything.
+
+### 6d. Automation's Edit action honors the Edit screen
+
+"The Edit work item action only writes fields that are editable on the
+issue, as `editmeta` reports" (audit log: "Edited issue successfully,
+however some of the set fields aren't available. Fields ignored:
+<field>"). The REST `PUT /issue` does not honor screens. Consequences:
+
+- A guard derived from create/view-minus-edit guards exactly the fields
+  Automation **cannot** write back — the default guard is a no-op by
+  construction on every project using the restricted-Edit-screen pattern.
+- The guard's comment posts even when the restore was skipped (the edit
+  action "succeeds"); conditioning it on the restore would need a
+  follow-up condition whose shape is unverified.
+- stint now rejects (validate; check against the live editmeta chain) a
+  guard whose fields are off the bound Edit screen, and autogenerate
+  emits `add_screen_tab_field` for declared-but-missing screen fields.
+
+### 6e. The rule actor needs real access (all silent in the rule API)
+
+- **Default security level**: the project's security scheme stamps a
+  default level whose members exclude "Automation for Jira" — the rule
+  cannot see the event ("The flow actor doesn't have permission to view
+  the event that triggered this flow") and does nothing. Fix: declare
+  `actor=User(<account that can see the issues>)`.
+- **Notification suppression**: the generated restore runs with
+  `sendNotifications: false`; Jira only lets an account with
+  `ADMINISTER_PROJECTS` (or a Jira admin) suppress the notification
+  ("To discard the user notification either admin or project admin
+  permissions are required").
+- Together: a guard actor needs `BROWSE_PROJECTS`, default-level
+  membership (if any), `EDIT_ISSUES`, and `ADMINISTER_PROJECTS`. The rule
+  diff now compares the declared actor against the reflected
+  `actor.actor`, and `engine.check` verifies each requirement.
+
+### 6f. An expired API token runs anonymously
+
+With an expired token, tenant reads come back as-if-unauthenticated
+instead of 401-ing: `GET /project/{key}` misses, `GET /user/search`
+returns `[]` — which stint misread as "No Jira user found for email".
+`GET /myself` is the discriminator (401 or an identity-less body). stint
+probes it when a user search comes back empty and names the credentials.
+
+## 7. Live-gate verdict (2026-12-01, scripts/live_gate_022.py + probe)
+
+Against cumulusec.atlassian.net (project SEC, id 10100):
+
+- **Phase 0-1 (shapes)**: PASS 6/6 — select custom (SMART `from`),
+  text custom (bare `fromString`, throwaway field created via
+  `POST /field`, trashed + deleted after), labels custom
+  (advancedFields split), system summary/description (bare `fromString`
+  + own-id `fieldType`), system reporter (SMART `from` + `fieldType`).
+  Every shape echoed verbatim and survived a PUT with a zero normalizer
+  diff.
+- **Phase 2 (token error)**: PASS — an invalid token: user/search `[]`,
+  /myself 401; resolve_user raises the credentials error, not "No Jira
+  user found".
+- **Phase 3 (permissions/check shape)**: PASS — the endpoint is
+  `POST /rest/api/3/permissions/check` with body
+  `{"accountId", "globalPermissions": [], "projectPermissions":
+  [{"permissions": [...], "projects": [<project int id>]}]}`; the answer
+  lists `projectPermissions[].permission` with the granted project ids.
+  (The first guess, a flat `accountAccountId` + `permissions` body, 400s
+  with "Invalid request payload".) The service account holds
+  BROWSE/EDIT/ADMINISTER on the probe project.
+- **Phase 4 (live revert)**: PASS — the select guard restored the
+  violating write in ~4s (changelog authored by "Automation for Jira").
+- **Multi-field edit, one rule per field** (scripts/
+  probe_multi_field_edit.py): PASS — ONE edit changing two guarded
+  fields simultaneously fired BOTH per-field rules, and each restored
+  its OWN field to its own previous value in ~3s (a: violation-a →
+  orig-a; b: violation-b → orig-b). The event-global-fieldChange
+  corruption risk did not materialize: each rule's ``fieldChange`` is
+  scoped to the field whose change fired it. (First probe run looked
+  like a failure — the rules restored correctly ~2s after the
+  violation while the probe's poll loop, `all(restored.values())` over
+  an empty dict, never ran and deleted the rules mid-flight.)
+- **Text E2E** (scripts/probe_text_labels_restore.py): PASS — a violating
+  text write restored to the pre-set value in ~3s.
+- **Labels E2E**: FAIL on this build — see 6c (no form restores).
+
+Notes learned on the way:
+
+- Screen membership propagates lazily: a field added to a tab is not
+  immediately writable ("not on the appropriate screen, or unknown");
+  ~10s was enough.
+- Trash custom field: `POST /field/{id}/trash`; delete is
+  `DELETE /field/{id}` (async task, 303).
+
+## 8. Restore-form matrix per field type (2026-12-01, scripts/probe_field_type_matrix.py)
+
+Every field type stint can guard was probed AND round-tripped live on
+cumulusec (Jira 1001.0.0-SNAPSHOT, build 100297): create the field (plus
+options/versions/components/groups as needed), add it to the Edit
+screen, pre-set a real value, guard it (allow-list matches nobody),
+violate via REST, and poll for the PRE-SET value to come back. 857
+tests pin the shapes offline; the matrix is the per-tenant re-pin.
+
+**Restores (~3s each, verified end to end):**
+
+| Field | Restore value (operations form, field by ID + fieldType) |
+|---|---|
+| select, radio | SMART object `{{fieldChange.from}}` |
+| user (picker) | SMART object `{{fieldChange.from}}` (accountId) |
+| version | SMART object `{{fieldChange.fromString.split(", ")}}` |
+| multiversion | LIST `[{"type": "SMART", "value": "{{fieldChange.fromString.split(\", \")}}"}]` |
+| text, textarea, url, number | bare string `{{fieldChange.fromString}}` |
+| summary, description, environment, duedate (system) | bare string `{{fieldChange.fromString}}` |
+| reporter, assignee, priority (system) | SMART object `{{fieldChange.from}}` |
+
+**Accepted at create but does NOT restore on build 100297** (stint
+generates the accepted form; pin per tenant):
+
+| Field | Best accepted form | Tried and dead |
+|---|---|---|
+| date, datetime | bare string `fromString` | SMART `from`, SMART split object — all rejected at create |
+| multiselect, checkboxes, multiuser, multigroup | LIST `[{"type": "SMART", "value": "{{fieldChange.fromString.split(\", \")}}"}]` | SMART/bare split (rejected at create — arrays accept only LIST values), from-split LIST (accepted, dead) |
+| labels (custom and system) | advancedFields split | every operation form |
+| group | SMART object `from` | name objects, bare strings (rejected), SMART fromString/split (accepted, dead) |
+| fixVersions, components (system) | LIST split | same as the array family |
+
+Build-dependence: the labels advancedFields form restored on the second
+report's tenant the same day it silently no-ops here — per-tenant
+pinning is mandatory before trusting any guard on the dead list. No
+probed form corrupts a field (a dead form leaves the violating value in
+place; the audit log shows the edit skipped).
+
+Probe-script learnings: textarea/environment/description values are ADF
+on PUT (plain strings 400 with "Operation value must be an Atlassian
+Document"); priority PUT takes `{"id": ...}` (the string forms fail
+with the inverted message "Specify the Priority (id or name) in the
+string format"); fixVersions/components take arrays; multi-value picker
+display names are NOT valid write refs (which is why the multiversion
+restore works — version names ARE — and multiuser/multigroup do not);
+screen membership propagates lazily (~10s). stint's
+`MultiGroupField.searcher_key` was wrong (`multiselectsearcher` →
+`grouppickersearcher`) and is fixed — field creation 400'd before.

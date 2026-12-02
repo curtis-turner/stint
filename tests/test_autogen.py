@@ -122,9 +122,10 @@ def test_desired_screen_carries_one_tab_with_field_refs():
     assert tab.name == "Fields"
     # CustomField refs resolve to aliases; system names pass through.
     assert "Summary" in tab.field_refs
-    # Severity is a control field: on create/view, OFF the edit screen (the
-    # restricted-Edit-screen pattern the control-field guard enforces).
-    assert "bug_severity" not in tab.field_refs
+    # Severity sits ON the edit screen: Automation's Edit action only writes
+    # fields the issue's Edit screen exposes, so the guard's restore needs
+    # it there (a field off it cannot be restored — measured live).
+    assert "bug_severity" in tab.field_refs
     view = desired.screens["bug_view"]
     assert "bug_severity" in view.tabs[0].field_refs
 
@@ -1603,6 +1604,39 @@ def test_security_scheme_project_hint_warning():
     result = diff(desired=desired, snapshot=_empty_snapshot(), state=state, allow_delete=False)
     assert any("orphan_hint" in w and "NOSUCH" in w for w in result.warnings)
     assert not any(isinstance(c, SetProjectIssueSecurityScheme) for c in result.changes)
+
+
+def test_screen_diff_emits_adds_for_missing_fields():
+    """Declared fields missing from the reflected screen are actionable in
+    the add direction: AddScreenTabField is emitted (a guard's fields must
+    land on the Edit screen without a hand-written migration), while the
+    warning now covers only the non-emittable direction (removals)."""
+    from typing import Any
+
+    from stint.autogen.desired import DesiredScreen, DesiredScreenTab, DesiredSnapshot
+    from stint.autogen.diff import AddScreenTabField, diff
+    from stint.state.file import ScreenMapping
+    from stint.state.snapshot import ScreenSnapshot, ScreenTabSnapshot, ServerInfoSnapshot
+
+    severity_alias = "add_severity"
+    desired = DesiredSnapshot()
+    desired.screens["trk_edit"] = DesiredScreen(
+        alias="trk_edit",
+        name="TRK Edit",
+        description="",
+        tabs=(DesiredScreenTab(name="Fields", field_refs=("Summary", severity_alias)),),
+    )
+    state = StateFile(env="dev", jira_url="https://x.example.com")
+    state.custom_fields[severity_alias] = CustomFieldMapping(id="customfield_10056")
+    state.screens["trk_edit"] = ScreenMapping(id="scr-1")
+    snap = Snapshot(server_info=ServerInfoSnapshot(deployment_type="Cloud", version="1", base_url="x"))
+    snap.screens["scr-1"] = ScreenSnapshot(
+        id="scr-1", name="TRK Edit", tabs=(ScreenTabSnapshot(id="t1", name="Fields", fields=("summary",)),)
+    )
+    result: Any = diff(desired=desired, snapshot=snap, state=state)
+    adds = [c for c in result.changes if isinstance(c, AddScreenTabField)]
+    assert [(c.tab_name, c.field_alias) for c in adds] == [("Fields", severity_alias)]
+    assert any("add(s) were emitted" in w and severity_alias in w for w in result.warnings)
 
 
 # ── SECURITY_SCHEME_ISSUE findings 7, 8 ──────────────────────────────

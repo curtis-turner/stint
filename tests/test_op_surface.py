@@ -804,9 +804,45 @@ async def test_resolve_lead_passes_through_non_email():
 @respx.mock
 async def test_resolve_lead_no_user_raises_configuration_error():
     respx.get(f"{CLOUD_ROOT}/user/search").mock(return_value=httpx.Response(200, json=[]))
+    # The empty-search path probes /myself to distinguish "no such user"
+    # from "the request ran anonymously (expired token)" — the credentials
+    # are fine here, so the original no-user error stands.
+    respx.get(f"{CLOUD_ROOT}/myself").mock(
+        return_value=httpx.Response(200, json={"accountId": "acct-me", "emailAddress": "me@acme.com"})
+    )
     engine = _cloud_engine()
     try:
         with pytest.raises(ConfigurationError, match="No Jira user found"):
+            await engine.dialect.resolve_lead("missing@acme.com")
+    finally:
+        await engine.close()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_resolve_lead_with_expired_token_names_the_credentials():
+    """An expired/revoked API token makes Jira run requests anonymously:
+    the search returns [] (no 401), and /myself comes back identity-less.
+    The error must name the credentials, not the address (measured live
+    2026-11-30: the lead migration spent several rounds on the address)."""
+    respx.get(f"{CLOUD_ROOT}/user/search").mock(return_value=httpx.Response(200, json=[]))
+    respx.get(f"{CLOUD_ROOT}/myself").mock(return_value=httpx.Response(200, json={}))
+    engine = _cloud_engine()
+    try:
+        with pytest.raises(ConfigurationError, match="expired or revoked"):
+            await engine.dialect.resolve_lead("missing@acme.com")
+    finally:
+        await engine.close()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_resolve_lead_with_rejected_token_names_the_credentials():
+    respx.get(f"{CLOUD_ROOT}/user/search").mock(return_value=httpx.Response(200, json=[]))
+    respx.get(f"{CLOUD_ROOT}/myself").mock(return_value=httpx.Response(401, json={"message": "nope"}))
+    engine = _cloud_engine()
+    try:
+        with pytest.raises(ConfigurationError, match="401"):
             await engine.dialect.resolve_lead("missing@acme.com")
     finally:
         await engine.close()

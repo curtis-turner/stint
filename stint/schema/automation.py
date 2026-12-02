@@ -18,13 +18,14 @@ Two declarations:
   unknown reference.
 
 - ``ControlFieldGuard``: the revert rule generated from the schema. The
-  detect-and-revert control for the restricted-Edit-screen pattern: the
-  screen lock is cosmetic for API clients (JRACLOUD-98054), so a guard rule
-  fires on "Field value changed" for the control fields and puts the old
-  value back when the writer is not an allowed writer. stint knows the
-  control fields (create/view screens minus the edit screen), the field
-  types, and the identities that should be allowed — the payload is
-  generated from those, with the same ``{{stint.*}}`` placeholders.
+  detect-and-revert control for guarded fields: a guard rule fires on
+  "Field value changed" for a guarded field and puts the old value back
+  when the writer is not an allowed writer. stint knows the field types,
+  the restore value shape per type, and the identities that should be
+  allowed — the payload is generated from those, with the same
+  ``{{stint.*}}`` placeholders. One rule per guarded field (``fieldChange``
+  carries only the first changed value), and every guarded field must sit
+  on the issue's Edit screen (Automation's Edit action honors it).
 
 Cross-cutting rule: **never let the guard fight the service.** The service
 account (the authenticated account) and the rule's actor are always allowed
@@ -44,11 +45,18 @@ from stint.exceptions import ConfigurationError, RegistryError
 from stint.fields import (
     CheckboxesField,
     CustomField,
+    DateField,
+    DateTimeField,
     LabelsField,
     MultiGroupField,
     MultiSelectField,
     MultiUserField,
     MultiVersionField,
+    NumberField,
+    TextAreaField,
+    TextField,
+    URLField,
+    VersionField,
     jira_system_field_id,
 )
 from stint.registry import _declaring_module, registry
@@ -393,28 +401,49 @@ class AutomationRule:
 class ControlFieldGuard:
     """The detect-and-revert rule for control fields, generated from the schema.
 
-    A guard rule fires on "Field value changed" for the guarded fields
-    (default: the control fields derived from the bound project's declared
-    screens — create/view minus edit), checks who made the change, and puts
-    the previous value back when the writer is not an allowed writer.
+    A guard rule fires on "Field value changed" for a guarded field, checks
+    who made the change, and puts the previous value back when the writer
+    is not an allowed writer.
 
-    - ``fields``: explicit field list (CustomField instances or system field
-      names) to add or narrow the derivation. ``None`` derives the control
-      fields from the bound project at autogenerate time.
+    - ``fields``: the field list to guard (CustomField instances or system
+      field names). ``None`` derives the control fields from the bound
+      project at autogenerate time (create/view screens minus the edit
+      screen). **Every guarded field must be on the issue's Edit screen**:
+      Automation's Edit issue action only writes fields ``editmeta``
+      exposes, and ``editmeta`` follows the Edit screen — a guard on a
+      field off it cannot restore anything (its comment still fires, the
+      audit log shows "fields ignored"). ``stint validate`` rejects guards
+      whose fields are off the bound Edit screen; put the field on the
+      Edit screen and guard it with an explicit ``fields=``.
     - ``allowed_writers``: User emails, Group names, and ProjectRole names
       whose edits pass through. The authenticated service account and the
       rule actor are always allowed, enforced by ``stint validate`` and at
       apply time — a guard that reverts the service's own writes is worse
       than no guard.
-    - ``on_violation``: ``"revert"`` (restore the previous values,
+    - ``on_violation``: ``"revert"`` (restore the previous value,
       notifications off so watchers are not paged twice) and ``"comment"``
       (note the revert on the issue, mentioning the initiator).
       ``"notify"``/``"webhook"`` are not supported yet — declare a custom
       AutomationRule for those.
+    - ``actor``: "Run rule as". The default (None) is Jira's
+      "Automation for Jira" app account, which cannot see issues in a
+      project whose security scheme stamps a default security level it is
+      not a member of — the guard triggers, posts nothing, and never
+      restores (a silent no-op the rule API reports as healthy). Declare a
+      real ``actor=User(...)`` that can see the issues; ``engine.check``
+      verifies the actor's visibility when a guard is applied. Suppressing
+      the revert's notifications (``sendNotifications: false``) also
+      requires the actor to hold ``ADMINISTER_PROJECTS``.
 
-    The generated payload carries ``{{stint.*}}`` placeholders; refs resolve
-    at apply time like a hand-written rule's. "Allow rule trigger" stays
-    off so the revert cannot re-trigger the rule.
+    **One rule per guarded field.** ``fieldChange`` on the Field-value-
+    changed trigger holds only the FIRST changed value, so a single rule
+    restoring N fields would write the first change's old value into all
+    of them. Autogenerate therefore expands a multi-field guard into one
+    rule per field (alias ``<guard>.<field>``, name suffixed); a
+    single-field guard is one rule with the guard's own alias and name.
+    The generated payload carries ``{{stint.*}}`` placeholders; refs
+    resolve at apply time like a hand-written rule's. "Allow rule trigger"
+    stays off so the revert cannot re-trigger the rule.
     """
 
     alias: str
@@ -507,36 +536,210 @@ class ControlFieldGuard:
 # rule, see notes/automation_api_research.md): advancedFields with a smart
 # value saves but the action silently never executes, and a plain-string
 # smart value inside an operation is rejected at create — only this form
-# runs (verified live: a select restore lands in ~58s and later actions
+# runs (verified live: a select restore lands in ~2s and later actions
 # in the rule still fire).
 RESTORE_VALUE_TYPE_SMART = "SMART"
 
 
-def guard_restore_value(kind: str) -> dict[str, Any]:
-    """The Edit-issue restore value for one guarded field.
+def guard_restore_value(kind: str) -> Any:
+    """The Edit-issue restore value for one guarded field (operation form).
 
     Live-measured (2026-11-25, see notes/automation_api_research.md): on
     the Field-value-changed trigger the ``changelog`` smart value is EMPTY
-    — the change arrives as ``fieldChange``. ``{{fieldChange.from}}`` is
-    the raw previous value (select: option id; user: the accountId;
-    labels: the previous space-joined set), so the request's "restore from
-    the raw from value, not fromString" holds on ``fieldChange.from``.
-    ``fieldChange`` holds only the FIRST changed value, so an edit that
-    changes two guarded fields at once reverts only the first — a
-    measured, documented limit of the trigger.
+    — the change arrives as ``fieldChange``. ``fieldChange`` holds only the
+    FIRST changed value, which is why a multi-field guard generates one
+    rule per guarded field (see ``build_guard_payload``).
 
-    ``kind`` picks the template: ``labels`` splits the previous
-    space-joined set, ``multi`` splits the comma-joined set, anything
-    else restores the raw value (users and groups included — the old
-    ``{"accountId": ...}`` object forms belonged to the dead
-    advancedFields shape).
+    The template depends on how the field stores its previous value.
+    Every shape below was probed AND round-tripped live on build
+    1001.0.0-SNAPSHOT/100297 (2026-12-01, scripts/probe_field_type_matrix.py):
+
+    - ``scalar`` — SMART object ``{"type": "SMART", "value":
+      "{{fieldChange.from}}"}``: id-backed fields whose raw ``from`` is a
+      valid write value (select/radio: option id; user: accountId;
+      system reporter/assignee/priority). A bare string is rejected there
+      ("no String-argument constructor ... SimpleValue"). Restores ~3s.
+    - ``text`` — bare string ``"{{fieldChange.fromString}}"``: string-
+      backed fields whose ``from`` is EMPTY (text/textarea/url/number/
+      date/datetime custom; system summary/description/environment/
+      duedate). Restoring from ``from`` wipes the field while the rule
+      reports success (measured live). The SMART object is rejected for
+      these with the generic type-mismatch 400. Restores ~3s for every
+      type except date/datetime (below).
+    - ``split`` — SMART object with a split template
+      ``{"type": "SMART", "value": "{{fieldChange.fromString.split(\", \")}}"}``:
+      single-value pickers whose previous value is a NAME (version).
+      Restores ~3s.
+    - ``multi`` — LIST value ``[{"type": "SMART", "value":
+      "{{fieldChange.fromString.split(\", \")}}"}]``: array-typed fields
+      (multiselect/checkboxes/multiuser/multigroup/multiversion custom;
+      system fixVersions/components). The list form is the only shape
+      create accepts for arrays; ``multiversion`` restores with it (~3s),
+      the others are accepted-but-dead on build 100297 (see below).
+
+    Build-dependent verdicts on 100297 — accepted forms that did NOT
+    restore, pinned per tenant with ``scripts/probe_field_type_matrix.py``:
+
+    - date/datetime: ``text`` accepted, did not restore; ``scalar``
+      rejected at create.
+    - multiselect/checkboxes/multiuser/multigroup: ``multi`` accepted,
+      did not restore (fromString carries display names, which are not
+      valid user/group/option write refs).
+    - group: every operation form dead (object forms accepted, bare
+      strings rejected); SMART ``from`` kept as the accepted form.
+    - labels (custom and system): every operation form dead; the
+      advancedFields split (``labels_restore_entry``) restores on other
+      tenants — the report author verified it 2026-12-01 — but not here.
+
+    ``kind`` selects the template; ``"labels"`` raises here — labels
+    restore through advancedFields.
     """
-    restore = "{{fieldChange.from}}"
-    if kind == "labels":
-        restore = '{{fieldChange.from.split(" ")}}'
-    elif kind == "multi":
-        restore = '{{fieldChange.from.split(", ")}}'
-    return {"type": RESTORE_VALUE_TYPE_SMART, "value": restore}
+    if kind == "scalar":
+        return {"type": RESTORE_VALUE_TYPE_SMART, "value": "{{fieldChange.from}}"}
+    if kind == "text":
+        return "{{fieldChange.fromString}}"
+    if kind == "split":
+        return {"type": RESTORE_VALUE_TYPE_SMART, "value": SPLIT_COMMA_FROM_STRING_TEMPLATE}
+    if kind == "multi":
+        return [{"type": RESTORE_VALUE_TYPE_SMART, "value": SPLIT_COMMA_FROM_STRING_TEMPLATE}]
+    raise RegistryError(
+        f"unknown guard restore kind {kind!r}: labels restore through the Edit action's "
+        f'advancedFields ({{{{fieldChange.fromString.split(" ").asJsonStringArray}}}}), '
+        f"not an operation"
+    )
+
+
+SPLIT_COMMA_FROM_STRING_TEMPLATE = '{{fieldChange.fromString.split(", ")}}'
+
+# Custom-field types whose previous value is a string: ``fieldChange.from``
+# is empty for them and ``fromString`` carries the old value (measured live
+# 2026-12-01, see notes/automation_api_research.md). Number/date/datetime
+# join the text fields: their ``from`` is empty too, and the bare-string
+# ``fromString`` form is the accepted shape (number restores with it).
+_STRING_BACKED_FIELD_TYPES: frozenset[type] = frozenset(
+    {TextField, TextAreaField, URLField, NumberField, DateField, DateTimeField}
+)
+
+# Array-typed customs: create accepts ONLY a list value for them (the
+# SMART-object and bare-string split forms answer the generic
+# type-mismatch 400; measured live 2026-12-01).
+_ARRAY_FIELD_TYPES: frozenset[type] = frozenset(
+    {MultiSelectField, CheckboxesField, MultiUserField, MultiGroupField, MultiVersionField}
+)
+
+# Single-value picker whose previous value is a NAME: the split-of-
+# fromString SMART object restores it (measured live: version ~3s).
+_SPLIT_RESTORE_FIELD_TYPES: frozenset[type] = frozenset({VersionField})
+
+# System text fields: ``from`` is empty, ``fromString`` carries the value.
+_SYSTEM_TEXT_FIELDS: frozenset[str] = frozenset({"summary", "description", "environment", "duedate"})
+
+# System array fields: create accepts only the list value form.
+# (jira_system_field_id lowercases: "Fix Versions" -> "fixversions")
+_SYSTEM_ARRAY_FIELDS: frozenset[str] = frozenset({"fixversions", "components"})
+
+
+def _custom_field_restore(cf: CustomField) -> Any:
+    """Restore value by declared field type (see ``guard_restore_value``).
+
+    String-backed customs restore ``fromString`` (their ``from`` is empty —
+    restoring from it wipes the field, measured live). Id-backed scalars
+    restore the raw ``from`` (select: option id, user: accountId). Version
+    restores the split-of-fromString SMART object (a name). Array-typed
+    customs restore the list-of-SMART split form. Labels never reach this
+    function: they restore through the Edit action's advancedFields
+    (``labels_restore_entry``).
+    """
+    if cf.type is LabelsField:
+        raise RegistryError(
+            f"labels field {cf.alias!r} restores through the Edit action's advancedFields "
+            f"(labels_restore_entry), not an operation"
+        )
+    if cf.type in _ARRAY_FIELD_TYPES:
+        return guard_restore_value("multi")
+    if cf.type in _SPLIT_RESTORE_FIELD_TYPES:
+        return guard_restore_value("split")
+    if cf.type in _STRING_BACKED_FIELD_TYPES:
+        return guard_restore_value("text")
+    return guard_restore_value("scalar")
+
+
+def _restore_operation(ref: str, field_obj: Any) -> dict[str, Any]:
+    """One Edit-issue ``operations`` entry restoring one guarded field.
+
+    The field is referenced by ID — deterministic, unlike the NAME form
+    the Automation UI writes: this tenant carries three select fields all
+    named "Severity", and the UI-built rule's edit fails at runtime with
+    "We encountered multiple fields with the same name and type". The ID
+    form is verified live (2026-11-25): a select restore landed in ~2s,
+    authored by the Automation actor, with later actions still firing.
+
+    ``fieldType`` is the field's Jira type key — required for system fields
+    too (measured live 2026-11-30: a system-field operation without
+    ``fieldType`` answers 500). System fields carry their own id
+    ("summary", "reporter", ...); custom fields carry the declared field
+    type's id. The value shape depends on the type (see
+    ``guard_restore_value`` for the live-probed table): id-backed scalars
+    take the SMART ``from`` object; string-backed fields (including the
+    system summary/description/environment/duedate) take the bare-string
+    ``fromString``; the system arrays fixVersions/components take the
+    list-of-SMART split. Labels (custom or system) never restore through
+    an operation — ``build_guard_payload`` routes them to advancedFields.
+    """
+    is_custom = isinstance(field_obj, CustomField)
+    field_value = ref_placeholder("field", field_obj.alias) if is_custom else jira_system_field_id(ref)
+    system_id = jira_system_field_id(ref)
+    if (is_custom and field_obj.type is LabelsField) or (not is_custom and system_id == "labels"):
+        raise RegistryError(f"labels field {ref!r} never restores through an operation")
+    if is_custom:
+        value: Any = _custom_field_restore(field_obj)
+        field_type: str = field_obj.type.jira_type_id
+    elif system_id in _SYSTEM_TEXT_FIELDS:
+        value = guard_restore_value("text")
+        field_type = system_id
+    elif system_id in _SYSTEM_ARRAY_FIELDS:
+        value = guard_restore_value("multi")
+        field_type = system_id
+    else:
+        value = guard_restore_value("scalar")
+        field_type = system_id
+    return {
+        "field": {"type": "ID", "value": field_value},
+        "fieldType": field_type,
+        "type": "SET",
+        "value": value,
+    }
+
+
+def labels_restore_entry(field_value: str) -> dict[str, Any]:
+    """The Edit action's ``advancedFields`` entry that restores a labels field.
+
+    Every operation form is a dead end for labels (probed live
+    2026-12-01): a SMART object or a bare string answers the generic
+    type-mismatch 400, and the create-accepted list-of-SMART
+    ``[{"type": "SMART", "value": "{{fieldChange.fromString}}"}]`` form
+    silently does nothing at runtime. The split advancedFields form —
+    ``{"fields": {"<field>": {{fieldChange.fromString.split(" ")
+    .asJsonStringArray}}}}`` — is accepted everywhere and is the form the
+    second report verified live as RESTORING on their tenant (2026-12-01);
+    on our probe tenant it too silently no-ops (comment fires, no
+    changelog entry), matching the 2026-11-25 harvest's "advancedFields
+    with a smart value saves but the action silently never executes".
+
+    **Net: a labels restore is build-dependent and must be pinned per
+    tenant before trusting a labels guard** — run
+    ``scripts/probe_text_labels_restore.py``. On a build where no form
+    restores, the guard detects and comments but does not restore labels
+    (the violating set stays; the audit log shows the edit skipped). No
+    probed form corrupts the field.
+
+    ``field_value`` is the field reference inside the fields object (a
+    ``{{stint.field.<alias>}}`` placeholder or a system field id). The
+    smart value must survive verbatim inside the JSON string — the value
+    of ``advancedFields`` is a JSON-shaped string the rule runtime
+    evaluates, so the template is concatenated, not quoted.
+    """
+    return {field_value: '{{fieldChange.fromString.split(" ").asJsonStringArray}}'}
 
 
 def _trigger_field_form(ref: str, field_obj: Any) -> str:
@@ -553,70 +756,64 @@ def _trigger_field_form(ref: str, field_obj: Any) -> str:
     return jira_system_field_id(ref)
 
 
-def _custom_field_restore(cf: CustomField) -> dict[str, Any]:
-    """Restore value by declared field type (see ``guard_restore_value``).
-
-    Labels split the previous space-joined set; other multi-value fields
-    split the comma-joined set; everything else restores the raw previous
-    value. The labels/multi separators and the user/group raw form are
-    the documented-best-known templates — only the scalar select case is
-    live-verified (the smoke tenant has no user/label control field).
-    """
-    if cf.type is LabelsField:
-        return guard_restore_value("labels")
-    if cf.type in (MultiSelectField, CheckboxesField, MultiVersionField, MultiGroupField, MultiUserField):
-        return guard_restore_value("multi")
-    return guard_restore_value("scalar")
-
-
-def _restore_operation(ref: str, field_obj: Any) -> dict[str, Any]:
-    """One Edit-issue ``operations`` entry restoring one guarded field.
-
-    The field is referenced by ID — deterministic, unlike the NAME form
-    the Automation UI writes: this tenant carries three select fields all
-    named "Severity", and the UI-built rule's edit fails at runtime with
-    "We encountered multiple fields with the same name and type". The ID
-    form is verified live (2026-11-25): a select restore landed in ~2s,
-    authored by the Automation actor, with later actions still firing.
-    ``fieldType`` is the declared field type's Jira key, known for custom
-    fields and omitted for system fields (their key in this form is
-    unmeasured; custom control fields are the guard's real target).
-    """
-    field_value = (
-        ref_placeholder("field", field_obj.alias) if isinstance(field_obj, CustomField) else jira_system_field_id(ref)
-    )
-    operation: dict[str, Any] = {
-        "field": {"type": "ID", "value": field_value},
-        "type": "SET",
-        "value": _custom_field_restore(field_obj)
-        if isinstance(field_obj, CustomField)
-        else guard_restore_value("scalar"),
-    }
-    if isinstance(field_obj, CustomField):
-        operation["fieldType"] = field_obj.type.jira_type_id
-    return operation
-
-
 def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str]) -> dict[str, Any]:
     """Generate the guard's rule payload (placeholders intact).
 
-    Trigger: Field value changed on exactly the guarded field ids, filtered
+    One payload covers exactly the fields given — a multi-field guard is
+    expanded by the caller into one payload PER FIELD, alias- and
+    name-suffixed: ``fieldChange`` on this trigger holds only the FIRST
+    changed value, so an Edit action with one SET per guarded field
+    restores every field to the first change's old value (data corruption,
+    measured live 2026-11-30). Per-field payloads are the shape the
+    changelog verified and the shape the reporter's workaround validated.
+
+    Trigger: Field value changed on exactly the guarded field id, filtered
     to edit operations. Condition: the initiator is not one of the allowed
     writers — the native user condition as the AND of negations (is-not the
     allowed users, not-in the allowed groups, not-in the allowed roles),
     which is De Morgan for "not (any allowed writer)". Actions: one Edit
-    issue action with one SET operation per guarded field restoring its
-    previous value (a SMART-typed value, the field referenced by id —
-    verified live; the UI's NAME form is ambiguous when duplicate field
-    names exist), then the optional comment. ``canOtherRuleTrigger`` stays
-    off so the revert cannot re-trigger the rule — Automation's loop
-    detection (10 rapid triggers) is not a substitute.
+    issue action restoring that field's previous value — an operation SET
+    with the field referenced by id (verified live; the UI's NAME form is
+    ambiguous when duplicate field names exist), or, for labels, the
+    advancedFields form (see ``labels_restore_entry``) — then the optional
+    comment. ``canOtherRuleTrigger`` stays off so the revert cannot
+    re-trigger the rule — Automation's loop detection (10 rapid triggers)
+    is not a substitute.
+
+    The comment does not claim the restore succeeded: Automation's Edit
+    action silently skips fields the issue's Edit screen does not expose
+    (editmeta) and still reports the action "successful", so a
+    success-conditional comment would need a follow-up condition whose
+    component shape is unverified. The comment names the field and the
+    initiator; the audit log's edit errors are the source of truth for
+    whether the restore landed.
     """
-    trigger_fields: list[dict[str, str]] = []
+    if len(fields) != 1:
+        raise RegistryError(
+            "build_guard_payload builds ONE rule for ONE guarded field — a multi-field guard "
+            "expands to one rule per field (fieldChange holds only the first changed value; "
+            "a single rule with one SET per field restores every field to the first change's "
+            "old value). Pass exactly one field."
+        )
+    field_obj = fields[0]
+    ref = field_obj.alias if isinstance(field_obj, CustomField) else str(field_obj)
+    trigger_fields = [{"value": _trigger_field_form(ref, field_obj), "type": "field"}]
+    # Labels (custom type or the system "labels" field) never restore
+    # through an operation: every operation form is rejected or silently
+    # dead, so they ride the Edit action's advancedFields split.
+    is_labels = (isinstance(field_obj, CustomField) and field_obj.type is LabelsField) or (
+        not isinstance(field_obj, CustomField) and jira_system_field_id(str(field_obj)) == "labels"
+    )
     operations: list[dict[str, Any]] = []
-    for field_obj in fields:
-        ref = field_obj.alias if isinstance(field_obj, CustomField) else str(field_obj)
-        trigger_fields.append({"value": _trigger_field_form(ref, field_obj), "type": "field"})
+    advanced_fields: dict[str, Any] | None = None
+    if is_labels:
+        field_value = (
+            ref_placeholder("field", field_obj.alias)
+            if isinstance(field_obj, CustomField)
+            else jira_system_field_id(ref)
+        )
+        advanced_fields = labels_restore_entry(field_value)
+    else:
         operations.append(_restore_operation(ref, field_obj))
 
     conditions: dict[str, list[dict[str, Any]]] = {}
@@ -659,7 +856,7 @@ def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str
         )
 
     actions: list[dict[str, Any]] = []
-    if operations:
+    if operations or advanced_fields is not None:
         actions.append(
             {
                 "component": "ACTION",
@@ -669,7 +866,7 @@ def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str
                 "type": ACTION_EDIT_ISSUE,
                 "value": {
                     "operations": operations,
-                    "advancedFields": None,
+                    "advancedFields": json.dumps({"fields": advanced_fields}) if advanced_fields else None,
                     "sendNotifications": False,
                 },
                 "children": [],
@@ -687,8 +884,9 @@ def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str
                 "type": ACTION_COMMENT,
                 "value": {
                     "comment": (
-                        "Reverted an edit to the protected field(s) by "
-                        "[~accountid:{{initiator.accountId}}]: the previous value was restored."
+                        f"Reverted an edit to {ref} by [~accountid:{{{{initiator.accountId}}}}]. "
+                        f"The previous value was put back by this rule (see the automation "
+                        f"audit log if it was not)."
                     ),
                     "publicComment": False,
                     "commentVisibility": None,
