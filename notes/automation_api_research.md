@@ -442,3 +442,52 @@ Notes learned on the way:
   ~10s was enough.
 - Trash custom field: `POST /field/{id}/trash`; delete is
   `DELETE /field/{id}` (async task, 303).
+
+## 8. Restore-form matrix per field type (2026-12-01, scripts/probe_field_type_matrix.py)
+
+Every field type stint can guard was probed AND round-tripped live on
+cumulusec (Jira 1001.0.0-SNAPSHOT, build 100297): create the field (plus
+options/versions/components/groups as needed), add it to the Edit
+screen, pre-set a real value, guard it (allow-list matches nobody),
+violate via REST, and poll for the PRE-SET value to come back. 857
+tests pin the shapes offline; the matrix is the per-tenant re-pin.
+
+**Restores (~3s each, verified end to end):**
+
+| Field | Restore value (operations form, field by ID + fieldType) |
+|---|---|
+| select, radio | SMART object `{{fieldChange.from}}` |
+| user (picker) | SMART object `{{fieldChange.from}}` (accountId) |
+| version | SMART object `{{fieldChange.fromString.split(", ")}}` |
+| multiversion | LIST `[{"type": "SMART", "value": "{{fieldChange.fromString.split(\", \")}}"}]` |
+| text, textarea, url, number | bare string `{{fieldChange.fromString}}` |
+| summary, description, environment, duedate (system) | bare string `{{fieldChange.fromString}}` |
+| reporter, assignee, priority (system) | SMART object `{{fieldChange.from}}` |
+
+**Accepted at create but does NOT restore on build 100297** (stint
+generates the accepted form; pin per tenant):
+
+| Field | Best accepted form | Tried and dead |
+|---|---|---|
+| date, datetime | bare string `fromString` | SMART `from`, SMART split object — all rejected at create |
+| multiselect, checkboxes, multiuser, multigroup | LIST `[{"type": "SMART", "value": "{{fieldChange.fromString.split(\", \")}}"}]` | SMART/bare split (rejected at create — arrays accept only LIST values), from-split LIST (accepted, dead) |
+| labels (custom and system) | advancedFields split | every operation form |
+| group | SMART object `from` | name objects, bare strings (rejected), SMART fromString/split (accepted, dead) |
+| fixVersions, components (system) | LIST split | same as the array family |
+
+Build-dependence: the labels advancedFields form restored on the second
+report's tenant the same day it silently no-ops here — per-tenant
+pinning is mandatory before trusting any guard on the dead list. No
+probed form corrupts a field (a dead form leaves the violating value in
+place; the audit log shows the edit skipped).
+
+Probe-script learnings: textarea/environment/description values are ADF
+on PUT (plain strings 400 with "Operation value must be an Atlassian
+Document"); priority PUT takes `{"id": ...}` (the string forms fail
+with the inverted message "Specify the Priority (id or name) in the
+string format"); fixVersions/components take arrays; multi-value picker
+display names are NOT valid write refs (which is why the multiversion
+restore works — version names ARE — and multiuser/multigroup do not);
+screen membership propagates lazily (~10s). stint's
+`MultiGroupField.searcher_key` was wrong (`multiselectsearcher` →
+`grouppickersearcher`) and is fixed — field creation 400'd before.

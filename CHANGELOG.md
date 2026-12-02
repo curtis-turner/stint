@@ -29,15 +29,32 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (select, user, version, group) keep the raw `from`. The text round
   trip is verified live: a violating write restored to its previous
   value in ~3s.
+- **The restore table is exhausted per field type.** Every Jira field
+  type stint can guard — 17 writable custom types and the writable
+  system fields — was probed AND round-tripped live (see
+  `notes/automation_api_research.md` section 8): per-type value shapes
+  (bare string / SMART object / LIST value / advancedFields), each
+  verified to create and, where the build restores, to round-trip in
+  ~3s. Number/date/datetime and the single version picker join the
+  table with their verified forms (version restores via the split-
+  of-fromString SMART object). Types whose restore is dead on the probe
+  build (date/datetime, the multi-value pickers except multiversion,
+  group, labels, fixVersions/components) generate their only accepted
+  form and are documented as build-dependent — pin per tenant with
+  `scripts/probe_field_type_matrix.py`. `MultiGroupField.searcher_key`
+  was also wrong (`multiselectsearcher` → `grouppickersearcher`) and
+  field creation for multi-group pickers failed before the fix.
 - **Guard restore rejected for text, labels, and system fields.** The
   value shape the rule API accepts depends on the field type (probed
   live on 2026-11-30/12-01 and again 2026-12-01): string-backed fields
   take a **bare string** value with `fieldType` kept (the SMART object
   is rejected there with the generic type-mismatch 400); system fields
-  always need `fieldType` set to their own id (its absence answers 500).
-  Labels never restore through an operation — every operation form is
-  rejected at create or silently dead at runtime — so labels restore
-  through the Edit action's advancedFields
+  always need `fieldType` set to their own id (its absence answers 500);
+  array-typed fields (multiselect/checkboxes/user-group-version pickers,
+  fixVersions, components) accept only a LIST value. Labels never
+  restore through an operation — every operation form is rejected at
+  create or silently dead at runtime — so labels restore through the
+  Edit action's advancedFields
   (`{{fieldChange.fromString.split(" ").asJsonStringArray}}`), the only
   form accepted everywhere. That form is build-dependent: it restored
   live on the second report's tenant and silently no-ops on the probe

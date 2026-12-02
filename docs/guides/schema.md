@@ -412,13 +412,18 @@ How the generated guard works:
     string: their raw `from` is EMPTY, and a restore from it wipes the
     field while the rule reports success (the 0.21.0 form did exactly
     that — data loss reported as success).
-  - labels restore through the Edit action's advancedFields
+- labels restore through the Edit action's advancedFields
     (`{{fieldChange.fromString.split(" ").asJsonStringArray}}`): no
     operation form restores labels (rejected at create, or accepted and
     silently dead at runtime). The advancedFields form is build-
     dependent — it restored live on one tenant and silently no-ops on
     another — so pin a labels guard per tenant with
-    `scripts/probe_text_labels_restore.py`.
+    `scripts/probe_text_labels_restore.py`. The full per-type matrix
+    (every custom and writable system type, probed and round-tripped)
+    is in `notes/automation_api_research.md` section 8; date/datetime,
+    the multi-value pickers except multiversion, group, and
+    fixVersions/components are dead on the probe build and pin per
+    tenant with `scripts/probe_field_type_matrix.py`.
   - system fields always carry `fieldType` (its absence answers 500).
   The field is referenced by id everywhere — the NAME reference the
   Automation UI writes is ambiguous on tenants with duplicate field names
