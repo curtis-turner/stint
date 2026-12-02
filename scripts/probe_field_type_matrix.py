@@ -625,73 +625,77 @@ async def _resolve_values(runner: Runner, probe: Probe) -> tuple[Any, Any]:
 
 async def _live_probes(runner: Runner, probes: list[Probe]) -> int:
     table: list[tuple[str, str]] = []
-    for probe in probes:
-        custom = probe.cf_type is not None
-        fid = probe.system_id or await runner.create_custom_field(probe)
-        await runner.add_to_edit_screen(fid)
-        await asyncio.sleep(PROPAGATION_WAIT)
-        pre_set, violation = await _resolve_values(runner, probe)
-
-        await runner.client.put_json(f"/rest/api/3/issue/{runner.issue_key}", json={"fields": {fid: pre_set}})
-        print(f"--- {probe.label}: pre-set {json.dumps(pre_set)[:120]}")
-
-        verdict = "FAIL (no candidate restored)"
-        recorded = False
-        for index, candidate in enumerate(probe.candidates):
-            payload = await runner.build_guard_payload(probe, fid, candidate, custom=custom)
+    try:
+        for probe in probes:
+            custom = probe.cf_type is not None
+            fid = probe.system_id or await runner.create_custom_field(probe)
             try:
-                await runner.create_rule(payload)
+                table.append(await _run_one_live_probe(runner, probe, fid, custom=custom))
             except StintError as e:
-                # a create rejection kills only this candidate, not the type:
-                # other value forms may be accepted
-                verdict = f"candidate #{index} rejected at create ({str(e)[:110]})"
-                print(f"    {verdict}")
-                continue
-            current = await runner.read_value(fid)
-            if not runner.matches(current, pre_set):
-                # a previous candidate's dead edit moved the value; re-set
-                await runner.client.put_json(f"/rest/api/3/issue/{runner.issue_key}", json={"fields": {fid: pre_set}})
-            await runner.client.put_json(f"/rest/api/3/issue/{runner.issue_key}", json={"fields": {fid: violation}})
-            took = await runner.poll_restore(fid, pre_set)
-            if took is not None:
-                verdict = f"RESTORES in ~{took:.0f}s (candidate #{index}: {_describe_candidate(candidate)})"
-                table.append((probe.label, _describe_candidate(candidate)))
-                recorded = True
-                break
-            verdict = (
-                f"candidate #{index} did not restore within {POLL_SECONDS:.0f}s ({_describe_candidate(candidate)})"
-            )
-            print(f"    {verdict}")
-            await runner.diagnose(fid)
-            try:
-                await runner.dialect.set_rule_state(runner.rules[-1], enabled=False)
-                await runner.dialect.delete_rule(runner.rules[-1])
-                runner.rules.pop()
-            except StintError:
-                pass
-        if not recorded:
-            table.append((probe.label, verdict))
-        print(f"=== {probe.label}: {verdict}")
-
-        try:
-            await runner.client.put_json(f"/rest/api/3/issue/{runner.issue_key}", json={"fields": {fid: pre_set}})
-        except StintError:
-            pass
-        await runner.remove_from_edit_screen(fid)
-        if custom and fid in runner.fields:
-            try:
-                await runner.client.post_json(f"/rest/api/3/field/{fid}/trash", json={})
-                await runner.client.delete(f"/rest/api/3/field/{fid}")
-                runner.fields.remove(fid)
-                print(f"  cleanup: deleted field {fid}")
-            except StintError as e:
-                print(f"  cleanup FAILED for field {fid}: {e}")
-
-    await runner.cleanup()
+                table.append((probe.label, f"probe crashed: {str(e)[:160]}"))
+                print(f"=== {probe.label}: probe crashed ({str(e)[:160]})")
+            finally:
+                await runner.remove_from_edit_screen(fid)
+                if custom and fid in runner.fields:
+                    try:
+                        await runner.client.post_json(f"/rest/api/3/field/{fid}/trash", json={})
+                        await runner.client.delete(f"/rest/api/3/field/{fid}")
+                        runner.fields.remove(fid)
+                        print(f"  cleanup: deleted field {fid}")
+                    except StintError as e:
+                        print(f"  cleanup FAILED for field {fid}: {e}")
+    finally:
+        await runner.cleanup()
     print("=== restore-form matrix (live) ===")
     for label, form in table:
         print(f"{label}: {form}")
     return 0
+
+
+async def _run_one_live_probe(runner: Runner, probe: Probe, fid: str, *, custom: bool) -> tuple[str, str]:
+    await runner.add_to_edit_screen(fid)
+    await asyncio.sleep(PROPAGATION_WAIT)
+    pre_set, violation = await _resolve_values(runner, probe)
+
+    await runner.client.put_json(f"/rest/api/3/issue/{runner.issue_key}", json={"fields": {fid: pre_set}})
+    print(f"--- {probe.label}: pre-set {json.dumps(pre_set)[:120]}")
+
+    verdict = "FAIL (no candidate restored)"
+    for index, candidate in enumerate(probe.candidates):
+        payload = await runner.build_guard_payload(probe, fid, candidate, custom=custom)
+        try:
+            await runner.create_rule(payload)
+        except StintError as e:
+            # a create rejection kills only this candidate, not the type:
+            # other value forms may be accepted
+            verdict = f"candidate #{index} rejected at create ({str(e)[:110]})"
+            print(f"    {verdict}")
+            continue
+        current = await runner.read_value(fid)
+        if not runner.matches(current, pre_set):
+            # a previous candidate's dead edit moved the value; re-set
+            await runner.client.put_json(f"/rest/api/3/issue/{runner.issue_key}", json={"fields": {fid: pre_set}})
+        await runner.client.put_json(f"/rest/api/3/issue/{runner.issue_key}", json={"fields": {fid: violation}})
+        took = await runner.poll_restore(fid, pre_set)
+        if took is not None:
+            verdict = f"RESTORES in ~{took:.0f}s (candidate #{index}: {_describe_candidate(candidate)})"
+            print(f"=== {probe.label}: {verdict}")
+            return probe.label, _describe_candidate(candidate)
+        verdict = f"candidate #{index} did not restore within {POLL_SECONDS:.0f}s ({_describe_candidate(candidate)})"
+        print(f"    {verdict}")
+        await runner.diagnose(fid)
+        try:
+            await runner.dialect.set_rule_state(runner.rules[-1], enabled=False)
+            await runner.dialect.delete_rule(runner.rules[-1])
+            runner.rules.pop()
+        except StintError:
+            pass
+    print(f"=== {probe.label}: {verdict}")
+    try:
+        await runner.client.put_json(f"/rest/api/3/issue/{runner.issue_key}", json={"fields": {fid: pre_set}})
+    except StintError:
+        pass
+    return probe.label, verdict
 
 
 async def _run() -> int:
