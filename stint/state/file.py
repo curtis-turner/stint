@@ -330,6 +330,11 @@ class AutomationRuleMapping:
     (``{"severity": "customfield_10056", "owner": "<accountId>"}``) so
     re-runs stay idempotent after email → accountId / alias → field-id
     resolution, and so audits can show the ids a payload was sent with.
+    ``allow_lockout`` records that the rule was applied with the
+    ``--allow-lockout`` escape hatch (an admin managing the guard on the
+    service's behalf): later applies skip the operator lockout error and
+    ``engine.check`` reports the operator's exclusion as an info, not
+    drift.
     """
 
     id: str  # rule UUID
@@ -337,6 +342,7 @@ class AutomationRuleMapping:
     enabled: bool = True
     scope_projects: list[str] = field(default_factory=list)  # project keys
     refs: dict[str, str] = field(default_factory=dict)  # ref name -> resolved value
+    allow_lockout: bool = False  # applied with the --allow-lockout escape hatch
 
     def to_dict(self) -> dict[str, Any]:
         return _drop_empty(
@@ -346,6 +352,7 @@ class AutomationRuleMapping:
                 "enabled": self.enabled,
                 "scope_projects": sorted(self.scope_projects),
                 "refs": dict(self.refs),
+                **({"allow_lockout": True} if self.allow_lockout else {}),
             }
         )
 
@@ -357,6 +364,7 @@ class AutomationRuleMapping:
             enabled=bool(raw.get("enabled", True)),
             scope_projects=[str(k) for k in (raw.get("scope_projects") or [])],
             refs={str(k): str(v) for k, v in (raw.get("refs") or {}).items()},
+            allow_lockout=bool(raw.get("allow_lockout", False)),
         )
 
 

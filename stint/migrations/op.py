@@ -2774,10 +2774,14 @@ async def create_automation_rule(
     idempotent. The declaration's ``name``, ``description``, ``enabled``,
     and ``actor`` win over the payload's.
 
-    Guards (``is_guard=True``) enforce the cross-cutting rule first: the
-    authenticated account must be one of the ``allowed_writers``, or the
-    guard would revert the service's own writes. Refuse unless
-    ``allow_lockout`` forces it, like the other guards.
+    Guards (``is_guard=True``) enforce the never-fight-the-service rule
+    first: the declared rule actor must be one of the ``allowed_writers``
+    (the guard would revert writes made as its own actor), and the
+    authenticated account must be exempt too — the operator is usually
+    the service token, but an admin applying on the service's behalf
+    passes ``allow_lockout=True``, which records the choice on the rule's
+    state mapping so ``engine.check`` stops flagging the operator's
+    exclusion as drift.
 
     Plan-time permission probe: the cheapest rule-management read answers
     403 when the account cannot manage rules; stint stops before writing
@@ -2839,7 +2843,13 @@ async def _automation_create_core(
     writer_specs = [(str(w["kind"]), str(w["value"])) for w in allowed_writers]
     if is_guard:
         await _guard_allowed_writer_check(
-            dialect, alias, writer_specs, scope_projects=list(scope_projects), state=state, allow_lockout=allow_lockout
+            dialect,
+            alias,
+            writer_specs,
+            scope_projects=list(scope_projects),
+            state=state,
+            allow_lockout=allow_lockout,
+            actor=actor,
         )
     resolved = await _resolve_automation_refs(
         dialect, state, refs, op_name="create_automation_rule", tmp_fields=tmp_fields
@@ -2864,6 +2874,7 @@ async def _automation_create_core(
         enabled=enabled,
         scope_projects=list(scope_projects),
         refs=dict(resolved_by_ref(refs, resolved)),
+        allow_lockout=allow_lockout if is_guard else False,
     )
     persist()
     return rule_uuid
@@ -2954,7 +2965,13 @@ async def _automation_update_core(
     writer_specs = [(str(w["kind"]), str(w["value"])) for w in allowed_writers]
     if is_guard:
         await _guard_allowed_writer_check(
-            dialect, alias, writer_specs, scope_projects=list(scope_projects), state=state, allow_lockout=allow_lockout
+            dialect,
+            alias,
+            writer_specs,
+            scope_projects=list(scope_projects),
+            state=state,
+            allow_lockout=allow_lockout,
+            actor=actor,
         )
     resolved = await _resolve_automation_refs(
         dialect, state, refs, op_name="update_automation_rule", tmp_fields=tmp_fields
@@ -2977,6 +2994,11 @@ async def _automation_update_core(
     mapping.enabled = enabled
     mapping.scope_projects = list(scope_projects)
     mapping.refs = dict(resolved_by_ref(refs, resolved))
+    if is_guard:
+        # State mirrors the last apply: an update without --allow-lockout
+        # clears the recorded exemption (its operator check re-ran to get
+        # here), one with the flag re-records it.
+        mapping.allow_lockout = allow_lockout
     persist()
     return mapping.id
 
@@ -3071,6 +3093,46 @@ async def _automation_delete_core(dialect: Any, state: Any, persist: Any, alias:
     persist()
 
 
+async def _guard_account_exempt(
+    dialect: Any,
+    account_id: str,
+    writer_specs: list[tuple[str, str]],
+    *,
+    scope_projects: Iterable[str] = (),
+    state: Any = None,
+) -> bool:
+    """Is this account exempt from the guard's condition (an allowed writer)?
+
+    The same allow-list semantics as the lockout guard and
+    ``allowed_writer_checker``: direct accountIds, group membership, and
+    (roles) project memberships once the bound project's id is known.
+    ProjectRole entries are checked against the bound project's id
+    resolved from state (a guard's scope is its scheme's bound projects;
+    the ids exist there by the time a rule op runs). When no project id
+    is resolvable yet, the role entries cannot be verified — they never
+    exempt, so the conservative direction always protects the service.
+    """
+    for kind, declared in writer_specs:
+        if kind == "user":
+            value = await dialect.resolve_user(declared) if "@" in declared else declared
+            if value == account_id:
+                return True
+    account_groups = await dialect.user_groups(account_id)
+    for kind, declared in writer_specs:
+        if kind == "group" and declared in account_groups:
+            return True
+    role_names = [declared for kind, declared in writer_specs if kind == "role"]
+    if role_names and state is not None:
+        for key in scope_projects:
+            mapping = state.projects.get(key) if hasattr(state, "projects") else None
+            if mapping is not None and getattr(mapping, "id", ""):
+                memberships = await dialect.project_role_memberships(mapping.id, account_id)
+                if set(memberships) & set(role_names):
+                    return True
+                break  # the first resolvable bound project is authoritative
+    return False
+
+
 async def _guard_allowed_writer_check(
     dialect: Any,
     rule_alias: str,
@@ -3079,55 +3141,64 @@ async def _guard_allowed_writer_check(
     allow_lockout: bool,
     scope_projects: Iterable[str] = (),
     state: Any = None,
+    actor: str | None = None,
 ) -> None:
-    """Refuse a guard the authenticated account is not exempt from.
+    """Refuse a guard that would fight the identities it must protect.
 
-    The cross-cutting rule: the service account and the rule actor are
-    always allowed writers. The account is verified against the declared
-    writers the same way the lockout guard verifies transition holders —
-    direct accountIds, group membership, and (roles) project memberships
-    once the bound project's id is known. ProjectRole entries are checked
-    against the bound project's id resolved from state (a guard's scope is
-    its scheme's bound projects; the ids exist there by the time a rule op
-    runs). When no project id is resolvable yet, the role entries cannot
-    be verified — they never exempt, so the conservative direction always
-    protects the service, and the error says so explicitly.
+    Two checks, both skipped by ``allow_lockout`` (the escape hatch for
+    everything):
+
+    - **The declared actor is an allowed writer** (the never-fight-the-
+      service invariant): the guard reverts writes its own actor makes —
+      when the schema shares that actor with other automation, those
+      writes get reverted. A fresh StintError.
+    - **The authenticated account** — the historical operator lockout
+      check. The operator is NOT assumed to be the service: an admin
+      managing rules on the service's behalf is a real setup, and an
+      operator's own edits being reverted is by design. So the check is
+      advisory in direction: without ``--allow-lockout`` it still errors
+      (the common case is the same token applying and writing at
+      runtime), but passing the flag once records the choice on the
+      rule's state mapping, and ``engine.check`` then reports the
+      operator's exclusion as an info instead of drift.
+
+    The recorded choice lives only in state (``AutomationRuleMapping
+    .allow_lockout``); re-applying without the flag re-runs this check
+    and re-records the flag, so state always mirrors the last apply.
     """
     if allow_lockout:
         return
+    if actor:
+        actor_id = await dialect.resolve_user(actor)
+        if not await _guard_account_exempt(dialect, actor_id, writer_specs, scope_projects=scope_projects, state=state):
+            raise StintError(
+                f"ControlFieldGuard {rule_alias!r}: the rule's actor ({actor_id}) is not "
+                f"among the guard's allowed writers {writer_specs} — the guard would "
+                f"revert writes made as its own actor. Add the actor to allowed_writers, "
+                f"or pass allow_lockout=True to force it."
+            )
     account_id = await dialect.my_account_id()
-    for kind, declared in writer_specs:
-        if kind == "user":
-            value = await dialect.resolve_user(declared) if "@" in declared else declared
-            if value == account_id:
-                return
-    account_groups = await dialect.user_groups(account_id)
-    for kind, declared in writer_specs:
-        if kind == "group" and declared in account_groups:
-            return
+    if await _guard_account_exempt(dialect, account_id, writer_specs, scope_projects=scope_projects, state=state):
+        return
     role_names = [declared for kind, declared in writer_specs if kind == "role"]
-    if role_names and state is not None:
-        for key in scope_projects:
-            mapping = state.projects.get(key) if hasattr(state, "projects") else None
-            if mapping is not None and getattr(mapping, "id", ""):
-                memberships = await dialect.project_role_memberships(mapping.id, account_id)
-                if set(memberships) & set(role_names):
-                    return
-                break  # the first resolvable bound project is authoritative
     if role_names:
         raise StintError(
             f"ControlFieldGuard {rule_alias!r}: the authenticated account ({account_id}) is not "
-            f"among the guard's allowed writers {writer_specs}. The guard would revert the "
-            f"service account's own writes. Add the service account as a User in "
-            f"allowed_writers, or pass allow_lockout=True to force it. (ProjectRole entries "
-            f"only exempt the account when its membership in that role on the bound project "
-            f"is verifiable — no bound project id was resolvable here.)"
+            f"among the guard's allowed writers {writer_specs}. If this account also writes "
+            f"the guarded fields at runtime, the guard would revert its own writes — add it "
+            f"as a User in allowed_writers, or pass allow_lockout=True when an admin manages "
+            f"the guard on the service's behalf (the choice is recorded in state, so later "
+            f"applies and check runs stop flagging it). (ProjectRole entries only exempt "
+            f"the account when its membership in that role on the bound project is "
+            f"verifiable — no bound project id was resolvable here.)"
         )
     raise StintError(
         f"ControlFieldGuard {rule_alias!r}: the authenticated account ({account_id}) is not "
-        f"among the guard's allowed writers {writer_specs}. The guard would revert the "
-        f"service account's own writes. Add the service account as a User in "
-        f"allowed_writers, or pass allow_lockout=True to force it."
+        f"among the guard's allowed writers {writer_specs}. If this account also writes "
+        f"the guarded fields at runtime, the guard would revert its own writes — add it "
+        f"as a User in allowed_writers, or pass allow_lockout=True when an admin manages "
+        f"the guard on the service's behalf (the choice is recorded in state, so later "
+        f"applies and check runs stop flagging it)."
     )
 
 

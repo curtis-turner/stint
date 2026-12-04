@@ -180,6 +180,15 @@ def validate() -> list[str]:
                         f"ControlFieldGuard {guard_alias!r} guards CustomField {field_ref.alias!r} "
                         f"which is not registered."
                     )
+        if guard.comment is not None and "comment" in guard.on_violation:
+            # Declaration time already rejects a bad template (the dataclass
+            # raises); this re-checks for templates mutated after declaration.
+            from stint.schema.automation import validate_guard_comment_template
+
+            try:
+                validate_guard_comment_template(guard.comment, guard_alias=guard_alias)
+            except Exception as e:
+                problems.append(str(e))
 
     # 13. Guard fields must sit on the bound project's Edit screen:
     # Automation's Edit issue action only writes fields the issue's edit

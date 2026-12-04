@@ -4,6 +4,42 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.0] - 2026-12-04
+
+### Added
+
+- **Guards can declare their revert comment** (023 feedback §2):
+  `ControlFieldGuard(comment=...)` is a stint template filled at
+  generate time — `{field}` (the field's display name; the old default
+  showed the schema alias, which watchers don't recognize),
+  `{field_alias}`, `{guard}`, `{project}` — while Jira smart values
+  (`{{initiator.accountId}}`, `{{fieldChange.fromString}}`) pass through
+  untouched. `stint validate` rejects unknown `{tokens}` and empty
+  templates; the rendered text is part of the rule payload, so a
+  template change emits `update_automation_rule` like any other drift.
+  The default wording now names the display name too (existing guards'
+  comments rewrite on the next `stint upgrade`, as with 0.22.1's wording
+  change).
+- **`comment_visibility` on `ControlFieldGuard`**: restrict the revert
+  comment to a project role or group (the comment action's
+  `commentVisibility`; shape probed live on build 1001.0.0-SNAPSHOT,
+  scripts/probe_comment_visibility.py — ROLE takes the role id, GROUP
+  the group id, both resolve at apply time like every other ref).
+
+### Changed
+
+- **The lockout check verifies the service, not the operator** (023
+  feedback §1): a guard that declares an `actor` must list the actor in
+  `allowed_writers` — the guard reverts writes made as its own actor
+  (apply-time error, check-time warning). The authenticated operator is
+  no longer assumed to be the service account: applying with
+  `--allow-lockout` (the admin-manages-rules-on-the-service's-behalf
+  setup) records the choice on the rule's state mapping, and
+  `engine.check` then reports the operator's exclusion as an info
+  instead of warning on every run. A fresh apply without the flag still
+  refuses when the operator is excluded; re-applying without it re-runs
+  the check.
+
 ## [0.24.0] - 2026-12-04
 
 ### Added

@@ -27,9 +27,11 @@ Two declarations:
   carries only the first changed value), and every guarded field must sit
   on the issue's Edit screen (Automation's Edit action honors it).
 
-Cross-cutting rule: **never let the guard fight the service.** The service
-account (the authenticated account) and the rule's actor are always allowed
-writers, enforced by ``stint validate`` and at apply time.
+Cross-cutting rule: **never let the guard fight the service.** The rule's
+declared actor must be an allowed writer (verified at apply time and by
+``engine.check``), and the operator applying the guard is checked too —
+``--allow-lockout`` covers the admin-on-behalf setup, recording the choice
+on the rule's state mapping so later applies and checks stop flagging it.
 """
 
 from __future__ import annotations
@@ -110,6 +112,96 @@ def ref_placeholder(kind: str, name: str) -> str:
     if kind not in REF_KINDS:
         raise RegistryError(f"unknown stint ref kind {kind!r}; expected one of {sorted(REF_KINDS)}")
     return f"{{{{stint.{kind}.{name}}}}}"
+
+
+# --- Guard comment template -------------------------------------------------
+#
+# A ControlFieldGuard may declare its revert-comment as a template. Stint
+# placeholders are SINGLE-brace tokens filled at payload-build time; Jira
+# smart values are DOUBLE-brace spans that must reach the rule verbatim, so
+# they are masked out before token matching. (str.format would rewrite
+# {{initiator.accountId}} into {initiator.accountId} — the smart value would
+# die — which is why matching is manual.)
+
+GUARD_COMMENT_PLACEHOLDERS: frozenset[str] = frozenset({"field", "field_alias", "guard", "project"})
+
+# The comment when a guard declares none. {field} is the field's display
+# name (the schema alias reads like gibberish to issue watchers; system
+# fields show their names either way).
+DEFAULT_GUARD_COMMENT_TEMPLATE = (
+    "Attempted to revert an edit to {field} by "
+    "[~accountid:{{initiator.accountId}}]. The automation "
+    "audit log shows whether the previous value was put back."
+)
+
+_SMART_VALUE_SPAN = re.compile(r"\{\{[^{}]*\}\}")
+_GUARD_COMMENT_TOKEN = re.compile(r"\{([a-z_]+)\}")
+
+
+def validate_guard_comment_template(template: str, *, guard_alias: str) -> None:
+    """Reject an unusable guard comment template at declaration time.
+
+    Empty templates, unknown ``{tokens}``, and unbalanced braces outside
+    ``{{smart values}}`` all raise — a broken template would otherwise
+    reach Jira as literal text (or die silently in Automation's renderer).
+    """
+    if not template or not template.strip():
+        raise RegistryError(f"ControlFieldGuard {guard_alias!r}: comment template is empty")
+    remainder = _SMART_VALUE_SPAN.sub("\x00", template)
+    problems: list[str] = []
+    for match in _GUARD_COMMENT_TOKEN.finditer(remainder):
+        token = match.group(1)
+        if token not in GUARD_COMMENT_PLACEHOLDERS:
+            known = ", ".join(sorted("{" + p + "}" for p in GUARD_COMMENT_PLACEHOLDERS))
+            problems.append(f"unknown placeholder {{{token}}} (known: {known})")
+    leftover = _GUARD_COMMENT_TOKEN.sub("", remainder).replace("\x00", "")
+    if "{" in leftover or "}" in leftover:
+        problems.append("unbalanced braces outside {{smart values}}")
+    if problems:
+        raise RegistryError(f"ControlFieldGuard {guard_alias!r}: bad comment template — " + "; ".join(problems))
+
+
+def render_guard_comment(
+    template: str,
+    *,
+    field_display: str,
+    field_ref: str,
+    guard_name: str,
+    project: str | None,
+    guard_alias: str,
+) -> str:
+    """Fill the template's ``{placeholders}``; ``{{smart values}}`` verbatim.
+
+    ``project`` is the bound project key; a template using ``{project}``
+    without a bound project raises (build time always has the binding via
+    the desired-rule expansion, but a direct ``build_payload`` call may
+    not).
+    """
+    remainder = _SMART_VALUE_SPAN.sub("\x00", template)
+    uses_project = any(m.group(1) == "project" for m in _GUARD_COMMENT_TOKEN.finditer(remainder))
+    if uses_project and project is None:
+        raise RegistryError(
+            f"ControlFieldGuard {guard_alias!r}: comment template uses {{project}} but the "
+            f"payload is built without a bound project — bind the scheme to a Project."
+        )
+    values = {
+        "field": field_display,
+        "field_alias": field_ref,
+        "guard": guard_name,
+        "project": project or "",
+    }
+    literals = _SMART_VALUE_SPAN.split(template)
+    smarts = _SMART_VALUE_SPAN.findall(template)
+
+    def _fill(part: str) -> str:
+        return _GUARD_COMMENT_TOKEN.sub(lambda m: str(values[m.group(1)]), part)
+
+    out: list[str] = []
+    for i, part in enumerate(literals):
+        out.append(_fill(part))
+        if i < len(smarts):
+            out.append(smarts[i])
+    return "".join(out)
 
 
 def substitute_refs(obj: Any, resolved: dict[str, str]) -> Any:
@@ -416,15 +508,35 @@ class ControlFieldGuard:
       whose fields are off the bound Edit screen; put the field on the
       Edit screen and guard it with an explicit ``fields=``.
     - ``allowed_writers``: User emails, Group names, and ProjectRole names
-      whose edits pass through. The authenticated service account and the
-      rule actor are always allowed, enforced by ``stint validate`` and at
-      apply time — a guard that reverts the service's own writes is worse
-      than no guard.
+      whose edits pass through. The rule's declared actor must be an
+      allowed writer (enforced at apply time and by ``engine.check`` — a
+      guard that reverts writes made as its own actor fights itself), and
+      the operator applying the guard is checked too: an admin managing
+      the guard on the service's behalf passes ``--allow-lockout``, which
+      records the choice in state.
     - ``on_violation``: ``"revert"`` (restore the previous value,
       notifications off so watchers are not paged twice) and ``"comment"``
       (note the revert on the issue, mentioning the initiator).
       ``"notify"``/``"webhook"`` are not supported yet — declare a custom
       AutomationRule for those.
+    - ``comment``: the revert-comment TEMPLATE (``"comment"`` in
+      ``on_violation``). Stint placeholders are single-brace tokens filled
+      at payload-build time: ``{field}`` (the field's display name —
+      custom fields no longer show the schema alias), ``{field_alias}``,
+      ``{guard}`` (the guard's name), ``{project}`` (the bound project
+      key). Jira smart values pass through untouched: write them
+      double-braced (``[~accountid:{{initiator.accountId}}]``) and they
+      reach the rule verbatim. ``stint validate`` rejects unknown tokens
+      and an empty template. Default when omitted: the audit-log wording
+      above, with ``{field}`` = display name. The rendered text is part
+      of the rule payload, so changing the template produces an
+      ``update_automation_rule`` like any other payload change.
+    - ``comment_visibility``: a ``Group`` or ``ProjectRole`` restricting
+      the revert comment (the comment action's visibility). The role
+      resolves to its id and the group to its id at apply time like the
+      other refs (shape probed live 2026-12-04,
+      scripts/probe_comment_visibility.py). Default None: the comment is
+      visible to every viewer.
     - ``actor``: "Run rule as". The default (None) is Jira's
       "Automation for Jira" app account, which cannot see issues in a
       project whose security scheme stamps a default security level it is
@@ -452,6 +564,8 @@ class ControlFieldGuard:
     fields: list[CustomField | str] | None = None
     allowed_writers: list[User | Group | Any] = field(default_factory=list)
     on_violation: list[str] = field(default_factory=lambda: ["revert", "comment"])
+    comment: str | None = None  # revert-comment template; None = default wording
+    comment_visibility: Any = None  # Group | ProjectRole; None = visible to all
     actor: User | None = None  # "Run rule as"; None = Jira's A4J app actor
     enabled: bool = True
     # Declaring module for scoped autogenerate; recorded by the registry.
@@ -489,6 +603,16 @@ class ControlFieldGuard:
                     f"ControlFieldGuard {self.alias!r}: allowed_writers entries must be "
                     f"User, Group, or ProjectRole, got {writer!r}"
                 )
+        if self.comment is not None:
+            validate_guard_comment_template(self.comment, guard_alias=self.alias)
+        if self.comment_visibility is not None:
+            kind = type(self.comment_visibility).__name__
+            if kind not in ("Group", "ProjectRole"):
+                raise RegistryError(
+                    f"ControlFieldGuard {self.alias!r}: comment_visibility must be a Group "
+                    f"or ProjectRole (the comment action restricts to one), got "
+                    f"{self.comment_visibility!r}"
+                )
         module = _declaring_module()
         self._declared_module = module
         registry.register_automation_rule(self)
@@ -521,13 +645,20 @@ class ControlFieldGuard:
         return out
 
     def ref_specs(self) -> list[tuple[str, str, str]]:
-        """Every ref the generated payload carries (writers only; fields go
-        through the trigger/action forms, not refs)."""
-        return self.writer_specs()
+        """Every ref the generated payload carries: the allowed writers
+        plus, when a comment visibility is declared, its role/group
+        (the comment action's ``commentVisibility`` value is a ref
+        placeholder — the role id / group id resolve at apply time like
+        every other ref)."""
+        out = self.writer_specs()
+        if self.comment_visibility is not None:
+            kind = "role" if type(self.comment_visibility).__name__ == "ProjectRole" else "group"
+            out.append(("commentVisibility", kind, self.comment_visibility.name))
+        return out
 
-    def build_payload(self, fields: list[CustomField | str]) -> dict[str, Any]:
+    def build_payload(self, fields: list[CustomField | str], *, project: str | None = None) -> dict[str, Any]:
         """The rule payload with placeholders, for the given declared field refs."""
-        return build_guard_payload(self, fields)
+        return build_guard_payload(self, fields, project=project)
 
 
 # The Edit-issue restore value type: SMART marks the value as a template
@@ -772,7 +903,9 @@ def _trigger_field_form(ref: str, field_obj: Any) -> str:
     return jira_system_field_id(ref)
 
 
-def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str]) -> dict[str, Any]:
+def build_guard_payload(
+    guard: ControlFieldGuard, fields: list[CustomField | str], *, project: str | None = None
+) -> dict[str, Any]:
     """Generate the guard's rule payload (placeholders intact).
 
     One payload covers exactly the fields given — a multi-field guard is
@@ -808,6 +941,15 @@ def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str
     probing live before the comment re-checks the field value. The audit
     log's edit errors are the source of truth for whether the restore
     landed.
+
+    The comment text comes from ``guard.comment`` (a stint template whose
+    ``{placeholders}`` fill here — ``{field}`` with this field's display
+    name — while ``{{...}}`` smart values pass through verbatim) or the
+    default wording above when the guard declares none. An optional
+    ``comment_visibility`` (Group/ProjectRole) rides the comment action's
+    ``commentVisibility`` as a ref placeholder; the role/group id resolves
+    at apply time like every other ref (shape probed live,
+    scripts/probe_comment_visibility.py).
     """
     if len(fields) != 1:
         raise RegistryError(
@@ -818,6 +960,18 @@ def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str
         )
     field_obj = fields[0]
     ref = field_obj.alias if isinstance(field_obj, CustomField) else str(field_obj)
+    # The comment names the field watchers see: the display name for a
+    # custom field (the schema alias means nothing to them), the name for
+    # a system field. The alias stays available as {field_alias}.
+    field_display = field_obj.name if isinstance(field_obj, CustomField) else str(field_obj)
+    comment_text = render_guard_comment(
+        guard.comment if guard.comment is not None else DEFAULT_GUARD_COMMENT_TEMPLATE,
+        field_display=field_display,
+        field_ref=ref,
+        guard_name=guard.name,
+        project=project,
+        guard_alias=guard.alias,
+    )
     trigger_fields = [{"value": _trigger_field_form(ref, field_obj), "type": "field"}]
     # Labels (custom type or the system "labels" field) never restore
     # through an operation: every operation form is rejected or silently
@@ -896,6 +1050,10 @@ def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str
             }
         )
     if "comment" in guard.on_violation:
+        visibility = None
+        if guard.comment_visibility is not None:
+            kind = "ROLE" if type(guard.comment_visibility).__name__ == "ProjectRole" else "GROUP"
+            visibility = {"type": kind, "value": ref_placeholder(kind.lower(), "commentVisibility")}
         actions.append(
             {
                 "component": "ACTION",
@@ -904,13 +1062,9 @@ def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str
                 "schemaVersion": 2,
                 "type": ACTION_COMMENT,
                 "value": {
-                    "comment": (
-                        f"Attempted to revert an edit to {ref} by "
-                        f"[~accountid:{{{{initiator.accountId}}}}]. The automation "
-                        f"audit log shows whether the previous value was put back."
-                    ),
+                    "comment": comment_text,
                     "publicComment": False,
-                    "commentVisibility": None,
+                    "commentVisibility": visibility,
                     "sendNotifications": False,
                     "addCommentOnce": False,
                 },
