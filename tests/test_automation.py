@@ -167,6 +167,20 @@ def _guard(**overrides: Any) -> ControlFieldGuard:
     return ControlFieldGuard(**kwargs)
 
 
+def test_automation_rule_mapping_allow_lockout_round_trips():
+    """--allow-lockout is recorded per rule mapping and survives the state
+    file; a normal apply (False) drops the key entirely."""
+    from stint.state.file import AutomationRuleMapping
+
+    locked = AutomationRuleMapping(id="u1", name="rule", allow_lockout=True)
+    raw = locked.to_dict()
+    assert raw["allow_lockout"] is True
+    assert AutomationRuleMapping.from_dict(raw).allow_lockout is True
+    plain = AutomationRuleMapping(id="u2")
+    assert "allow_lockout" not in plain.to_dict()
+    assert AutomationRuleMapping.from_dict({"id": "u2"}).allow_lockout is False
+
+
 def test_automation_rule_scheme_registers():
     guard = _guard()
     scheme = AutomationRuleScheme(alias="trk_rules", name="TRK Automation", rules=[guard])
@@ -344,6 +358,113 @@ def test_guard_without_comment_omits_comment_action():
     guard = _guard(on_violation=["revert"])
     payload = guard.build_payload(["Priority"])
     assert not [c for c in payload["components"] if c["type"] == "jira.issue.comment"]
+
+
+def test_guard_default_comment_uses_display_name():
+    """The default comment names the field watchers see: a custom field's
+    DISPLAY name, not the schema alias (023 feedback §2 — trackers don't
+    recognize `tracker_asset_identifier`). The smart value passes through
+    double-braced."""
+    asset = CustomField(alias="tracker_asset_identifier", name="Asset Identifier", type=SelectField, options=["A", "B"])
+    guard = ControlFieldGuard(alias="guard", fields=[asset], allowed_writers=[User("svc@example.com")])
+    payload = guard.build_payload([asset])
+    (comment,) = [c for c in payload["components"] if c["type"] == "jira.issue.comment"]
+    text = comment["value"]["comment"]
+    assert "Attempted to revert an edit to Asset Identifier by" in text
+    assert "tracker_asset_identifier" not in text
+    assert "[~accountid:{{initiator.accountId}}]" in text
+
+
+def test_guard_comment_template_placeholders_and_smart_values():
+    severity = CustomField(alias="severity", name="Severity", type=SelectField, options=["Low", "High"])
+    guard = ControlFieldGuard(
+        alias="guard",
+        name="TRK guard",
+        fields=[severity],
+        allowed_writers=[User("svc@example.com")],
+        comment=(
+            "{field} is managed by the {project} pipeline; your edit by "
+            "[~accountid:{{initiator.accountId}}] ({{fieldChange.fromString}}) was "
+            "reverted. Alias {field_alias}, guard {guard}."
+        ),
+    )
+    payload = guard.build_payload([severity], project="VULN")
+    (comment,) = [c for c in payload["components"] if c["type"] == "jira.issue.comment"]
+    assert comment["value"]["comment"] == (
+        "Severity is managed by the VULN pipeline; your edit by "
+        "[~accountid:{{initiator.accountId}}] ({{fieldChange.fromString}}) was "
+        "reverted. Alias severity, guard TRK guard."
+    )
+
+
+def test_guard_comment_template_project_without_binding_raises():
+    severity = CustomField(alias="severity", name="Severity", type=SelectField, options=["Low", "High"])
+    guard = ControlFieldGuard(
+        alias="guard", fields=[severity], allowed_writers=[User("svc@example.com")], comment="reverted on {project}"
+    )
+    with pytest.raises(RegistryError, match="bound project"):
+        guard.build_payload([severity])
+
+
+def test_guard_comment_template_validated_at_declaration():
+    with pytest.raises(RegistryError, match="comment template is empty"):
+        ControlFieldGuard(alias="g", allowed_writers=[User("s@example.com")], comment="   ")
+    with pytest.raises(RegistryError, match="unknown placeholder {token}"):
+        ControlFieldGuard(alias="g", allowed_writers=[User("s@example.com")], comment="bad {token} here")
+    with pytest.raises(RegistryError, match="unbalanced braces"):
+        ControlFieldGuard(alias="g", allowed_writers=[User("s@example.com")], comment="stray } brace")
+    # Smart values are exempt from token matching ({{...}} spans mask out).
+    ControlFieldGuard(alias="g", allowed_writers=[User("s@example.com")], comment="{{initiator.accountId}} {field}")
+
+
+def test_guard_comment_visibility_payload_and_refs():
+    """comment_visibility rides the comment action's commentVisibility as a
+    ref placeholder — the role id / group id resolve at apply time like
+    every other ref (shape probed live: {type, value} with ROLE=role id,
+    GROUP=group id; scripts/probe_comment_visibility.py)."""
+    severity = CustomField(alias="severity", name="Severity", type=SelectField, options=["Low", "High"])
+    role_guard = ControlFieldGuard(
+        alias="g_role",
+        fields=[severity],
+        allowed_writers=[User("svc@example.com")],
+        comment_visibility=ProjectRole("Administrators"),
+    )
+    payload = role_guard.build_payload([severity])
+    (comment,) = [c for c in payload["components"] if c["type"] == "jira.issue.comment"]
+    assert comment["value"]["commentVisibility"] == {"type": "ROLE", "value": "{{stint.role.commentVisibility}}"}
+    assert ("commentVisibility", "role", "Administrators") in role_guard.ref_specs()
+
+    group_guard = ControlFieldGuard(
+        alias="g_group",
+        fields=[severity],
+        allowed_writers=[User("svc@example.com")],
+        comment_visibility=Group("on-call"),
+    )
+    (comment,) = [c for c in group_guard.build_payload([severity])["components"] if c["type"] == "jira.issue.comment"]
+    assert comment["value"]["commentVisibility"] == {"type": "GROUP", "value": "{{stint.group.commentVisibility}}"}
+    assert ("commentVisibility", "group", "on-call") in group_guard.ref_specs()
+
+    with pytest.raises(RegistryError, match="comment_visibility must be"):
+        ControlFieldGuard(
+            alias="g_bad",
+            fields=[severity],
+            allowed_writers=[User("svc@example.com")],
+            comment_visibility=User("x@example.com"),
+        )
+
+
+def test_desired_guard_carries_visibility_ref_and_filled_project():
+    _controlled_schema(
+        comment="{project}: {field} is managed; edits are reverted ({guard}).",
+        comment_visibility=ProjectRole("Administrators"),
+    )
+    rule = build_desired_snapshot().automation_rules["trk_control_guard"]
+    assert ("commentVisibility", "role", "Administrators") in rule.refs
+    (comment,) = [c for c in rule.payload["components"] if c["type"] == "jira.issue.comment"]
+    assert comment["value"]["comment"] == (
+        "TRK: Severity is managed; edits are reverted (TRK: revert control-field edits)."
+    )
+    assert comment["value"]["commentVisibility"] == {"type": "ROLE", "value": "{{stint.role.commentVisibility}}"}
 
 
 def test_guard_restore_forms_by_field_type():
@@ -974,6 +1095,169 @@ async def test_guard_writer_check_refuses_and_allows():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_guard_writer_check_verifies_declared_actor():
+    """The never-fight-the-service invariant (023 feedback §1): when the
+    guard declares an actor, the ACTOR must be an allowed writer — the
+    guard reverts writes made as its own actor. The operator is a
+    separate check: an admin applying on the service's behalf is a real
+    setup, covered by allow_lockout (which skips everything)."""
+    mock = respx.mock
+    _stub_automation(mock)
+    engine = _engine()
+    state = _state()
+
+    # Actor IS an allowed user (the reporter's setup: actor == service
+    # account == only allowed writer): passes.
+    async with engine:
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op._guard_allowed_writer_check(
+                engine.dialect,
+                "guard",
+                [("user", "svc-automation@example.com")],
+                allow_lockout=False,
+                actor="svc-automation@example.com",
+            ),
+        )
+        # Actor NOT an allowed writer: refuse even when the operator
+        # itself is exempt.
+        with pytest.raises(Exception, match="the rule's actor"):
+            await _run_in_ctx(
+                engine,
+                state,
+                lambda: op._guard_allowed_writer_check(
+                    engine.dialect,
+                    "guard",
+                    [("user", "someone-else@example.com")],
+                    allow_lockout=False,
+                    actor="svc-automation@example.com",
+                ),
+            )
+        # allow_lockout skips the actor check like everything else.
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op._guard_allowed_writer_check(
+                engine.dialect,
+                "guard",
+                [("user", "someone-else@example.com")],
+                allow_lockout=True,
+                actor="svc-automation@example.com",
+            ),
+        )
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_guard_lockout_choice_recorded_in_state():
+    """--allow-lockout on create/update records the choice on the rule's
+    mapping; a later update without the flag clears it (state mirrors the
+    last apply)."""
+    mock = respx.mock
+    _stub_automation(mock)
+    create_route = mock.post(f"{AUTOMATION_ROOT}/rule").mock(
+        return_value=httpx.Response(201, json={"ruleUuid": "uuid-new"})
+    )
+    update_route = mock.put(f"{AUTOMATION_ROOT}/rule/uuid-new").mock(return_value=httpx.Response(200, json={}))
+    engine = _engine()
+    state = _state()
+    severity = CustomField(alias="severity", name="Severity", type=SelectField, options=["Low", "High"])
+    state.custom_fields["severity"] = CustomFieldMapping(id="customfield_10056")
+    guard = ControlFieldGuard(
+        alias="trk_guard",
+        name="TRK guard",
+        fields=[severity],
+        allowed_writers=[User("someone-else@example.com")],  # NOT the operator
+    )
+    payload = guard.build_payload([severity])
+    # ref_specs covers the writers; the guarded field's placeholder needs
+    # its own ref (the desired expansion adds it the same way).
+    guard_refs = [{"ref": "severity", "kind": "field", "value": "severity"}] + [
+        {"ref": name, "kind": kind, "value": value} for name, kind, value in guard.ref_specs()
+    ]
+
+    async with engine:
+        # The operator (acct-svc) is NOT an allowed writer here — only the
+        # actor+flag path creates it.
+        with pytest.raises(Exception, match="not among the guard's allowed writers"):
+            await _run_in_ctx(
+                engine,
+                state,
+                lambda: op._automation_create_core(
+                    engine.dialect,
+                    state,
+                    lambda: None,
+                    alias="trk_guard",
+                    name="TRK guard",
+                    payload=payload,
+                    is_guard=True,
+                    allowed_writers=[{"kind": "user", "value": "someone-else@example.com"}],
+                    refs=guard_refs,
+                    allow_lockout=False,
+                ),
+            )
+        uuid = await _run_in_ctx(
+            engine,
+            state,
+            lambda: op._automation_create_core(
+                engine.dialect,
+                state,
+                lambda: None,
+                alias="trk_guard",
+                name="TRK guard",
+                payload=payload,
+                is_guard=True,
+                allowed_writers=[{"kind": "user", "value": "someone-else@example.com"}],
+                refs=guard_refs,
+                allow_lockout=True,
+            ),
+        )
+        assert uuid == "uuid-new"
+        assert create_route.call_count == 1
+        assert state.automation_rules["trk_guard"].allow_lockout is True
+        # An update without the flag re-runs the operator check and
+        # clears the recorded choice (it errored above; with an exempt
+        # operator it would just record False).
+        with pytest.raises(Exception, match="not among the guard's allowed writers"):
+            await _run_in_ctx(
+                engine,
+                state,
+                lambda: op._automation_update_core(
+                    engine.dialect,
+                    state,
+                    lambda: None,
+                    alias="trk_guard",
+                    name="TRK guard",
+                    payload=payload,
+                    is_guard=True,
+                    allowed_writers=[{"kind": "user", "value": "someone-else@example.com"}],
+                    refs=guard_refs,
+                    allow_lockout=False,
+                ),
+            )
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op._automation_update_core(
+                engine.dialect,
+                state,
+                lambda: None,
+                alias="trk_guard",
+                name="TRK guard",
+                payload=payload,
+                is_guard=True,
+                allowed_writers=[{"kind": "user", "value": "someone-else@example.com"}],
+                refs=guard_refs,
+                allow_lockout=True,
+            ),
+        )
+        assert update_route.call_count == 1
+        assert state.automation_rules["trk_guard"].allow_lockout is True
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_guard_writer_check_verifies_project_role_membership():
     """A ProjectRole allowed writer exempts the account only when its
     membership in that role on the bound project is verifiable (state
@@ -1289,7 +1573,68 @@ async def test_check_guard_drift_disabled_and_allow_list():
     snap = _check_snapshot_with_wide_grant()
     snap.automation_rules["uuid-1"] = _rule_snapshot(want.name, want.payload)
     report = await _run_check(Other, state, snap)
-    assert any("no longer includes the authenticated account" in w for w in report.warnings)
+    assert any("does not include the authenticated account" in w for w in report.warnings)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_check_lockout_recorded_is_info_not_drift():
+    """A guard applied with --allow-lockout (recorded on the rule mapping)
+    intends the operator to be excluded: an info line, never the
+    operator-drift warning (023 feedback §1 — the admin-on-behalf setup
+    must not warn on every run)."""
+    mock = respx.mock
+    _stub_automation(mock)
+    project_cls, _unused_guard = _controlled_schema()
+    want = build_desired_snapshot().automation_rules["trk_control_guard"]
+    drift_guard = _guard(allowed_writers=[User("someone-else@example.com")])
+    scheme = AutomationRuleScheme(alias="trk_rules_other", name="TRK Automation", rules=[drift_guard])
+
+    class Bug2(IssueType):
+        __alias__ = "bug2"
+        __screen_scheme__ = _screen_scheme()
+
+    class Other(Project):
+        __key__ = "TRK"
+        __issuetypes__ = [Bug2]
+        __automation_rule_scheme__ = scheme
+
+    state = _state()
+    state.automation_rules["trk_control_guard"] = AutomationRuleMapping(id="uuid-1", name=want.name, allow_lockout=True)
+    snap = _check_snapshot_with_wide_grant()
+    snap.automation_rules["uuid-1"] = _rule_snapshot(want.name, want.payload)
+    report = await _run_check(Other, state, snap)
+    assert not [w for w in report.warnings if "authenticated account" in w]
+    assert any("applied with" in i and "--allow-lockout" in i for i in report.infos)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_check_actor_not_in_allow_list_warns():
+    """The never-fight-the-service invariant at check time: a guard whose
+    declared actor is not an allowed writer warns (the guard would revert
+    writes made as its own actor) — even when the operator is exempt."""
+    mock = respx.mock
+    _stub_automation(mock)
+    actor_guard = _guard(actor=User("someone-else@example.com"))  # acct-stranger
+    scheme = AutomationRuleScheme(alias="trk_rules_actor", name="TRK Automation", rules=[actor_guard])
+
+    class Bug3(IssueType):
+        __alias__ = "bug3"
+        __screen_scheme__ = _screen_scheme()
+
+    class Other(Project):
+        __key__ = "TRK"
+        __issuetypes__ = [Bug3]
+        __automation_rule_scheme__ = scheme
+
+    want = build_desired_snapshot().automation_rules["trk_control_guard"]
+    state = _state()
+    state.automation_rules["trk_control_guard"] = AutomationRuleMapping(id="uuid-1", name=want.name)
+    snap = _check_snapshot_with_wide_grant()
+    snap.automation_rules["uuid-1"] = _rule_snapshot(want.name, want.payload)
+    report = await _run_check(Other, state, snap)
+    assert any("does not include its declared actor" in w for w in report.warnings)
 
 
 # ── Guard runtime checks (edit screen + actor) ───────────────────────

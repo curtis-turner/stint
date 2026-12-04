@@ -253,8 +253,12 @@ async def _check_screen_lock_coverage(
       so Automation's restore can write them). An info line naming the
       rules.
     - **Drift** — a guard is disabled, its rules are missing from state or
-      Jira, or its allow-list no longer includes the authenticated
-      account. A warning per cause.
+      Jira, its declared actor is not an allowed writer, or (unless the
+      rule was applied with ``--allow-lockout``, recorded in state) the
+      authenticated account is not in the allow-list. A warning per
+      cause; the lockout-recorded case is an info, because an admin
+      managing the guard on the service's behalf leaves the operator out
+      of the allow-list by design.
 
     The guard's field space is its declared ``fields`` (explicit) — the
     fields a guard can actually restore, on the Edit screen by
@@ -304,9 +308,10 @@ async def _check_screen_lock_coverage(
             continue  # nothing derivable yet; the diff will surface it
         # A multi-field guard is one rule per field under suffixed aliases
         # (mirroring autogen.desired); check every alias it applies under.
+        rule_aliases = guard_rule_aliases(guard, project_cls)
         missing_rules: list[str] = []
         rule_states: list[str] = []
-        for rule_alias in guard_rule_aliases(guard, project_cls):
+        for rule_alias in rule_aliases:
             mapping = state.automation_rules.get(rule_alias)
             if mapping is None:
                 missing_rules.append(rule_alias)
@@ -329,14 +334,41 @@ async def _check_screen_lock_coverage(
                 f"guarded field(s) {sorted(guard_fields)} are unprotected until every rule is enabled."
             )
             continue
+        is_allowed = await allowed_writer_checker(dialect, list(guard.allowed_writers), project_id=proj_snap.id)
+        # The never-fight-the-service invariant: the declared actor — the
+        # identity the guard's own reverts are authored as, and often the
+        # automation identity other rules share — must be exempt.
+        if guard.actor is not None:
+            actor_id = await dialect.resolve_user(guard.actor.value)
+            if not await is_allowed(actor_id):
+                report.warnings.append(
+                    f"project {report.project}: guard {guard.alias!r} allow-list does not "
+                    f"include its declared actor ({actor_id}) — the guard would revert "
+                    f"writes made as the actor; add it to allowed_writers."
+                )
+                continue
+        # The operator is NOT assumed to be the service: an admin applying
+        # the guard with --allow-lockout leaves the operator out of the
+        # allow-list by design, and the rule mapping records that choice.
+        mappings = [state.automation_rules.get(alias) for alias in rule_aliases]
+        if mappings and all(m is not None and m.allow_lockout for m in mappings):
+            report.infos.append(
+                f"project {report.project}: guard {guard.alias!r} was applied with "
+                f"--allow-lockout — the authenticated account is intentionally not an "
+                f"allowed writer (its edits are reverted by design)."
+            )
+            covered |= guard_fields
+            continue
         if account_id is None:
             account_id = await _account_id(dialect)
-        is_allowed = await allowed_writer_checker(dialect, list(guard.allowed_writers), project_id=proj_snap.id)
         if account_id is not None and not await is_allowed(account_id):
             report.warnings.append(
-                f"project {report.project}: guard {guard.alias!r} allow-list no longer "
-                f"includes the authenticated account ({account_id}) — the guard would "
-                f"revert the service account's own writes; add it to allowed_writers."
+                f"project {report.project}: guard {guard.alias!r} allow-list does not "
+                f"include the authenticated account ({account_id}). If this account also "
+                f"writes the guarded fields at runtime, the guard would revert those "
+                f"writes — add it to allowed_writers; if an admin manages the guard on "
+                f"the service's behalf, apply with --allow-lockout (recorded in state, "
+                f"and check then reports this as an info)."
             )
             continue
         covered |= guard_fields

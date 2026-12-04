@@ -505,8 +505,13 @@ control. The runnable version lives in
 `engine.check` uses the guard to split the cosmetic-lock warning: fields
 locked off the Edit screen with no guard protecting them warn as before,
 guard-protected fields report as info naming the rules, and a drifted
-guard (disabled in Jira, missing from state or Jira, or an allow-list
-that no longer includes the authenticated account) warns. `engine.check`
+guard warns. Three drift causes: the guard is disabled in Jira, missing
+from state or Jira, its declared actor is not in the allow-list, or —
+unless the rule was applied with `--allow-lockout` (the choice is
+recorded on the rule's state mapping) — the authenticated account is not
+in the allow-list, in which case check reports an info instead (an admin
+managing the guard on the service's behalf leaves the operator out by
+design). `engine.check`
 additionally verifies each applied guard can actually restore: it errors
 when a guarded field is off the live Edit screen, and warns when the
 rule's actor cannot reach the issues (missing `BROWSE_PROJECTS`/

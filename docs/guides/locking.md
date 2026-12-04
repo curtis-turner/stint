@@ -189,15 +189,55 @@ it) and the guard's actor needs real access: it must see the issues
 one is stamped), hold `EDIT_ISSUES`, and hold `ADMINISTER_PROJECTS`
 because the generated restore runs with notifications off and Jira only
 lets a project admin suppress them. `engine.check` verifies each of
-these and warns when the guard is a silent no-op.
+these and warns when the guard is a silent no-op. When the guard
+declares an `actor`, stint also verifies the actor is an allowed writer
+(the guard reverts writes made as its own actor — a guard that fights
+itself).
 
-The service account is always an allowed writer — stint refuses to apply a
-guard that would revert its own writes (`--allow-lockout` forces it, but
-the fix is declaring the writer; a `ProjectRole` entry exempts the account
-once its membership on the bound project is verifiable). `engine.check`
+### The revert comment
+
+The comment a revert posts is a template. Default wording names the
+field by its display name (not the schema alias — watchers recognize the
+former, not the latter):
+
+```python
+trk_guard = ControlFieldGuard(
+    alias="trk_control_guard",
+    fields=["Summary"],
+    allowed_writers=[User("svc-automation@example.com")],
+    comment=(
+        "{field} is managed by the {project} pipeline, so your edit by "
+        "[~accountid:{{initiator.accountId}}] was reverted. "
+        "Request changes in #vuln-pipeline."
+    ),
+    comment_visibility=ProjectRole("Administrators"),  # optional
+)
+```
+
+- **Placeholders** (filled at generate time): `{field}` (display name),
+  `{field_alias}`, `{guard}` (the guard's name), `{project}` (the bound
+  project key). `stint validate` rejects unknown `{tokens}` and empty
+  templates.
+- **Jira smart values pass through untouched**: write them double-braced
+  (`{{initiator.accountId}}`, `{{fieldChange.fromString}}`) — stint only
+  fills single-brace tokens.
+- **`comment_visibility`** restricts the comment to a project role or
+  group (optional; the comment is visible to every viewer by default).
+- The rendered text is part of the rule payload, so changing the
+  template produces an `update_automation_rule` like any other payload
+  change — re-apply and the new wording lands on every guard.
+
+The guard's apply-time check verifies the rule actor is exempt (above)
+and that the operator is an allowed writer — usually the same token
+applies and writes at runtime. When an admin manages the guard on the
+service's behalf instead, apply with `--allow-lockout`: the choice is
+recorded on the rule's state mapping, later applies skip the operator
+check, and `engine.check` reports the operator's exclusion as an info
+instead of drift. `engine.check`
 reports which fields a guard covers (info), and warns when the guard is
-disabled, missing from state or Jira, or excludes the authenticated
-account. `engine.audit_control_fields` shares the guard's allow-list and
+disabled, missing from state or Jira, or excludes an identity it
+shouldn't. `engine.audit_control_fields` shares the guard's allow-list
+and
 separates reverted writes from unreverted ones — the unreverted set is
 what a service should page on, as a backstop for the rule failing, being
 disabled, or hitting usage limits.

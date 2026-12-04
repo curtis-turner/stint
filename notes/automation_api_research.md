@@ -106,6 +106,15 @@ and delete.
   `value: {"comment": "...", "publicComment": false,
   "commentVisibility": null, "sendNotifications": true,
   "addCommentOnce": false}`.
+- **commentVisibility** (probed live 2026-12-04,
+  scripts/probe_comment_visibility.py): the minimal
+  `{"type": ..., "value": ...}` form is accepted and the echo canonicalizes
+  it to `{"type": "ROLE"|"GROUP", "value": <sent value>, "label": null,
+  "identifier": null}`. `ROLE` requires the **role id** (name not probed,
+  id verified); `GROUP` accepts **both the group name and the group id**
+  (stored verbatim either way — stint resolves the group id like its other
+  group refs so the runtime gets an id). Anything else on the action stays
+  as sent; `publicComment: false` composes with a restricted comment.
 - **Blocks** ([kb-sync]): a container `component: "CONDITION"` with
   `type: "jira.condition.container.block"`, `value: null`, children =
   `component: "CONDITION_BLOCK"`, `type: "jira.condition.if.block"`,

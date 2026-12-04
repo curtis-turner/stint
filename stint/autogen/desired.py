@@ -864,18 +864,21 @@ def _guard_rule_record(
     bound_projects: tuple[str, ...],
 ) -> DesiredAutomationRule:
     """One per-field desired rule from a ``ControlFieldGuard``."""
-    payload = rule.build_payload([field_obj])
+    # The comment template's {project} fills from the bound scope (a
+    # multi-project scope is one rule with an ARI list; the first bound
+    # key names it).
+    payload = rule.build_payload([field_obj], project=bound_projects[0] if bound_projects else None)
     # Refs cover every placeholder the payload carries: the guarded
-    # custom field ({{stint.field.<alias>}}) and the allowed writers
-    # ({{stint.user|group|role.writerN}}). System fields are inlined
-    # (no placeholder, no ref).
+    # custom field ({{stint.field.<alias>}}), the allowed writers, and
+    # the comment visibility ({{stint.role|group.commentVisibility}}).
+    # System fields are inlined (no placeholder, no ref).
     field_ref_specs = [(field_obj.alias, "field", field_obj.alias)] if isinstance(field_obj, CustomField) else []
     return DesiredAutomationRule(
         alias=alias,
         name=name,
         description=rule.description or "",
         payload=payload,
-        refs=tuple(field_ref_specs) + tuple(rule.writer_specs()),
+        refs=tuple(field_ref_specs) + tuple(rule.ref_specs()),
         enabled=rule.enabled,
         is_guard=True,
         allowed_writers=tuple((kind, declared) for _name, kind, declared in rule.writer_specs()),
