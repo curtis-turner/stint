@@ -4,6 +4,47 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.1] - 2026-12-04
+
+### Fixed
+
+- **The labels restore emitted a QUOTED smart value.** The Edit action's
+  `advancedFields` value is a JSON-shaped string the rule runtime
+  evaluates, so the `{{fieldChange.fromString.split(" ")
+  .asJsonStringArray}}` template must be concatenated into it unquoted.
+  0.22.0 serialized it with `json.dumps`, which quoted the smart value and
+  made the field receive the literal string `"["CVE-1","CVE-2"]"` instead
+  of the array `asJsonStringArray` renders. The generated form now matches
+  the one verified restoring live on the second report's tenant
+  (2026-12-04). Re-pin labels guards per tenant with
+  `scripts/probe_text_labels_restore.py` — the no-op previously seen on
+  the probe tenant may have been this quoting, but the form is still
+  build-dependent.
+- **The guard comment claimed the restore landed.** The comment read
+  "Reverted an edit ... The previous value was put back by this rule"
+  even when the Edit step was skipped or failed (fields off the Edit
+  screen, actor permissions) — the comment fires regardless. It now reads
+  "Attempted to revert an edit ...", pointing at the rule's audit log for
+  whether the previous value was put back. A success-conditional comment
+  (an if-block re-checking the field value) needs a component shape
+  verified live first; tracked for a follow-up.
+- **A schema file imported by path could not import sibling modules.**
+  `load_schema_module("./schema_x.py")` executed the file without adding
+  its directory to `sys.path`, so `from sibling import ...` inside it —
+  wrapping a generated schema without editing it is a natural use —
+  failed with `ModuleNotFoundError`, while the dotted form worked (it adds
+  cwd). The file's directory now joins `sys.path`, making both forms
+  behave the same.
+- **`stint apply` (team-managed) had no `--allow-lockout`.** The
+  team-managed path hardcoded `allow_lockout=False`, so an admin applying
+  a guard on the service account's behalf (the rule API needs a Jira-admin
+  token; the service account is the allowed writer but cannot call it)
+  had no escape: the refusal is aimed at the authenticated operator, and
+  no account was left able to apply. The flag now threads through to the
+  guard lockout check the same way `stint revision` accepts it. Note what
+  forcing it means: the guard will revert the admin's own edits to the
+  guarded fields unless the admin is also an allowed writer.
+
 ## [0.22.0] - 2026-12-02
 
 ### Fixed
