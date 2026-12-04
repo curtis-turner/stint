@@ -14,12 +14,20 @@ Retry policy:
   as ``TransportError`` with ``status_code=None`` so callers can
   ``except StintError`` for every network failure path.
 Non-retryable HTTP errors (401/403/404/4xx) propagate immediately.
+
+Concurrency: at most ``max_concurrency`` requests are in flight at once
+(one semaphore slot per attempt; a slot is released during backoff sleeps,
+so retries do not pin it). Callers may fan out with ``asyncio.gather``
+freely — whole-tenant reflection does — and the wall-clock gain comes
+without multiplying 429 pressure beyond the bound. Default 8, override
+with ``STINT_HTTP_MAX_CONCURRENCY``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import random
 from typing import Any
 
@@ -37,6 +45,8 @@ RETRYABLE_STATUSES = (429, 503)
 # POST is excluded: a 503 may follow a committed write, and re-sending a
 # non-idempotent body can create duplicates the state file never learns about.
 IDEMPOTENT_METHODS = ("GET", "PUT", "DELETE", "HEAD")
+
+_DEFAULT_MAX_CONCURRENCY = 8
 
 
 def _describe_error_body(body: str) -> str:
@@ -100,6 +110,26 @@ def _default_user_agent() -> str:
     return f"stint/{__version__}"
 
 
+def _default_max_concurrency() -> int:
+    """In-flight request cap: ``STINT_HTTP_MAX_CONCURRENCY`` or 8.
+
+    Eight keeps a full-tenant reflect (which fans out per-entity reads)
+    well under the 429 territory a busy tenant reports, while cutting
+    wall-clock several-fold over the serial baseline. Invalid values fall
+    back to the default rather than raising — an env typo must not take
+    down a startup check.
+    """
+    raw = os.environ.get("STINT_HTTP_MAX_CONCURRENCY", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            return _DEFAULT_MAX_CONCURRENCY
+        if value >= 1:
+            return value
+    return _DEFAULT_MAX_CONCURRENCY
+
+
 class JiraHTTPClient:
     """Async HTTP client for a single Jira base URL."""
 
@@ -113,6 +143,7 @@ class JiraHTTPClient:
         user_agent: str | None = None,
         max_retries: int = 3,
         backoff_base: float = 0.5,
+        max_concurrency: int | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._client = httpx2.AsyncClient(
@@ -127,6 +158,9 @@ class JiraHTTPClient:
         )
         self._max_retries = max_retries
         self._backoff_base = backoff_base
+        self._limiter = asyncio.Semaphore(
+            max_concurrency if max_concurrency is not None else _default_max_concurrency()
+        )
 
     async def get_json(self, path: str, **kwargs: Any) -> Any:
         return self._unwrap(await self._send_with_retry("GET", path, **kwargs))
@@ -216,7 +250,11 @@ class JiraHTTPClient:
         attempt = 0
         while True:
             try:
-                response = await self._client.request(method, path, **kwargs)
+                # One limiter slot per attempt, released before any backoff
+                # sleep below: a retrying request must not pin capacity
+                # while it waits.
+                async with self._limiter:
+                    response = await self._client.request(method, path, **kwargs)
             except httpx2.RequestError as exc:
                 if attempt >= self._max_retries:
                     raise TransportError(

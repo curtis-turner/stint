@@ -5,11 +5,12 @@ Team-managed writes live in the separate ``stint.dialects.jira.tmp`` dialect.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import warnings
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeAlias, cast
 
 from stint.client.http import JiraHTTPClient
 from stint.dialects.jira import common
@@ -49,6 +50,29 @@ from stint.state.snapshot import (
     WorkflowSnapshot,
     WorkflowStatusSnapshot,
 )
+
+# The result tuple of reflect()'s concurrent stage gather, in await order.
+# An explicit alias because typeshed's typed gather overloads stop at six
+# positional args: fifteen stages collapse to a union of all their result
+# types and the unpacking cannot infer itself. A stage return-type change
+# must update this alias and the unpacking in reflect() together.
+_ReflectedTenant: TypeAlias = tuple[
+    ServerInfoSnapshot,
+    dict[str, CustomFieldSnapshot],
+    dict[str, IssueTypeSnapshot],
+    dict[str, ProjectSnapshot],
+    dict[str, ScreenSnapshot],
+    dict[str, ScreenSchemeSnapshot],
+    dict[str, IssueTypeSchemeSnapshot],
+    dict[str, IssueTypeScreenSchemeSnapshot],
+    dict[str, FieldConfigurationSnapshot],
+    dict[str, FieldConfigurationSchemeSnapshot],
+    dict[str, SecuritySchemeSnapshot],
+    dict[str, PermissionSchemeSnapshot],
+    dict[str, str],
+    tuple[dict[str, StatusSnapshot], dict[str, WorkflowSnapshot]],
+    dict[str, WorkflowSchemeSnapshot],
+]
 
 
 async def _anonymous_credentials_problem(client: Any) -> str | None:
@@ -211,21 +235,58 @@ class JiraCloudDialect(AutomationRuleClient):
 
     # ── Full reflection ──────────────────────────────────────────────
     async def reflect(self) -> Snapshot:
-        info = await self._server_info()
-        custom_fields = await self._reflect_custom_fields()
-        issuetypes = await self._reflect_issuetypes()
-        projects = await self._reflect_projects()
-        screens = await self._reflect_screens()
-        screen_schemes = await self._reflect_screen_schemes()
-        its = await self._reflect_issuetype_schemes()
-        itss = await self._reflect_issuetype_screen_schemes()
-        field_configurations = await self._reflect_field_configurations()
-        fcs = await self._reflect_field_configuration_schemes()
-        security_schemes = await self._reflect_issue_security_schemes()
-        permission_schemes = await self._reflect_permission_schemes()
-        project_roles = await self._reflect_global_project_roles()
-        statuses, workflows = await self._reflect_workflows()
-        workflow_schemes = await self._reflect_workflow_schemes()
+        # The stages are independent tenant-wide listings, so they run
+        # concurrently: startup check pays this whole snapshot, and the
+        # serial baseline measured 96 s on a small tenant (2026-12-04,
+        # scripts/bench_reflect.py) with per-entity sub-fetches inside
+        # each stage dominating. The client's in-flight limiter bounds
+        # the fan-out, so 429 pressure stays capped.
+        #
+        # The capability probe is awaited first, not gathered: several
+        # stages consult its cached result, and probing once up front
+        # keeps them reading the cache instead of double-probing.
+        await self.field_config_api()
+        # The stages are independent tenant-wide listings, so they run
+        # concurrently (see the comment on _ReflectedTenant for why the
+        # unpacking is cast).
+        gathered = cast(
+            "_ReflectedTenant",
+            await asyncio.gather(
+                self._server_info(),
+                self._reflect_custom_fields(),
+                self._reflect_issuetypes(),
+                self._reflect_projects(),
+                self._reflect_screens(),
+                self._reflect_screen_schemes(),
+                self._reflect_issuetype_schemes(),
+                self._reflect_issuetype_screen_schemes(),
+                self._reflect_field_configurations(),
+                self._reflect_field_configuration_schemes(),
+                self._reflect_issue_security_schemes(),
+                self._reflect_permission_schemes(),
+                self._reflect_global_project_roles(),
+                self._reflect_workflows(),
+                self._reflect_workflow_schemes(),
+            ),
+        )
+        (
+            info,
+            custom_fields,
+            issuetypes,
+            projects,
+            screens,
+            screen_schemes,
+            its,
+            itss,
+            field_configurations,
+            fcs,
+            security_schemes,
+            permission_schemes,
+            project_roles,
+            statuses_and_workflows,
+            workflow_schemes,
+        ) = gathered
+        statuses, workflows = statuses_and_workflows
         # Automation rules reflect only when the schema declares any: the
         # rule-management API lives on another host and costs one GET per
         # rule, and a schema without rules never reads them (undeclared
@@ -279,18 +340,27 @@ class JiraCloudDialect(AutomationRuleClient):
             yield entry
 
     async def _reflect_custom_fields(self) -> dict[str, CustomFieldSnapshot]:
-        result: dict[str, CustomFieldSnapshot] = {}
+        # Pagination completes first, then the per-field option fetches
+        # (context listing + option pagination, two-plus GETs each) fan
+        # out: the serial form dominated whole-tenant reflect (64.6 s of
+        # a 96 s total on a 49-field tenant, 2026-12-04).
+        payloads: list[dict[str, Any]] = []
         async for entry in self._iter_custom_field_payloads():
             if not common.is_custom_field(entry):
                 continue
-            cf = common.parse_custom_field(entry)
-            if common.is_select_style(cf.type_id):
-                options = await self._reflect_field_options(cf.id)
+            payloads.append(entry)
+        parsed = [common.parse_custom_field(entry) for entry in payloads]
+        select_style = [cf for cf in parsed if common.is_select_style(cf.type_id)]
+        options_list = await asyncio.gather(*(self._reflect_field_options(cf.id) for cf in select_style))
+        options_by_id = {cf.id: options for cf, options in zip(select_style, options_list, strict=True)}
+        result: dict[str, CustomFieldSnapshot] = {}
+        for cf in parsed:
+            if cf.id in options_by_id:
                 cf = CustomFieldSnapshot(
                     id=cf.id,
                     name=cf.name,
                     type_id=cf.type_id,
-                    options=options,
+                    options=options_by_id[cf.id],
                     # The rebuilt snapshot must carry the parsed description:
                     # dropping it made every select-style field report "" and
                     # diff re-emit a description update forever (the
@@ -338,29 +408,42 @@ class JiraCloudDialect(AutomationRuleClient):
 
         # Resolve per-project scheme bindings so the diff can detect drift
         # against existing projects (otherwise UpdateProject fires but no
-        # SetProject*Scheme — schema-declared schemes go unbound).
+        # SetProject*Scheme — schema-declared schemes go unbound). The
+        # binding listings are independent, so they run concurrently; the
+        # client's in-flight limiter bounds the fan-out.
         project_ids = [p.id for p in result.values()]
-        its_map = await self._reflect_project_scheme_bindings(
-            f"{self.api_root}/issuetypescheme/project",
-            project_ids=project_ids,
-            scheme_key="issueTypeScheme",
+        (
+            its_map,
+            itss_map,
+            fcs_map,
+            iss_map,
+            perm_map,
+            wf_scheme_map,
+        ) = await asyncio.gather(
+            self._reflect_project_scheme_bindings(
+                f"{self.api_root}/issuetypescheme/project",
+                project_ids=project_ids,
+                scheme_key="issueTypeScheme",
+            ),
+            self._reflect_project_scheme_bindings(
+                f"{self.api_root}/issuetypescreenscheme/project",
+                project_ids=project_ids,
+                scheme_key="issueTypeScreenScheme",
+            ),
+            self._reflect_project_field_configuration_bindings(project_ids),
+            self._reflect_project_issue_security_bindings(project_ids),
+            self._reflect_project_permission_scheme_bindings(project_ids),
+            self._reflect_project_scheme_bindings(
+                f"{self.api_root}/workflowscheme/project",
+                project_ids=project_ids,
+                scheme_key="workflowScheme",
+            ),
         )
-        itss_map = await self._reflect_project_scheme_bindings(
-            f"{self.api_root}/issuetypescreenscheme/project",
-            project_ids=project_ids,
-            scheme_key="issueTypeScreenScheme",
-        )
-        fcs_map = await self._reflect_project_field_configuration_bindings(project_ids)
-        iss_map = await self._reflect_project_issue_security_bindings(project_ids)
-        perm_map = await self._reflect_project_permission_scheme_bindings(project_ids)
-        wf_scheme_map = await self._reflect_project_scheme_bindings(
-            f"{self.api_root}/workflowscheme/project",
-            project_ids=project_ids,
-            scheme_key="workflowScheme",
-        )
-        roles_map: dict[str, dict[str, tuple[RoleActorSnapshot, ...]]] = {}
-        for proj in list(result.values()):
-            roles_map[proj.id] = await self._reflect_project_roles(proj.id)
+        projs = list(result.values())
+        roles_list = await asyncio.gather(*(self._reflect_project_roles(p.id) for p in projs))
+        roles_map: dict[str, dict[str, tuple[RoleActorSnapshot, ...]]] = {
+            proj.id: roles for proj, roles in zip(projs, roles_list, strict=True)
+        }
         for key, proj in list(result.items()):
             result[key] = dataclasses.replace(
                 proj,
@@ -479,8 +562,15 @@ class JiraCloudDialect(AutomationRuleClient):
         ints; stringify for snapshot parity.
         """
         out: dict[str, str] = {}
-        for project_id in project_ids:
-            payload = await self.client.get_json(f"{self.api_root}/project/{project_id}/permissionscheme")
+        # No bulk endpoint: one GET per project. Independent calls, so
+        # they fan out.
+        payloads = await asyncio.gather(
+            *(
+                self.client.get_json(f"{self.api_root}/project/{project_id}/permissionscheme")
+                for project_id in project_ids
+            )
+        )
+        for project_id, payload in zip(project_ids, payloads, strict=True):
             if isinstance(payload, dict) and payload.get("id") is not None:
                 out[project_id] = str(payload["id"])
         return out
@@ -499,10 +589,15 @@ class JiraCloudDialect(AutomationRuleClient):
                 f"GET {self.api_root}/project/{project_id}/role did not return "
                 f"a role-name → URL mapping (got {type(roles).__name__})."
             )
+        # One GET per role; they are independent so they fan out (a
+        # project with a dozen roles costs one round trip instead of
+        # a dozen serial ones).
+        role_ids = [str(url).rstrip("/").rsplit("/", 1)[-1] for url in roles.values()]
+        payloads = await asyncio.gather(
+            *(self.client.get_json(f"{self.api_root}/project/{project_id}/role/{role_id}") for role_id in role_ids)
+        )
         result: dict[str, tuple[RoleActorSnapshot, ...]] = {}
-        for role_name, role_url in roles.items():
-            role_id = str(role_url).rstrip("/").rsplit("/", 1)[-1]
-            payload = await self.client.get_json(f"{self.api_root}/project/{project_id}/role/{role_id}")
+        for (role_name, _), payload in zip(roles.items(), payloads, strict=True):
             if not isinstance(payload, dict):
                 continue
             result[str(role_name)] = common.parse_role_actors(payload.get("actors") or [])
@@ -630,28 +725,35 @@ class JiraCloudDialect(AutomationRuleClient):
         return schemes
 
     async def _reflect_screens(self) -> dict[str, ScreenSnapshot]:
+        headers: list[Any] = []
+        async for entry in common.paginate(self.client, f"{self.api_root}/screens"):
+            headers.append(common.parse_screen_header(entry))
+        # Tabs fan out per screen (and per-tab fields inside), then
+        # results are processed in screen order so the skipped-screen
+        # summary stays deterministic.
+        tab_lists = await asyncio.gather(
+            *(self._reflect_screen_tabs(header.id) for header in headers),
+            return_exceptions=True,
+        )
         screens: dict[str, ScreenSnapshot] = {}
         skipped: list[str] = []
-        async for entry in common.paginate(self.client, f"{self.api_root}/screens"):
-            header = common.parse_screen_header(entry)
-            try:
-                tabs = await self._reflect_screen_tabs(header.id)
-            except TransportError as e:
+        for header, result in zip(headers, tab_lists, strict=True):
+            if isinstance(result, BaseException):
                 # Cloud tenants with team-managed projects expose synthetic
                 # screens in /screens whose /tabs endpoint returns 400
                 # "Screen with id N does not exist". TMP does not use the
                 # screens system, and these are never stint-managed. Collect
                 # them and emit one summary instead of a per-screen warning
                 # that buries the real output (a busy tenant has dozens).
-                if e.status_code == 400:
+                if isinstance(result, TransportError) and result.status_code == 400:
                     skipped.append(f"{header.id} ({header.name!r})")
                     continue
-                raise
+                raise result
             screens[header.id] = ScreenSnapshot(
                 id=header.id,
                 name=header.name,
                 description=header.description,
-                tabs=tuple(tabs),
+                tabs=tuple(result),
             )
         if skipped:
             # Summarize: a busy tenant has dozens of these, and listing every
@@ -670,10 +772,17 @@ class JiraCloudDialect(AutomationRuleClient):
         raw_tabs = await self.client.get_json(f"{self.api_root}/screens/{screen_id}/tabs")
         if not isinstance(raw_tabs, list):
             raise ReflectionError(f"{self.api_root}/screens/{screen_id}/tabs returned non-list")
+        # One fields GET per tab; they fan out (a screen with several tabs
+        # costs one round trip instead of one per tab).
+        field_payloads = await asyncio.gather(
+            *(
+                self.client.get_json(f"{self.api_root}/screens/{screen_id}/tabs/{str(tab.get('id', ''))}/fields")
+                for tab in raw_tabs
+            )
+        )
         out: list[ScreenTabSnapshot] = []
-        for tab in raw_tabs:
+        for tab, raw_fields in zip(raw_tabs, field_payloads, strict=True):
             tab_id = str(tab.get("id", ""))
-            raw_fields = await self.client.get_json(f"{self.api_root}/screens/{screen_id}/tabs/{tab_id}/fields")
             if not isinstance(raw_fields, list):
                 raise ReflectionError(f"tab {tab_id} on screen {screen_id} returned non-list fields")
             out.append(common.parse_screen_tab(tab, raw_fields))
@@ -691,10 +800,12 @@ class JiraCloudDialect(AutomationRuleClient):
     async def _reflect_issuetype_screen_schemes(
         self,
     ) -> dict[str, IssueTypeScreenSchemeSnapshot]:
-        result: dict[str, IssueTypeScreenSchemeSnapshot] = {}
+        headers: list[Any] = []
         async for entry in common.paginate(self.client, f"{self.api_root}/issuetypescreenscheme"):
-            header = common.parse_itss_header(entry)
-            mappings = await self._reflect_itss_mappings(header.id)
+            headers.append(common.parse_itss_header(entry))
+        mappings_list = await asyncio.gather(*(self._reflect_itss_mappings(header.id) for header in headers))
+        result: dict[str, IssueTypeScreenSchemeSnapshot] = {}
+        for header, mappings in zip(headers, mappings_list, strict=True):
             result[header.id] = IssueTypeScreenSchemeSnapshot(
                 id=header.id,
                 name=header.name,
@@ -721,10 +832,12 @@ class JiraCloudDialect(AutomationRuleClient):
         member list at /issuetypescheme/mapping (paginated, filterable by
         scheme id).
         """
-        result: dict[str, IssueTypeSchemeSnapshot] = {}
+        headers: list[Any] = []
         async for entry in common.paginate(self.client, f"{self.api_root}/issuetypescheme"):
-            header = common.parse_issuetype_scheme_header(entry)
-            member_ids = await self._reflect_issuetype_scheme_members(header.id)
+            headers.append(common.parse_issuetype_scheme_header(entry))
+        members_list = await asyncio.gather(*(self._reflect_issuetype_scheme_members(header.id) for header in headers))
+        result: dict[str, IssueTypeSchemeSnapshot] = {}
+        for header, member_ids in zip(headers, members_list, strict=True):
             result[header.id] = IssueTypeSchemeSnapshot(
                 id=header.id,
                 name=header.name,
@@ -751,10 +864,12 @@ class JiraCloudDialect(AutomationRuleClient):
     async def _reflect_field_configurations(self) -> dict[str, FieldConfigurationSnapshot]:
         if await self._field_config_api_is_v2():
             return await self._reflect_field_schemes_as_configurations()
-        result: dict[str, FieldConfigurationSnapshot] = {}
+        headers: list[Any] = []
         async for entry in common.paginate(self.client, f"{self.api_root}/fieldconfiguration"):
-            header = common.parse_field_configuration_header(entry)
-            items = await self._reflect_field_configuration_items(header.id)
+            headers.append(common.parse_field_configuration_header(entry))
+        items_list = await asyncio.gather(*(self._reflect_field_configuration_items(header.id) for header in headers))
+        result: dict[str, FieldConfigurationSnapshot] = {}
+        for header, items in zip(headers, items_list, strict=True):
             result[header.id] = FieldConfigurationSnapshot(
                 id=header.id,
                 name=header.name,
@@ -774,10 +889,12 @@ class JiraCloudDialect(AutomationRuleClient):
         one-to-one; fields absent from the scheme simply do not appear in
         ``items`` (the v2 equivalent of hidden/default-config entries).
         """
-        result: dict[str, FieldConfigurationSnapshot] = {}
+        headers: list[Any] = []
         async for entry in self._iter_field_scheme_payloads():
-            header = common.parse_field_configuration_header(entry)
-            items = await self._reflect_field_configuration_items(header.id)
+            headers.append(common.parse_field_configuration_header(entry))
+        items_list = await asyncio.gather(*(self._reflect_field_configuration_items(header.id) for header in headers))
+        result: dict[str, FieldConfigurationSnapshot] = {}
+        for header, items in zip(headers, items_list, strict=True):
             result[header.id] = FieldConfigurationSnapshot(
                 id=header.id,
                 name=header.name,
@@ -813,10 +930,12 @@ class JiraCloudDialect(AutomationRuleClient):
     ) -> dict[str, FieldConfigurationSchemeSnapshot]:
         if await self._field_config_api_is_v2():
             return await self._reflect_field_schemes_as_schemes()
-        result: dict[str, FieldConfigurationSchemeSnapshot] = {}
+        headers: list[Any] = []
         async for entry in common.paginate(self.client, f"{self.api_root}/fieldconfigurationscheme"):
-            header = common.parse_fcs_header(entry)
-            mappings = await self._reflect_fcs_mappings(header.id)
+            headers.append(common.parse_fcs_header(entry))
+        mappings_list = await asyncio.gather(*(self._reflect_fcs_mappings(header.id) for header in headers))
+        result: dict[str, FieldConfigurationSchemeSnapshot] = {}
+        for header, mappings in zip(headers, mappings_list, strict=True):
             result[header.id] = FieldConfigurationSchemeSnapshot(
                 id=header.id,
                 name=header.name,
@@ -2736,17 +2855,24 @@ class JiraCloudDialect(AutomationRuleClient):
                 f"{type(payload).__name__} instead of an issueSecuritySchemes envelope"
             )
         result: dict[str, SecuritySchemeSnapshot] = {}
+        schemes: list[SecuritySchemeSnapshot] = []
         for entry in payload.get("issueSecuritySchemes") or []:
             if not isinstance(entry, dict):
                 raise ReflectionError(
                     f"GET {self.api_root}/issuesecurityschemes included a non-object scheme entry: {str(entry)[:200]!r}"
                 )
-            scheme = common.parse_issue_security_scheme(entry)
-            scheme = dataclasses.replace(
+            schemes.append(common.parse_issue_security_scheme(entry))
+        # The endpoint never includes ``levels`` (H8), so each scheme is
+        # still fetched individually with the single-scheme GET which
+        # embeds them; without this every reflect produced ``levels=[]``
+        # and any declared levels diffed as phantom drift forever. The
+        # per-scheme fetches are independent, so they fan out.
+        levels_list = await asyncio.gather(*(self._reflect_issue_security_levels(scheme.id) for scheme in schemes))
+        for scheme, levels in zip(schemes, levels_list, strict=True):
+            result[scheme.id] = dataclasses.replace(
                 scheme,
-                levels=list((await self._reflect_issue_security_levels(scheme.id)).values()),
+                levels=list(levels.values()),
             )
-            result[scheme.id] = scheme
         return result
 
     async def get_issue_security_levels(self, scheme_id: str) -> list[SecurityLevelSnapshot]:
@@ -2789,12 +2915,28 @@ class JiraCloudDialect(AutomationRuleClient):
                 f"GET {self.api_root}/issuesecurityschemes/{scheme_id} returned "
                 f"{type(payload).__name__} instead of a scheme payload"
             )
-        for level_entry in payload.get("levels") or []:
+        raw_levels = payload.get("levels") or []
+        for level_entry in raw_levels:
             if not isinstance(level_entry, dict):
                 raise ReflectionError(
                     f"GET {self.api_root}/issuesecurityschemes/{scheme_id} included "
                     f"a non-object level entry: {str(level_entry)[:200]!r}"
                 )
+        # Levels whose payload strips inline ``members`` fall back to the
+        # member endpoint (H8); those fetches are independent, so they
+        # fan out. ``member_fetch`` holds, per level index, either the
+        # fetched member map or None (inline members present).
+        slots = [
+            (i, self._reflect_issue_security_level_members(scheme_id, str(level.get("id", ""))))
+            for i, level in enumerate(raw_levels)
+            if isinstance(level, dict) and not level.get("members")
+        ]
+        fetched = await asyncio.gather(*(coro for _, coro in slots))
+        member_fetch: dict[int, dict[str, SecurityLevelMemberSnapshot]] = {
+            slot[0]: members for slot, members in zip(slots, fetched, strict=True)
+        }
+        for index, level_entry in enumerate(raw_levels):
+            members_by_id = member_fetch.get(index)
             level_id = str(level_entry.get("id", ""))
             raw_members = level_entry.get("members")
             # Fallback not only when the key is absent but also when it is an
@@ -2803,12 +2945,11 @@ class JiraCloudDialect(AutomationRuleClient):
             # hides them from the diff, which then re-emits member adds that
             # Jira rejects as duplicates. A genuinely memberless level
             # costs one extra GET that returns an empty page.
-            if not raw_members:
-                members_by_id = await self._reflect_issue_security_level_members(scheme_id, level_id)
+            if members_by_id is not None:
                 members = list(members_by_id.values())
             else:
                 members = []
-                for m in raw_members:
+                for m in raw_members or []:
                     holder = m.get("holder", {}) if isinstance(m, dict) else {}
                     members.append(
                         SecurityLevelMemberSnapshot(
