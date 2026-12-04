@@ -168,6 +168,24 @@ class JiraCloudDialect(AutomationRuleClient):
             base_url=str(payload.get("baseUrl", self.client.base_url)),
         )
 
+    async def server_info(self) -> ServerInfoSnapshot:
+        """Public read of the server identity (``stint doctor``'s first line)."""
+        return await self._server_info()
+
+    async def get_project(self, project_key: str) -> dict[str, Any]:
+        """``GET /project/{key}`` — existence + browsability probe.
+
+        Documented requirement: Browse projects project permission (no
+        admin). ``stint doctor`` uses it to verify a declared project is
+        readable before checking permissions on it; 404/403 surface as
+        the client's NotFoundError/PermissionError."""
+        payload = await self.client.get_json(f"{self.api_root}/project/{project_key}")
+        if not isinstance(payload, dict):
+            raise ReflectionError(
+                f"{self.api_root}/project/{project_key} returned {type(payload).__name__} instead of a JSON object"
+            )
+        return payload
+
     # ── Field configuration API capability detection ─────────────────
     async def field_config_api(self, *, force: bool = False) -> str:
         """Return which field-configuration API this tenant speaks.
@@ -2563,6 +2581,42 @@ class JiraCloudDialect(AutomationRuleClient):
         entries = (payload or {}).get("permissions") or {}
         for key, entry in entries.items():
             if isinstance(entry, dict):
+                out[str(key)] = bool(entry.get("havePermission", False))
+        return out
+
+    async def my_global_permissions(self, permissions: list[str]) -> dict[str, bool]:
+        """``GET /mypermissions?permissions=...`` (no project context) as
+        permission-key → havePermission, for global keys (ADMINISTER,
+        USER_PICKER). Used by ``stint doctor``: the preflight verdicts for
+        admin-tier reads and user resolution come from here. The
+        endpoint itself needs no permission (any authenticated caller)."""
+        payload = await self.client.get_json(
+            f"{self.api_root}/mypermissions",
+            params={"permissions": ",".join(permissions)},
+        )
+        out: dict[str, bool] = {key: False for key in permissions}
+        entries = (payload or {}).get("permissions") or {}
+        for key, entry in entries.items():
+            if isinstance(entry, dict) and str(key) in out:
+                out[str(key)] = bool(entry.get("havePermission", False))
+        return out
+
+    async def my_project_permissions_by_key(self, project_key: str, permissions: list[str]) -> dict[str, bool]:
+        """``GET /mypermissions?permissions=...&projectKey=...`` as
+        permission-key → havePermission.
+
+        Like ``my_project_permissions`` but keyed by project key: the
+        preflight runs before any reflect, so no project id exists yet
+        (ids come from state, which ``stint doctor`` does not require).
+        The endpoint documents both ``projectId`` and ``projectKey``."""
+        payload = await self.client.get_json(
+            f"{self.api_root}/mypermissions",
+            params={"permissions": ",".join(permissions), "projectKey": project_key},
+        )
+        out: dict[str, bool] = {key: False for key in permissions}
+        entries = (payload or {}).get("permissions") or {}
+        for key, entry in entries.items():
+            if isinstance(entry, dict) and str(key) in out:
                 out[str(key)] = bool(entry.get("havePermission", False))
         return out
 
