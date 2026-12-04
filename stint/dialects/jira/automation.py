@@ -211,16 +211,23 @@ class AutomationRuleClient:
         except (PermissionError, NotFoundError, TransportError) as e:
             warnings.warn(f"automation rule reflection skipped ({e})", stacklevel=2)
             return {}
+        # One GET per rule; independent reads, so they fan out (38 rules
+        # measured ~10 s serial on a small tenant, 2026-12-04). Summaries
+        # without a uuid are dropped up front so the summary/uuid/payload
+        # zips stay strictly aligned.
+        pairs = [(summary, str(summary.get("uuid", ""))) for summary in summaries if summary.get("uuid")]
+        payloads = await asyncio.gather(*(self.get_rule(uuid) for _, uuid in pairs), return_exceptions=True)
         rules: dict[str, AutomationRuleSnapshot] = {}
-        for summary in summaries:
-            uuid = str(summary.get("uuid", ""))
-            if not uuid:
-                continue
+        for (summary, uuid), result in zip(pairs, payloads, strict=True):
             payload: dict[str, Any] = {}
-            try:
-                payload = await self.get_rule(uuid)
-            except (NotFoundError, TransportError):
-                pass  # summary without a readable body: keep the summary shape
+            if isinstance(result, BaseException):
+                # summary without a readable body: keep the summary shape.
+                # Non-read-failure exceptions are not swallowed (same
+                # semantics as the serial form).
+                if not isinstance(result, (NotFoundError, TransportError)):
+                    raise result
+            else:
+                payload = result
             rules[uuid] = AutomationRuleSnapshot(
                 uuid=uuid,
                 name=str(summary.get("name", payload.get("name", ""))),

@@ -4,6 +4,30 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.23.0] - 2026-12-04
+
+### Changed
+
+- **`engine.check` reflects the tenant concurrently.** Startup check pays a
+  whole-tenant snapshot, and reflection ran fully serial: fifteen
+  independent listing stages awaited one after another, and inside most
+  stages every per-entity sub-fetch (screen tabs and their fields,
+  per-project roles and permission schemes, select-field contexts and
+  options, per-scheme mappings/members/items, one GET per automation rule)
+  awaited one after another too. On the follow-up report's tenant that
+  measured 113-123 s; on a small tenant 96 s. The stage list now runs as
+  one `asyncio.gather` and every per-entity fan-out inside the stages is
+  concurrent, bounded by a new client-level in-flight limiter (default 8
+  requests, `STINT_HTTP_MAX_CONCURRENCY` overrides) that releases its slot
+  during 429/503 backoff sleeps — the existing `Retry-After`-honoring
+  retry policy still governs rate limits, so the fan-out cannot multiply
+  429 pressure past the bound. Measured on the small tenant
+  (2026-12-04, `scripts/bench_reflect.py`): reflect 96 s -> 6.3 s,
+  automation rules 10.0 s -> 1.9 s; 96 s -> 3.3 s at concurrency 16.
+  Snapshot shapes are unchanged, so diff/autogenerate/apply behavior is
+  identical. Scoping reflection to the declared projects (report section
+  6, items 1-2) remains the next lever if busy tenants need more.
+
 ## [0.22.1] - 2026-12-04
 
 ### Fixed
