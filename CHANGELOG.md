@@ -4,6 +4,42 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.24.0] - 2026-12-04
+
+### Added
+
+- **`stint doctor`: a read-only permission preflight.** Prints, before a
+  run, which stint operations the authenticated account can do on the
+  tenant — derived from a per-endpoint permission matrix (measured
+  against Jira's documented requirements, see docs/guides/permissions.md)
+  and verified live with GET /mypermissions, a project read, and one
+  rule-management probe. Nothing is written; exit 0 when probes complete
+  (denials are findings), 1 only when identity fails. The nastiest case
+  it exists for: without the Browse users and groups global permission
+  the user-search endpoints answer 200 with an EMPTY list, so user
+  resolution fails with "no such user" — a permission gap wearing a
+  data-problem costume. `--schema`/`--project-key` add per-project
+  verdicts for the data plane (insert/update/transition/comment/attach/
+  link need project permissions, not admin).
+
+### Changed
+
+- **`stint check` degrades under least privilege instead of failing.**
+  The tenant-wide snapshot needs the Administer Jira global permission
+  (screens, schemes, workflows, field contexts); a token without it now
+  gets the degraded check — createmeta only (Create issues + Browse
+  projects) — which still verifies the insert-critical contract
+  (declared issuetypes on the project, every declared field on the
+  create screen) and reports everything admin-tier as "not verified"
+  info, never as drift. A finding the token could not verify no longer
+  reads as a 403 mid-run or as phantom errors.
+- **`probe_rule_management` is now actually cached** (its docstring said
+  so): one rule/summary probe per dialect instance instead of one per
+  automation op.
+- **New public dialect reads** used by the doctor: `server_info()`,
+  `get_project(key)`, `my_global_permissions(keys)`,
+  `my_project_permissions_by_key(key, keys)`.
+
 ## [0.23.0] - 2026-12-04
 
 ### Changed

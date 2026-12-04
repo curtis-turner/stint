@@ -11,7 +11,8 @@ $ stint --help
 | Command | What it does |
 |---|---|
 | `stint validate` | Run schema-level checks on a Python schema module. **No network calls.** |
-| `stint check` | Runtime schema check: compare a declared project against the live tenant (one reflect + createmeta, read-only). Non-zero exit on errors. |
+| `stint doctor` | Read-only permission preflight: print which stint operations the authenticated account can do (verified live against `/mypermissions` and the rule API), so a permission gap surfaces before a run, not as a 403 mid-run. See [permissions](permissions.md). |
+| `stint check` | Runtime schema check: compare a declared project against the live tenant (one reflect + createmeta, read-only). Non-zero exit on errors. Degrades to createmeta-only when the token lacks Administer Jira. |
 | `stint stamp` | Brownfield: populate the state file by matching schema declarations to *existing* Jira objects (read-only, no writes). |
 | `stint reflect` | Reflect the tenant into a snapshot (`ServerInfoSnapshot`-shaped) and print it as YAML (default) or JSON. Useful for the [autogen](migrations.md) diff to work with. |
 | `stint revision` | Create a new migration file: empty skeleton, `--merge` to join heads, or `--autogenerate` to diff the schema against a live environment. |

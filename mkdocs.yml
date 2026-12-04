@@ -89,6 +89,7 @@ nav:
       - Schema as code: guides/schema.md
       - Lock it for users, not for the service: guides/locking.md
       - Migrations: guides/migrations.md
+      - Permissions: guides/permissions.md
       - Querying and writing (ORM): guides/querying.md
       - CLI reference: guides/cli.md
   - API reference:

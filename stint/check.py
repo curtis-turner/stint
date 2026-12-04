@@ -24,7 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from stint.exceptions import ConfigurationError, StintError
+from stint.exceptions import ConfigurationError, PermissionError, StintError
 from stint.fields import (
     CheckboxesField,
     CustomField,
@@ -76,10 +76,27 @@ async def check_project(engine: Engine, project_cls: type[Project], state: State
 
     Read-only: one full reflect plus one createmeta GET. No state is
     written, nothing is applied.
+
+    Least privilege: the tenant-wide reflection needs the Administer
+    Jira global permission (screens, schemes, workflows, field contexts).
+    A token without it gets the degraded check instead of a 403:
+    createmeta only (Create issues + Browse project permissions), which
+    still verifies the insert-critical contract — declared issuetypes
+    exist on the project and every declared field is on the create
+    screen — with everything admin-tier named as "not verifiable".
     """
     report = CheckReport(project=project_cls.__key__)
     dialect = engine.dialect
-    snapshot = await dialect.reflect()
+    try:
+        snapshot = await dialect.reflect()
+    except PermissionError as e:
+        report.infos.append(
+            f"tenant reflection skipped ({e}): the tenant-wide snapshot needs the "
+            f"Administer Jira global permission and this token lacks it — verified "
+            f"create-screen coverage only; run with an admin token for the full check."
+        )
+        await _check_createmeta_only(dialect, project_cls, state, report)
+        return report
 
     project_key = project_cls.__key__
     proj_snap = snapshot.projects.get(project_key)
@@ -105,6 +122,70 @@ async def check_project(engine: Engine, project_cls: type[Project], state: State
 
 
 _ROLE_LOCKOUT_NOTE = "the service account may lose access it relies on"
+
+
+async def _check_createmeta_only(
+    dialect: Any,
+    project_cls: type[Project],
+    state: Any,
+    report: CheckReport,
+) -> None:
+    """The degraded check: createmeta only, no tenant snapshot.
+
+    What survives without Administer Jira — and what an insert actually
+    needs — is the create-screen contract: each declared issuetype is
+    still on the project's createmeta, and each declared field's id is
+    settable on create. What does not survive (option membership,
+    description drift, screens, schemes, roles, guard health, workflow
+    lockout) is reported as an info, never as an error: a finding the
+    token cannot verify must not read as drift.
+    """
+    create_fields = await _createmeta_fields(dialect, project_cls.__key__)
+    verified = 0
+    for it in list(getattr(project_cls, "__issuetypes__", ()) or ()):
+        alias = getattr(it, "__alias__", "")
+        label = it.__name__
+        it_mapping = state.issuetypes.get(alias)
+        if it_mapping is None:
+            report.errors.append(
+                f"{label}: issuetype {alias!r} is not in state; run `stint stamp` or `stint upgrade` first."
+            )
+            continue
+        meta_fields = create_fields.get(it_mapping.id)
+        if meta_fields is None:
+            report.errors.append(
+                f"{label}: issuetype {alias!r} (id {it_mapping.id}) is not on project "
+                f"{report.project}'s createmeta (gone from the project, or Create issues permission lost)"
+            )
+            continue
+        for attr_name, field_info in it.model_fields.items():
+            if attr_name == "key" or attr_name in _CREATE_EXEMPT:
+                continue
+            cf = next((m for m in field_info.metadata if isinstance(m, CustomField)), None)
+            if cf is None:
+                field_id = jira_system_field_id(attr_name)
+            else:
+                mapping = state.custom_fields.get(cf.alias)
+                if mapping is None:
+                    report.errors.append(
+                        f"{label}.{attr_name}: custom field {cf.alias!r} is not in state; "
+                        f"run `stint stamp` or `stint upgrade` first."
+                    )
+                    continue
+                field_id = mapping.id
+            if field_id not in meta_fields:
+                report.errors.append(
+                    f"{label}.{attr_name}: field "
+                    f"{cf.alias if cf is not None else attr_name!r} ({field_id}) "
+                    f"is not on the create screen for this issuetype"
+                )
+                continue
+            verified += 1
+    report.infos.append(
+        f"degraded check verified {verified} field-on-create-screen binding(s); option "
+        f"membership, screens, schemes, roles, guard health and workflow lockout are "
+        f"NOT verified with this token."
+    )
 
 
 async def _check_roles(

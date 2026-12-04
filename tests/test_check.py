@@ -103,6 +103,28 @@ def _engine_with(snapshot: Any, createmeta: dict[str, set[str]]) -> tuple[Engine
     return engine, stub
 
 
+def _engine_reflect_403(createmeta: dict[str, set[str]]) -> tuple[Engine, _StubDialect]:
+    """The least-privilege engine: tenant reflection 403s (Administer
+    Jira missing); createmeta still answers."""
+    stub = _StubDialect(None, createmeta)
+
+    async def _refused() -> Any:
+        from stint.exceptions import PermissionError
+
+        raise PermissionError(
+            "403 from /rest/api/3/screens: likely insufficient permission. Check the "
+            "permission the endpoint needs (... Jira Site Admin ...)."
+        )
+
+    stub.reflect = _refused  # type: ignore[method-assign]
+    engine = Engine(
+        base_url=BASE,
+        dialect=cast("Any", stub),
+        client=cast("Any", None),
+    )
+    return engine, stub
+
+
 def _state() -> StateFile:
     state = StateFile(env="dev", jira_url=BASE)
     state.custom_fields["bug_severity"] = CustomFieldMapping(id="customfield_10044", options={"S1": "100", "S2": "101"})
@@ -317,3 +339,40 @@ async def test_cloud_createmeta_asks_for_the_fields_expand():
     params = route.calls[0].request.url.params
     assert params["projectKeys"] == "PLAT"
     assert params["expand"] == "projects.issuetypes.fields"
+
+
+# ── degraded (least-privilege) check ─────────────────────────────────
+@pytest.mark.asyncio
+async def test_degraded_check_verifies_create_screen_coverage_without_snapshot():
+    """reflect 403s (Administer Jira missing) -> the degraded check: no
+    errors when the create-screen contract holds, and an info line naming
+    what was NOT verified."""
+    engine, stub = _engine_reflect_403(_CREATE_FIELDS)
+    report = await engine.check(Platform, _state())
+    assert report.errors == []
+    assert any("Administer Jira" in info for info in report.infos)
+    assert any("NOT verified" in info for info in report.infos)
+    assert not any("option" in e for e in report.errors)  # options were never compared
+
+
+@pytest.mark.asyncio
+async def test_degraded_check_still_reports_field_off_create_screen():
+    engine, _ = _engine_reflect_403({"10010": {"summary"}})  # no customfield on create
+    report = await engine.check(Platform, _state())
+    assert any("not on the create screen" in e for e in report.errors)
+
+
+@pytest.mark.asyncio
+async def test_degraded_check_still_reports_issuetype_gone_from_project():
+    engine, _ = _engine_reflect_403({})  # createmeta carries no issuetypes
+    report = await engine.check(Platform, _state())
+    assert any("is not on project" in e for e in report.errors)
+
+
+@pytest.mark.asyncio
+async def test_degraded_check_reports_custom_field_missing_from_state():
+    state = _state()
+    del state.custom_fields["bug_severity"]
+    engine, _ = _engine_reflect_403(_CREATE_FIELDS)
+    report = await engine.check(Platform, state)
+    assert any("not in state" in e for e in report.errors)

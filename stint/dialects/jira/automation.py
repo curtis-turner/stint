@@ -36,6 +36,7 @@ class AutomationRuleClient:
 
     _cloud_id_cache: str | None = None
     _automation_actor_cache: str | None = None
+    _probe_cache: bool | None = None
 
     # The host dialect's HTTP client (declared so the mixin type-checks;
     # JiraCloudDialect supplies it).
@@ -64,10 +65,13 @@ class AutomationRuleClient:
     async def probe_rule_management(self) -> None:
         """Fail before any write when the account cannot manage rules.
 
-        The docs do not name the required level (community reports say Jira
-        admin); a 403 from the cheapest read is the only reliable probe.
-        Cached on the dialect instance — one extra GET per apply at most.
+        The docs do not name the required level (the authorization page
+        says product-level admin applies); a 403 from the cheapest read
+        is the only reliable probe. Cached on the dialect instance — one
+        extra GET per apply at most.
         """
+        if self._probe_cache is not None:
+            return
         cloud_id = await self.get_cloud_id()
         try:
             await self.client.get_json(self._automation_url(cloud_id, "rule/summary"), params={"limit": 1})
@@ -78,6 +82,7 @@ class AutomationRuleClient:
                 f"administrator-level account. stint stops before writing anything. "
                 f"({e})"
             ) from e
+        self._probe_cache = True
 
     # ── Reads ─────────────────────────────────────────────────────────
     async def list_rule_summaries(self) -> list[dict[str, Any]]:
