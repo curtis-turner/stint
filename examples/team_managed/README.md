@@ -135,7 +135,7 @@ groups only (team-managed projects have no classic project roles).
 
 To see the guard work: change `Severity` on any issue as a user *not* in
 `allowed_writers` — the value snaps back in seconds and the issue gains a
-comment ("Reverted an edit to the protected field(s)…"). Your own edits are
+comment ("Attempted to revert an edit to the protected field(s)…"). Your own edits are
 left alone. The rule-management API needs an administrator-level account;
 if reflect's rule listing comes back 403, the guard cannot be managed with
 that token.

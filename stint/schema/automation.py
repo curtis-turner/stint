@@ -737,9 +737,25 @@ def labels_restore_entry(field_value: str) -> dict[str, Any]:
     ``{{stint.field.<alias>}}`` placeholder or a system field id). The
     smart value must survive verbatim inside the JSON string — the value
     of ``advancedFields`` is a JSON-shaped string the rule runtime
-    evaluates, so the template is concatenated, not quoted.
+    evaluates, so the template is concatenated, not quoted (see
+    ``advanced_fields_payload_json``).
     """
     return {field_value: '{{fieldChange.fromString.split(" ").asJsonStringArray}}'}
+
+
+def advanced_fields_payload_json(entry: dict[str, str]) -> str:
+    """Serialize one ``labels_restore_entry`` the way the rule runtime reads it.
+
+    The value of ``advancedFields`` is a JSON-shaped string the rule runtime
+    evaluates, so the smart value is CONCATENATED into it, not quoted:
+    ``json.dumps`` quotes it and the field would receive the literal string
+    ``"[\\"CVE-1\\",\\"CVE-2\\"]"`` instead of the array ``asJsonStringArray``
+    renders (reported live 2026-12-04 — the form that restores has the smart
+    value unquoted). Spaces pad the smart value so its closing braces stay
+    separate from the JSON object's.
+    """
+    ((field_value, smart_value),) = entry.items()
+    return f'{{"fields": {{"{field_value}": {smart_value} }}}}'
 
 
 def _trigger_field_form(ref: str, field_obj: Any) -> str:
@@ -780,13 +796,18 @@ def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str
     re-trigger the rule — Automation's loop detection (10 rapid triggers)
     is not a substitute.
 
-    The comment does not claim the restore succeeded: Automation's Edit
-    action silently skips fields the issue's Edit screen does not expose
-    (editmeta) and still reports the action "successful", so a
-    success-conditional comment would need a follow-up condition whose
-    component shape is unverified. The comment names the field and the
-    initiator; the audit log's edit errors are the source of truth for
-    whether the restore landed.
+    The comment does not claim the restore succeeded — it says a revert was
+    ATTEMPTED: Automation's Edit action silently skips fields the issue's
+    Edit screen does not expose (editmeta) and still reports the action
+    "successful", and a skipped or failed edit leaves the violating value
+    in place while the comment still fires (reported live 2026-12-04).
+    `engine.check` rejects the ahead-of-time-detectable causes (fields off
+    the Edit screen, writer permissions), but the runtime wording stays
+    attempt-shaped. A success-conditional comment would need a follow-up
+    condition or if-block whose component shape is unverified — worth
+    probing live before the comment re-checks the field value. The audit
+    log's edit errors are the source of truth for whether the restore
+    landed.
     """
     if len(fields) != 1:
         raise RegistryError(
@@ -866,7 +887,7 @@ def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str
                 "type": ACTION_EDIT_ISSUE,
                 "value": {
                     "operations": operations,
-                    "advancedFields": json.dumps({"fields": advanced_fields}) if advanced_fields else None,
+                    "advancedFields": advanced_fields_payload_json(advanced_fields) if advanced_fields else None,
                     "sendNotifications": False,
                 },
                 "children": [],
@@ -884,9 +905,9 @@ def build_guard_payload(guard: ControlFieldGuard, fields: list[CustomField | str
                 "type": ACTION_COMMENT,
                 "value": {
                     "comment": (
-                        f"Reverted an edit to {ref} by [~accountid:{{{{initiator.accountId}}}}]. "
-                        f"The previous value was put back by this rule (see the automation "
-                        f"audit log if it was not)."
+                        f"Attempted to revert an edit to {ref} by "
+                        f"[~accountid:{{{{initiator.accountId}}}}]. The automation "
+                        f"audit log shows whether the previous value was put back."
                     ),
                     "publicComment": False,
                     "commentVisibility": None,

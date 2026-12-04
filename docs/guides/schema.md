@@ -413,7 +413,8 @@ How the generated guard works:
     field while the rule reports success (the 0.21.0 form did exactly
     that — data loss reported as success).
 - labels restore through the Edit action's advancedFields
-    (`{{fieldChange.fromString.split(" ").asJsonStringArray}}`): no
+    (`{"fields": {"<field>": {{fieldChange.fromString.split(" ")
+    .asJsonStringArray}} }}`): no
     operation form restores labels (rejected at create, or accepted and
     silently dead at runtime). The advancedFields form is build-
     dependent — it restored live on one tenant and silently no-ops on
@@ -430,9 +431,10 @@ How the generated guard works:
   (three same-named "Severity" fields break UI-built rules). Notifications
   are off, so the bad value does not page watchers twice (and the actor
   needs `ADMINISTER_PROJECTS` to suppress them). Then the optional
-  comment, naming the field and the initiator — the comment is NOT proof
-  the restore landed (Automation reports a skipped-field edit as
-  "successful"); the rule's audit log is.
+  comment, naming the field and the initiator — the comment says a revert
+  was ATTEMPTED, not that it landed (Automation reports a skipped-field
+  edit as "successful" and still fires the comment); the rule's audit log
+  is the proof.
 
 The revert happens after the fact: the bad value exists for seconds, and
 both changes appear in history, webhooks, and notifications. Automation
@@ -447,6 +449,13 @@ a guard that would revert the service's own writes (escape with
 membership in that role on the bound project is verifiable at apply time;
 when no project id is resolvable yet, roles never exempt and the error
 says so. The rule's actor is always allowed.
+
+An admin managing rules on the service account's behalf — the rule API
+needs a Jira-admin token, which service accounts usually should not hold —
+is the setup `--allow-lockout` exists for: the guard WILL revert the
+admin's own edits to the guarded fields unless the admin is also an
+allowed writer. `stint apply` (team-managed), `stint upgrade` and
+`stint revision` all accept the flag.
 
 Diff and apply behavior, same rules as the other scheme families:
 adoption by exact name (or uuid from state) never rewrites; the payload

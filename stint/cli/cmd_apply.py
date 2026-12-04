@@ -91,6 +91,17 @@ async def apply(
         bool,
         Parameter(negative=(), help="Skip the interactive confirmation prompt. For scripted/CI use."),
     ] = False,
+    allow_lockout: Annotated[
+        bool,
+        Parameter(
+            negative=(),
+            help=(
+                "Force a guard whose allowed writers do not exempt the account running apply "
+                "(e.g. an admin applying rules on the service account's behalf). Without it "
+                "the guard is refused: it would revert that account's own writes."
+            ),
+        ),
+    ] = False,
 ) -> int:
     """Reflect a team-managed project, diff it against schema, and apply."""
     from stint.dialects.jira.tmp.desired import build_tmp_desired
@@ -203,6 +214,7 @@ async def apply(
                 state=tmp_state,
                 on_state_changed=_make_persist(state_file, state_path, tmp_state, project_key, to_project_state),
                 file_state=state_file,
+                allow_lockout=allow_lockout,
             )
             await apply_tmp_plan(ctx, changes, desired, snapshot, reflected_rules=reflected_rules)
 

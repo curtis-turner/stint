@@ -75,6 +75,13 @@ class TmpApplyContext:
     # rules are tenant objects, so their alias->uuid mappings live at the
     # file root next to the project ids their scopes resolve from.
     file_state: StateFile | None = None
+    # The guard lockout escape hatch, threaded from the CLI's
+    # ``--allow-lockout`` (the CMP upgrade/revision paths have the same
+    # flag). Hardcoded False here meant a team-managed apply could deadlock:
+    # an admin operator managing rules on the service's behalf is not an
+    # allowed writer, the service account cannot call the rule API, and no
+    # account was left able to apply the guard (reported live 2026-12-04).
+    allow_lockout: bool = False
 
     def persist(self) -> None:
         """Invoke the checkpoint sink if one was provided. No-op otherwise.
@@ -413,14 +420,18 @@ async def tmp_upsert_automation_rule(
         tmp_fields=dict(ctx.state.fields),
     )
     if change.action == "create":
-        await _automation_create_core(ctx.dialect, ctx.file_state, ctx.persist, allow_lockout=False, **kwargs)
+        await _automation_create_core(
+            ctx.dialect, ctx.file_state, ctx.persist, allow_lockout=ctx.allow_lockout, **kwargs
+        )
         return
     if change.action == "adopt":
         live_uuid = await ctx.dialect.find_rule_uuid_by_name(want.name)
         if live_uuid is None:
             # Adopted plans are advisory (the reflect snapshot could have
             # aged a few seconds); a create resolves it just as well.
-            await _automation_create_core(ctx.dialect, ctx.file_state, ctx.persist, allow_lockout=False, **kwargs)
+            await _automation_create_core(
+                ctx.dialect, ctx.file_state, ctx.persist, allow_lockout=ctx.allow_lockout, **kwargs
+            )
             return
         ctx.file_state.automation_rules[change.alias] = AutomationRuleMapping(
             id=live_uuid,
@@ -437,7 +448,7 @@ async def tmp_upsert_automation_rule(
             await ctx.dialect.set_rule_scope(live_uuid, apis)
         return
     # action == "update": the recorded uuid gets the full declared payload.
-    await _automation_update_core(ctx.dialect, ctx.file_state, ctx.persist, allow_lockout=False, **kwargs)
+    await _automation_update_core(ctx.dialect, ctx.file_state, ctx.persist, allow_lockout=ctx.allow_lockout, **kwargs)
 
 
 async def tmp_delete_automation_rule(ctx: TmpApplyContext, alias: str) -> None:

@@ -329,10 +329,14 @@ def test_guard_labels_restore_rides_advanced_fields():
     # label 'A B' can't contain spaces"). The verified form is the Edit
     # action's advancedFields with asJsonStringArray (live 2026-12-01).
     assert edit["value"]["operations"] == []
-    advanced = json.loads(edit["value"]["advancedFields"])
-    assert advanced == {
-        "fields": {"{{stint.field.cve_ids}}": '{{fieldChange.fromString.split(" ").asJsonStringArray}}'}
-    }
+    # The smart value is CONCATENATED into the JSON-shaped string, not
+    # quoted: json.dumps quoted it and the field received the literal
+    # string "[\"CVE-1\",\"CVE-2\"]" instead of the array (reported live
+    # 2026-12-04). Spaces pad the smart value so its closing braces stay
+    # separate from the JSON object's.
+    assert edit["value"]["advancedFields"] == (
+        '{"fields": {"{{stint.field.cve_ids}}": {{fieldChange.fromString.split(" ").asJsonStringArray}} }}'
+    )
     assert edit["value"]["sendNotifications"] is False
 
 
@@ -409,8 +413,9 @@ def test_guard_system_labels_restore_rides_advanced_fields():
     payload = guard.build_payload(["Labels"])
     (edit,) = [c for c in payload["components"] if c["type"] == "jira.issue.edit"]
     assert edit["value"]["operations"] == []
-    advanced = json.loads(edit["value"]["advancedFields"])
-    assert advanced == {"fields": {"labels": '{{fieldChange.fromString.split(" ").asJsonStringArray}}'}}
+    assert edit["value"]["advancedFields"] == (
+        '{"fields": {"labels": {{fieldChange.fromString.split(" ").asJsonStringArray}} }}'
+    )
 
 
 # ── Desired snapshot ─────────────────────────────────────────────────

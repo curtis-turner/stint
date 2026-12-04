@@ -32,9 +32,10 @@ from stint.dialects.jira.tmp.ops import TmpApplyContext, tmp_upsert_automation_r
 from stint.dialects.jira.tmp.reconcile import UpsertAutomationRule
 from stint.dialects.jira.tmp.state import TmpState
 from stint.engine import Engine
-from stint.exceptions import ConfigurationError, UnsupportedTMPOpError
+from stint.exceptions import ConfigurationError, StintError, UnsupportedTMPOpError
 from stint.migrations.context import MigrationContext, reset_context, set_context
 from stint.registry import registry
+from stint.schema.roles import User
 from stint.state.file import AutomationRuleMapping, ProjectMapping, SimpleMapping
 from stint.state.snapshot import (
     AutomationRuleSnapshot,
@@ -735,6 +736,110 @@ async def test_apply_tmp_automation_creates_guard_rule():
     assert edit["value"]["operations"][0]["field"] == {"type": "ID", "value": "customfield_10001"}
     assert edit["value"]["operations"][0]["value"] == {"type": "SMART", "value": "{{fieldChange.from}}"}
     assert state.automation_rules["vuln_control_guard"].id == "uuid-new"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_apply_tmp_automation_guard_lockout_refused():
+    """A TMP guard whose allowed writers exempt only the service (not the
+    account running apply) is refused, like the CMP paths."""
+    mock = respx.mock
+    mock.get(f"{BASE}/_edge/tenant_info").mock(return_value=httpx.Response(200, json={"cloudId": CLOUD_ID_TMP}))
+    mock.get(f"{CLOUD_ROOT}/myself").mock(return_value=httpx.Response(200, json={"accountId": "acct-me"}))
+    mock.get(f"{CLOUD_ROOT}/users/search").mock(
+        return_value=httpx.Response(
+            200, json=[{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
+        )
+    )
+    mock.get(f"{CLOUD_ROOT}/user/search").mock(
+        return_value=httpx.Response(200, json=[{"accountId": "acct-other", "emailAddress": "other@example.com"}])
+    )
+    mock.get(f"{CLOUD_ROOT}/user", params={"accountId": "acct-me", "expand": "groups"}).mock(
+        return_value=httpx.Response(200, json={"groups": {"items": []}})
+    )
+    mock.get(f"{AUTOMATION_ROOT}/rule/summary").mock(return_value=httpx.Response(200, json={"links": {}, "data": []}))
+
+    project_cls = _tmp_schema_project(allowed_writers=[User("other@example.com")])
+    from stint.dialects.jira.tmp.desired import build_tmp_desired
+
+    desired = build_tmp_desired(project_cls)
+
+    state = StateFile(env="devel", jira_url=BASE)
+    state.projects["VULN"] = ProjectMapping(id="10001", style="team-managed", key="VULN")
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        dialect = TmpDialect(_tmp_client_of(mock))
+        ctx = TmpApplyContext(
+            dialect=dialect,
+            project=TmpProjectContext(
+                cloud_id=CLOUD_ID_TMP, project_id="10001", project_uuid="p-uuid", key="VULN", name="Vuln"
+            ),
+            state=TmpState(fields={"vuln_severity": "customfield_10001"}),
+            file_state=state,
+        )
+        with pytest.raises(StintError, match="allow_lockout"):
+            await tmp_upsert_automation_rule(
+                ctx,
+                UpsertAutomationRule(alias="vuln_control_guard", action="create"),
+                desired.automation_rules,
+                {},
+            )
+    assert "vuln_control_guard" not in state.automation_rules
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_apply_tmp_automation_guard_lockout_escape_hatch():
+    """``allow_lockout=True`` on the apply context forces the same guard:
+    an admin managing rules on the service's behalf is a real setup, and
+    the TMP path had no escape hatch at all (reported live 2026-12-04)."""
+
+    mock = respx.mock
+    mock.get(f"{BASE}/_edge/tenant_info").mock(return_value=httpx.Response(200, json={"cloudId": CLOUD_ID_TMP}))
+    mock.get(f"{CLOUD_ROOT}/myself").mock(return_value=httpx.Response(200, json={"accountId": "acct-me"}))
+    mock.get(f"{CLOUD_ROOT}/users/search").mock(
+        return_value=httpx.Response(
+            200, json=[{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
+        )
+    )
+    mock.get(f"{CLOUD_ROOT}/user/search").mock(
+        return_value=httpx.Response(200, json=[{"accountId": "acct-other", "emailAddress": "other@example.com"}])
+    )
+    mock.get(f"{CLOUD_ROOT}/user", params={"accountId": "acct-me", "expand": "groups"}).mock(
+        return_value=httpx.Response(200, json={"groups": {"items": []}})
+    )
+    mock.get(f"{AUTOMATION_ROOT}/rule/summary").mock(return_value=httpx.Response(200, json={"links": {}, "data": []}))
+    posted = mock.post(f"{AUTOMATION_ROOT}/rule").mock(return_value=httpx.Response(201, json={"ruleUuid": "uuid-new"}))
+
+    project_cls = _tmp_schema_project(allowed_writers=[User("other@example.com")])
+    from stint.dialects.jira.tmp.desired import build_tmp_desired
+
+    desired = build_tmp_desired(project_cls)
+
+    state = StateFile(env="devel", jira_url=BASE)
+    state.projects["VULN"] = ProjectMapping(id="10001", style="team-managed", key="VULN")
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        dialect = TmpDialect(_tmp_client_of(mock))
+        ctx = TmpApplyContext(
+            dialect=dialect,
+            project=TmpProjectContext(
+                cloud_id=CLOUD_ID_TMP, project_id="10001", project_uuid="p-uuid", key="VULN", name="Vuln"
+            ),
+            state=TmpState(fields={"vuln_severity": "customfield_10001"}),
+            file_state=state,
+            allow_lockout=True,
+        )
+        await tmp_upsert_automation_rule(
+            ctx,
+            UpsertAutomationRule(alias="vuln_control_guard", action="create"),
+            desired.automation_rules,
+            {},
+        )
+    assert state.automation_rules["vuln_control_guard"].id == "uuid-new"
+    assert posted.called
 
 
 def _tmp_client_of(mock: respx.MockRouter) -> Any:

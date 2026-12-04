@@ -32,6 +32,37 @@ def test_file_path_resolves(tmp_path):
     assert mod.NAME == "ok"
 
 
+def test_file_path_imports_sibling_module(tmp_path, monkeypatch):
+    """`from sibling import ...` inside a schema file loaded by PATH works.
+
+    The file form used to import without adding anything to sys.path, so a
+    schema that imported a sibling module — wrapping a generated schema
+    without editing it is a natural use — raised ModuleNotFoundError; the
+    dotted form worked because it adds cwd (reported live 2026-12-04). The
+    schema file's directory now joins sys.path, making both forms behave
+    the same even when cwd is neither of them.
+    """
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    (dir_a / "sibling.py").write_text("BASE_URL = 'https://jira.example'\n", encoding="utf-8")
+    (dir_a / "platform.py").write_text(
+        "from sibling import BASE_URL\nNAME = BASE_URL\n",
+        encoding="utf-8",
+    )
+    # cwd is dir_b — NOT the schema's directory — and neither is on
+    # sys.path, so the dotted-form cwd trick alone cannot save this import.
+    monkeypatch.chdir(dir_b)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p not in (str(dir_a), str(dir_b), "")])
+    for name in ("sibling",):
+        sys.modules.pop(name, None)
+    mod = load_schema_module(str(dir_a / "platform.py"))
+    assert mod.NAME == "https://jira.example"
+    assert str(dir_a) in sys.path
+    sys.modules.pop("sibling", None)
+
+
 def test_two_same_stem_files_do_not_collide(tmp_path):
     """L18: the synthetic module name used to be ``stint_schema_{stem}``, so
     two schema files named the same in different directories shared one

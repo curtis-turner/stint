@@ -28,6 +28,11 @@ def load_schema_module(target: str) -> ModuleType:
     `target` may be:
       - a dotted module path: "examples.company_managed.platform"
       - a filesystem path: "./schemas/platform.py"
+
+    The file form resolves sibling imports too: the schema file's directory
+    joins `sys.path` before the module executes, so `from sibling import
+    ...` inside a generated schema works the same way the dotted form
+    resolves imports from cwd.
     """
     p = Path(target)
     if p.exists() and p.is_file():
@@ -54,6 +59,16 @@ def _import_file(path: Path) -> ModuleType:
     # so re-executing the same file lands in the same module name — which the
     # registry uses to treat re-registration as a reload, not a duplicate.
     resolved = path.resolve()
+    # The file's directory joins sys.path (like cwd does for the dotted form
+    # below): `from sibling import ...` inside a schema file — wrapping a
+    # generated schema without editing it is a natural use — imports the
+    # sibling module, and without the directory on sys.path that raised
+    # ModuleNotFoundError (reported live 2026-12-04). Inserted before the
+    # exec and left there, matching the dotted-path behavior so both forms
+    # resolve their imports the same way.
+    parent = str(resolved.parent)
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
     digest = hashlib.sha1(str(resolved).encode("utf-8")).hexdigest()[:8]
     module_name = f"stint_schema_{path.stem}_{digest}"
     if module_name in sys.modules:
