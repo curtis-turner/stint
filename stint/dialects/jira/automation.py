@@ -42,6 +42,11 @@ class AutomationRuleClient:
     # JiraCloudDialect supplies it).
     client: JiraHTTPClient
 
+    # The tenant REST root the permission reads go through ("/rest/api/3"
+    # on both dialects; JiraCloudDialect declares it as a class attribute,
+    # TmpDialect sets it in __init__).
+    api_root: ClassVar[str]
+
     # ── Tenant / permission plumbing ──────────────────────────────────
     async def get_cloud_id(self, *, force: bool = False) -> str:
         """The tenant's cloudId (``GET /_edge/tenant_info``), cached.
@@ -155,6 +160,46 @@ class AutomationRuleClient:
                     raise
                 attempt += 1
                 await asyncio.sleep(2.0 * 2 ** (attempt - 1))
+
+    async def user_project_permissions(
+        self, account_id: str, project_id: str, permissions: list[str]
+    ) -> dict[str, bool] | None:
+        """Which of ``permissions`` ANOTHER account holds on a project
+        (``POST /permissions/check``, documented shape: accountId +
+        projectPermissions entries), permission-key → has-it-on-project.
+        ``None`` when the endpoint is not usable for this caller — the
+        documented requirement for checking ANOTHER user is the
+        ``ADMINISTER`` global permission, and the caller decides whether
+        that degrades to a warning. The live gate pins the shape
+        (scripts/live_gate_022.py phase 3); probed for TEAM-MANAGED
+        projects too (2026-12-07: same endpoint, same keys, and it accepts
+        the A4J app account on both styles).
+
+        Lives on the mixin because both dialects' guard checks need it:
+        the company-managed runtime check and the team-managed apply
+        precheck verify the same permission set.
+        """
+        try:
+            payload = await self.client.post_json(
+                f"{self.api_root}/permissions/check",
+                json={
+                    "accountId": account_id,
+                    "globalPermissions": [],
+                    "projectPermissions": [{"permissions": list(permissions), "projects": [int(project_id)]}],
+                },
+            )
+        except (PermissionError, NotFoundError, TransportError):
+            return None
+        out: dict[str, bool] = {key: False for key in permissions}
+        for entry in (payload or {}).get("projectPermissions") or []:
+            if not isinstance(entry, dict):
+                continue
+            permission = entry.get("permission")
+            if permission not in out:
+                continue
+            granted_projects = {str(p) for p in entry.get("projects") or []}
+            out[permission] = str(project_id) in granted_projects
+        return out
 
     async def update_rule(self, rule_uuid: str, rule: dict[str, Any]) -> None:
         """Replace a rule's payload (``PUT rule/{uuid}``).

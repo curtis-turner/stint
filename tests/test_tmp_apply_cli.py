@@ -56,6 +56,29 @@ class Widgets(Project):
     __issuetypes__ = [Bug]
 """
 
+# Same project (VM) with a guard bound, for the precheck tests.
+_GUARD_SCHEMA_PART = """
+
+from stint import AutomationRuleScheme, ControlFieldGuard, User
+
+vuln_guard = ControlFieldGuard(
+    alias="vuln_control_guard",
+    name="VM: revert control-field edits",
+    fields=[root_cause_cf],
+    allowed_writers=[User("you@example.com")],
+)
+vuln_rules = AutomationRuleScheme(alias="vuln_rules", name="VM Automation", rules=[vuln_guard])
+
+
+class VulnGuarded(Project):
+    __key__ = "VM"
+    __style__ = "team-managed"
+    __issuetypes__ = [Bug]
+    __automation_rule_scheme__ = vuln_rules
+"""
+
+_GUARD_SCHEMA = _TMP_SCHEMA + _GUARD_SCHEMA_PART
+
 
 @pytest.fixture(autouse=True)
 def _isolate_registry():
@@ -68,6 +91,39 @@ def _write_schema(tmp_path: Path) -> str:
     p = tmp_path / "schema.py"
     p.write_text(_TMP_SCHEMA, encoding="utf-8")
     return str(p)
+
+
+def _write_guard_schema(tmp_path: Path) -> str:
+    p = tmp_path / "schema_guarded.py"
+    p.write_text(_GUARD_SCHEMA, encoding="utf-8")
+    return str(p)
+
+
+AUTOMATION_ROOT = "https://api.atlassian.com/automation/public/jira/cloud-1/rest/v1"
+
+
+def _perm_check_response(granted: list[str]) -> dict:
+    keys = ["BROWSE_PROJECTS", "EDIT_ISSUES", "ADMINISTER_PROJECTS"]
+    return {
+        "projectPermissions": [{"permission": key, "projects": ["10001"] if key in granted else []} for key in keys]
+    }
+
+
+def _stub_guard_reads(mock: respx.MockRouter, *, granted: list[str]) -> None:
+    """The reads the guard plan + precheck need on top of _stub_reflect_only."""
+    mock.get(f"{API_ROOT}/myself").mock(return_value=httpx.Response(200, json={"accountId": "acct-you"}))
+    mock.get(f"{API_ROOT}/users/search").mock(
+        return_value=httpx.Response(
+            200, json=[{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
+        )
+    )
+    mock.get(f"{API_ROOT}/user/search").mock(
+        return_value=httpx.Response(200, json=[{"accountId": "acct-you", "emailAddress": "you@example.com"}])
+    )
+    mock.get(f"{AUTOMATION_ROOT}/rule/summary").mock(return_value=httpx.Response(200, json={"links": {}, "data": []}))
+    mock.post(f"{API_ROOT}/permissions/check").mock(
+        return_value=httpx.Response(200, json=_perm_check_response(granted))
+    )
 
 
 def _project_by_key_response(project_id: int, uuid: str, key: str, name: str, style: str) -> dict:
@@ -436,3 +492,67 @@ def test_cli_apply_rejects_jira_cloud_dialect(tmp_path, monkeypatch, capsys):
     rc = main(args)
     assert rc == 1
     assert "jira_cloud_tmp" in capsys.readouterr().err
+
+
+@respx.mock
+def test_cli_apply_precheck_prints_findings_on_dry_run(tmp_path, monkeypatch, capsys):
+    """The guard-actor precheck runs in the plan and the dry run: findings
+    print with the plan, and a healthy actor notes as ok."""
+    monkeypatch.setenv("STINT_TOKEN", "test-token")
+    monkeypatch.setenv("STINT_USER", "you@example.com")
+    mock = respx.mock
+    _stub_reflect_only(mock)
+    _stub_guard_reads(mock, granted=["BROWSE_PROJECTS", "EDIT_ISSUES", "ADMINISTER_PROJECTS"])
+    schema = _write_guard_schema(tmp_path)
+    state_path = tmp_path / "state.yaml"
+
+    rc = main(_base_args(schema, state_path, extra=["--dry-run"]))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "guard actor precheck" in out
+    assert "holds BROWSE_PROJECTS, EDIT_ISSUES and ADMINISTER_PROJECTS" in out
+
+
+@respx.mock
+def test_cli_apply_precheck_refuses_when_actor_cannot_reach(tmp_path, monkeypatch, capsys):
+    """A guard actor without Browse/Edit cannot restore anything (the
+    guard would be a silent no-op the rule API reports as healthy):
+    the apply refuses — in the dry run too, since the real apply would."""
+    monkeypatch.setenv("STINT_TOKEN", "test-token")
+    monkeypatch.setenv("STINT_USER", "you@example.com")
+    mock = respx.mock
+    _stub_reflect_only(mock)
+    _stub_guard_reads(mock, granted=["ADMINISTER_PROJECTS"])
+    schema = _write_guard_schema(tmp_path)
+    state_path = tmp_path / "state.yaml"
+
+    rc = main(_base_args(schema, state_path, extra=["--dry-run"]))
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "lacks ['BROWSE_PROJECTS', 'EDIT_ISSUES']" in out
+    assert "Apply refused: guard actor cannot reach the issues" in out
+    assert not state_path.exists()
+
+
+@respx.mock
+def test_cli_apply_precheck_allow_lockout_forces_past_refusal(tmp_path, monkeypatch, capsys):
+    """--allow-lockout is the escape hatch for the precheck too (the plan
+    principle: it forces everything): the apply proceeds and the rule
+    lands."""
+    monkeypatch.setenv("STINT_TOKEN", "test-token")
+    monkeypatch.setenv("STINT_USER", "you@example.com")
+    mock = respx.mock
+    _stub_full_apply(mock)
+    _stub_guard_reads(mock, granted=["ADMINISTER_PROJECTS"])
+    posted = mock.post(f"{AUTOMATION_ROOT}/rule").mock(return_value=httpx.Response(201, json={"ruleUuid": "uuid-new"}))
+    schema = _write_guard_schema(tmp_path)
+    state_path = tmp_path / "state.yaml"
+
+    rc = main(_base_args(schema, state_path, extra=["--auto-approve", "--allow-lockout"]))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "guard actor precheck" in out
+    assert "lacks ['BROWSE_PROJECTS', 'EDIT_ISSUES']" in out
+    assert posted.called
+    saved = StateFile.load(state_path)
+    assert saved.automation_rules["vuln_control_guard"].id == "uuid-new"

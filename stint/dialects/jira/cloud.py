@@ -2620,39 +2620,6 @@ class JiraCloudDialect(AutomationRuleClient):
                 out[str(key)] = bool(entry.get("havePermission", False))
         return out
 
-    async def user_project_permissions(
-        self, account_id: str, project_id: str, permissions: list[str]
-    ) -> dict[str, bool] | None:
-        """Which of ``permissions`` ANOTHER account holds on a project
-        (``POST /permissions/check``, documented shape: accountId +
-        projectPermissions entries), permission-key → has-it-on-project.
-        ``None`` when the endpoint is not usable for this caller — the
-        documented requirement for checking ANOTHER user is the
-        ``ADMINISTER`` global permission, and the caller decides whether
-        that degrades to a warning. The live gate pins the shape
-        (scripts/live_gate_022.py phase 3)."""
-        try:
-            payload = await self.client.post_json(
-                f"{self.api_root}/permissions/check",
-                json={
-                    "accountId": account_id,
-                    "globalPermissions": [],
-                    "projectPermissions": [{"permissions": list(permissions), "projects": [int(project_id)]}],
-                },
-            )
-        except (PermissionError, NotFoundError, TransportError):
-            return None
-        out: dict[str, bool] = {key: False for key in permissions}
-        for entry in (payload or {}).get("projectPermissions") or []:
-            if not isinstance(entry, dict):
-                continue
-            permission = entry.get("permission")
-            if permission not in out:
-                continue
-            granted_projects = {str(p) for p in entry.get("projects") or []}
-            out[permission] = str(project_id) in granted_projects
-        return out
-
     async def update_project(
         self,
         project_id: str,

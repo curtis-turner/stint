@@ -107,6 +107,7 @@ async def apply(
     from stint.dialects.jira.tmp.desired import build_tmp_desired
     from stint.dialects.jira.tmp.ops import TmpApplyContext
     from stint.dialects.jira.tmp.reconcile import (
+        UpsertAutomationRule,
         apply_tmp_plan,
         find_untracked_fields,
         plan_tmp,
@@ -201,6 +202,32 @@ async def apply(
                 return 0
 
             _print_plan(changes)
+
+            # Guard-actor precheck (the team-managed stand-in for
+            # engine.check's guard health, which cannot run here): verify
+            # each guard's actor can actually reach the project BEFORE the
+            # rules apply — a guard whose actor lacks Browse/Edit is a
+            # silent no-op the rule API reports as healthy. Runs in the
+            # plan, the dry run, and the real apply; missing Browse/Edit
+            # refuses the real apply unless --allow-lockout forces it.
+            guard_wants = [
+                desired.automation_rules[change.alias]
+                for change in automation_changes
+                if isinstance(change, UpsertAutomationRule)
+                and change.action in ("create", "update")
+                and desired.automation_rules[change.alias].is_guard
+            ]
+            if guard_wants:
+                from stint.dialects.jira.tmp.precheck import precheck_guard_actors
+
+                precheck_errors: list[str] = []
+                for finding in await precheck_guard_actors(tmp_eng.dialect, project_ctx.project_id, guard_wants):
+                    if finding.severity == "error":
+                        precheck_errors.append(finding.message)
+                    print(f"NOTE: guard actor precheck: {finding.message}")
+                if precheck_errors and not allow_lockout:
+                    print("Apply refused: guard actor cannot reach the issues (see above).")
+                    return 1
 
             if dry_run:
                 return 0

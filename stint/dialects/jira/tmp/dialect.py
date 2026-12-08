@@ -56,7 +56,7 @@ import json
 import re
 import uuid
 import warnings
-from typing import Any
+from typing import Any, ClassVar
 
 from stint.client.http import JiraHTTPClient
 from stint.dialects.jira.automation import AutomationRuleClient
@@ -282,13 +282,16 @@ class TmpDialect(AutomationRuleClient):
 
     name = "jira_cloud_tmp"
 
+    # The tenant REST root the identity/permission helpers read (the
+    # rule-management mixin reads it too).
+    api_root: ClassVar[str] = "/rest/api/3"
+
     def __init__(self, client: JiraHTTPClient) -> None:
         warnings.warn(_EXPERIMENTAL_NOTICE, stacklevel=2)
         self._client = client
         # The rule-management mixin (and the identity helpers) read `client`
         # and `api_root` by attribute.
         self.client = client
-        self.api_root = "/rest/api/3"
         self._graphql = GraphQLClient(client)
         self._internal_rest = InternalRestClient(client)
         self._cloud_id: str | None = None

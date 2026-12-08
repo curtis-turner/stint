@@ -82,7 +82,11 @@ async def check_cmd(
     )
     url_, auth_ = require_resolved_connection(env=env, url=url_, auth=auth_)
     if dialect_ == "jira_cloud_tmp":
-        raise SystemExit("stint check supports company-managed projects only (jira_cloud).")
+        raise SystemExit(
+            "stint check supports company-managed projects only (jira_cloud). For team-managed "
+            "projects, `stint apply --dry-run` prints the guard-actor permission precheck before "
+            "applying."
+        )
     auth_obj = _build_auth(auth_, token_env_ or "STINT_TOKEN", user_env_ or "STINT_USER")
     engine = create_engine(url_, auth=auth_obj, dialect="jira_cloud", verify_ssl=not no_verify_ssl_)
     state_file = StateFile.load(Path(state))

@@ -13,6 +13,7 @@ What's in scope here:
 - Project metaclass enforces style/scheme combinations.
 """
 
+import json
 import sys
 import warnings
 from collections.abc import Awaitable, Callable
@@ -29,6 +30,7 @@ from stint.autogen.stamp import stamp
 from stint.dialects.jira.tmp.dialect import TmpDialect
 from stint.dialects.jira.tmp.models import TmpProjectContext
 from stint.dialects.jira.tmp.ops import TmpApplyContext, tmp_upsert_automation_rule
+from stint.dialects.jira.tmp.precheck import precheck_guard_actors
 from stint.dialects.jira.tmp.reconcile import UpsertAutomationRule
 from stint.dialects.jira.tmp.state import TmpState
 from stint.engine import Engine
@@ -847,3 +849,158 @@ def _tmp_client_of(mock: respx.MockRouter) -> Any:
     from stint.client.http import JiraHTTPClient
 
     return JiraHTTPClient(BASE, PATAuth("tok"))
+
+
+# ── Guard-actor precheck (the team-managed stand-in for engine.check) ──
+def _perm_check_response(project_id: str, granted: list[str]) -> dict:
+    keys = ["BROWSE_PROJECTS", "EDIT_ISSUES", "ADMINISTER_PROJECTS"]
+    return {
+        "projectPermissions": [{"permission": key, "projects": [project_id] if key in granted else []} for key in keys]
+    }
+
+
+def _stub_precheck(mock: respx.MockRouter, granted: dict[str, list[str]]) -> respx.Route:
+    """Per-accountId /permissions/check answers: account -> granted keys."""
+    return mock.post(f"{CLOUD_ROOT}/permissions/check").mock(
+        side_effect=lambda request: httpx.Response(
+            200, json=_perm_check_response("10001", granted.get(json.loads(request.read())["accountId"], []))
+        )
+    )
+
+
+def _stub_actors(mock: respx.MockRouter, *, actor: str = "557058:app") -> None:
+    mock.get(f"{CLOUD_ROOT}/users/search").mock(
+        return_value=httpx.Response(
+            200, json=[{"accountType": "app", "displayName": "Automation for Jira", "accountId": actor}]
+        )
+    )
+    mock.get(f"{CLOUD_ROOT}/user/search").mock(
+        return_value=httpx.Response(200, json=[{"accountId": "acct-me", "emailAddress": "me@example.com"}])
+    )
+
+
+def _desired_guards(fields: int = 1, actor: str | None = None) -> list[Any]:
+    from stint.autogen.desired import DesiredAutomationRule
+
+    records = []
+    for i in range(fields):
+        records.append(
+            DesiredAutomationRule(
+                alias="vuln_control_guard" if fields == 1 else f"vuln_control_guard.f{i}",
+                name="VULN guard",
+                description="",
+                payload={"components": []},
+                refs=(),
+                is_guard=True,
+                allowed_writers=(("user", "me@example.com"),),
+                scope_projects=("VULN",),
+                actor=actor,
+            )
+        )
+    return records
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_precheck_guard_actors_all_ok_and_deduped():
+    """A multi-field guard is several desired records sharing one actor:
+    one permission read, one finding."""
+    mock = respx.mock
+    _stub_actors(mock)
+    route = _stub_precheck(mock, {"557058:app": ["BROWSE_PROJECTS", "EDIT_ISSUES", "ADMINISTER_PROJECTS"]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        dialect = TmpDialect(_tmp_client_of(mock))
+        findings = await precheck_guard_actors(dialect, "10001", _desired_guards(fields=2))
+    (finding,) = findings
+    assert finding.severity == "ok"
+    assert "holds BROWSE_PROJECTS, EDIT_ISSUES and ADMINISTER_PROJECTS" in finding.message
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_precheck_guard_actors_missing_browse_edit_is_error():
+    mock = respx.mock
+    _stub_actors(mock)
+    _stub_precheck(mock, {"557058:app": ["ADMINISTER_PROJECTS"]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        dialect = TmpDialect(_tmp_client_of(mock))
+        findings = await precheck_guard_actors(dialect, "10001", _desired_guards())
+    (finding,) = findings
+    assert finding.severity == "error"
+    assert "cannot see or edit the issues" in finding.message
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_precheck_guard_actors_missing_administer_is_warning():
+    mock = respx.mock
+    _stub_actors(mock)
+    _stub_precheck(mock, {"557058:app": ["BROWSE_PROJECTS", "EDIT_ISSUES"]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        dialect = TmpDialect(_tmp_client_of(mock))
+        findings = await precheck_guard_actors(dialect, "10001", _desired_guards())
+    (finding,) = findings
+    assert finding.severity == "warning"
+    assert "pages the watchers" in finding.message
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_precheck_guard_actors_endpoint_unusable_degrades():
+    mock = respx.mock
+    _stub_actors(mock)
+    # The endpoint needs the ADMINISTER global permission; without it Jira
+    # answers 403 (the dialect degrades to None, like the CMP check).
+    mock.post(f"{CLOUD_ROOT}/permissions/check").mock(return_value=httpx.Response(403))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        dialect = TmpDialect(_tmp_client_of(mock))
+        findings = await precheck_guard_actors(dialect, "10001", _desired_guards())
+    (finding,) = findings
+    assert finding.severity == "unverified"
+    assert "could not be verified" in finding.message
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_precheck_guard_actors_unresolvable_actor_degrades():
+    mock = respx.mock
+    mock.get(f"{CLOUD_ROOT}/users/search").mock(return_value=httpx.Response(200, json=[]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        dialect = TmpDialect(_tmp_client_of(mock))
+        findings = await precheck_guard_actors(dialect, "10001", _desired_guards())
+    (finding,) = findings
+    assert finding.severity == "unresolvable"
+    assert "cannot resolve the rule actor" in finding.message
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_precheck_guard_actors_distinct_actors_read_separately():
+    mock = respx.mock
+    mock.get(f"{CLOUD_ROOT}/users/search").mock(
+        return_value=httpx.Response(
+            200, json=[{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
+        )
+    )
+    mock.get(f"{CLOUD_ROOT}/user/search").mock(
+        return_value=httpx.Response(200, json=[{"accountId": "acct-bot", "emailAddress": "bot@example.com"}])
+    )
+    _stub_precheck(
+        mock,
+        {
+            "557058:app": ["BROWSE_PROJECTS", "EDIT_ISSUES", "ADMINISTER_PROJECTS"],
+            "acct-bot": [],
+        },
+    )
+    guards = _desired_guards() + _desired_guards(actor="bot@example.com")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        dialect = TmpDialect(_tmp_client_of(mock))
+        findings = await precheck_guard_actors(dialect, "10001", guards)
+    assert [f.severity for f in findings] == ["ok", "error"]
