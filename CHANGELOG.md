@@ -4,6 +4,32 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.0] - 2026-12-08
+
+### Added
+
+- **Team-managed guard-actor precheck at `stint apply`** (least-privilege
+  plan item 1, option a): `stint check` refuses team-managed projects, so
+  nothing verified the guard actor's permissions before `apply` created
+  the rules — a guard whose actor cannot reach the issues is a silent
+  no-op the rule API reports as healthy. The apply flow (plan,
+  `--dry-run`, real apply) now prechecks each declared guard's actor —
+  the same permission set the company-managed `engine.check` verifies
+  (`BROWSE_PROJECTS`/`EDIT_ISSUES`/`ADMINISTER_PROJECTS`, via
+  `POST /permissions/check`), printed as findings with the plan. Missing
+  Browse/Edit refuses the apply (`--allow-lockout` forces past it);
+  missing Administer warns (every revert pages the watchers); an
+  unusable `/permissions/check` degrades to "could not be verified".
+  Probed live 2026-12-07: the endpoint works for team-managed projects
+  and accepts the "Automation for Jira" app account on both project
+  styles. `user_project_permissions` moved to the shared
+  `AutomationRuleClient` mixin so both dialects read it.
+
+### Changed
+
+- `stint check`'s team-managed refusal points at the new
+  `stint apply --dry-run` precheck instead of dead-ending.
+
 ## [0.25.0] - 2026-12-04
 
 ### Added

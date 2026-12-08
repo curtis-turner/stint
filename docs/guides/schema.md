@@ -521,6 +521,17 @@ rule's actor cannot reach the issues (missing `BROWSE_PROJECTS`/
 and classifies each out-of-band write as reverted (a restore followed) or
 unreverted — the ones a service should alert on.
 
+Team-managed projects get the actor half of that at apply time: `stint
+check` does not run there, so `stint apply` (plan, `--dry-run`, and the
+real apply) runs a guard-actor precheck — the same permission set
+(`BROWSE_PROJECTS`/`EDIT_ISSUES`/`ADMINISTER_PROJECTS`, verified with
+`POST /permissions/check`), printed as findings with the plan. A missing
+Browse/Edit refuses the apply (a guard whose actor cannot reach the
+issues is a silent no-op the rule API reports as healthy); missing
+Administer warns (every revert pages the watchers); `--allow-lockout`
+forces past the refusal. The Edit-screen error cannot be prechecked
+there — team-managed projects have no screen objects to verify against.
+
 ## Validation and the registry
 
 - [`stint.validate()`](../api/validate.md) collects human-readable problems (project → issue type, screen → custom field, scheme → screen, ...) without raising.

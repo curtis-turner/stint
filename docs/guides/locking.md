@@ -192,7 +192,10 @@ lets a project admin suppress them. `engine.check` verifies each of
 these and warns when the guard is a silent no-op. When the guard
 declares an `actor`, stint also verifies the actor is an allowed writer
 (the guard reverts writes made as its own actor — a guard that fights
-itself).
+itself). On team-managed projects (where `engine.check` does not run),
+`stint apply` prechecks the same permission set before creating the
+rules and refuses when the actor lacks Browse/Edit — see the [schema
+guide](schema.md#team-managed-projects).
 
 ### The revert comment
 
