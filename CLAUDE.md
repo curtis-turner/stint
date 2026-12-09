@@ -1,5 +1,16 @@
 # stint
 
+## Live tenant operations
+
+- The `.stint/verify.env` tenant is the user's paid Jira Cloud org.
+  Automation rule EXECUTIONS consume the org's paid steps allowance.
+- Rule create/delete, field create/delete, and other REST reads/writes
+  do not bill; only rule runs do. Still: ask the user before running any
+  probe or live gate that executes rules (`scripts/probe_*.py` live
+  modes, `scripts/live_gate_*.py` phases 3+) on their tenant.
+- Offline tests and `--shapes-only` probe modes (create DISABLED, echo,
+  delete, never executed) are always fine without asking.
+
 ## Package management
 
 Use uv for all Python operations in this project.

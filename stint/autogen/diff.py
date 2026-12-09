@@ -336,6 +336,9 @@ class CreateWorkflow(Change):
     statuses: tuple[tuple[str, str, str], ...]  # (name, category, description) declaration order
     initial: str  # status name
     transitions: tuple[WorkflowTransitionSpec, ...]  # declared order
+    # Workflow-scoped status properties, sparse: only statuses the schema
+    # declares properties for, as (status name, ((key, value), ...)).
+    status_properties: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
 
 
 @dataclass
@@ -359,6 +362,7 @@ class UpdateWorkflow(Change):
     version_number: int = 0
     preserve_statuses: tuple[str, ...] = ()  # live status names kept (undeclared)
     preserve_transitions: tuple[dict[str, Any], ...] = ()  # raw reflected transitions kept
+    status_properties: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()  # sparse, declared only
 
 
 @dataclass
@@ -1716,6 +1720,12 @@ def _declared_transition_specs(want) -> tuple[WorkflowTransitionSpec, ...]:
     )
 
 
+def _declared_status_properties(want) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
+    """The declared status properties, sparse: only statuses the schema
+    declares properties for (sorted pairs keep the comparison stable)."""
+    return tuple((s.name, s.properties) for s in want.statuses if s.properties)
+
+
 def _restrict_comparable(
     actual_params: dict[str, str] | None,
     declared: tuple[tuple[str, str], ...],
@@ -1790,6 +1800,7 @@ def _diff_workflows(
                     statuses=tuple((s.name, s.category, s.description) for s in want.statuses),
                     initial=want.initial,
                     transitions=_declared_transition_specs(want),
+                    status_properties=_declared_status_properties(want),
                 )
             )
             continue
@@ -1810,6 +1821,17 @@ def _diff_workflows(
             needs_update = True
         if actual.description != want.description:
             needs_update = True
+        # Status properties are workflow-scoped: compare declared
+        # (sorted key/value tuples) against the reflected node's map.
+        declared_props = dict(_declared_status_properties(want))
+        for status_name, props in declared_props.items():
+            if dict(actual.status_properties.get(status_name, {})) != dict(props):
+                needs_update = True
+        for status_name in declared_status_names:
+            if status_name not in declared_props and actual.status_properties.get(status_name):
+                # Declared empty where the live node has properties: the
+                # declarative update removes them.
+                needs_update = True
         actual_transitions = {t.name: t for t in actual.transitions}
         for spec in _declared_transition_specs(want):
             live = actual_transitions.get(spec.name)
@@ -1851,6 +1873,7 @@ def _diff_workflows(
                     preserve_transitions=tuple(
                         t.raw for t in actual.transitions if t.name not in declared_transition_names
                     ),
+                    status_properties=_declared_status_properties(want),
                 )
             )
         # Undeclared live transitions are preserved by construction (they ride

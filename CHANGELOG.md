@@ -4,6 +4,27 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Workflow status properties** (plan item 6): declare the
+  workflow-scoped status properties — the server-enforced whole-issue
+  locks like `jira.issue.editable: "false"` (issues in that status are
+  read-only for every caller, REST included) — per status with
+  `Workflow(status_properties={"Open": {...}})`. Properties attach to
+  the status *within the workflow* (the same tenant-global status in
+  another workflow carries its own), so the declaration is keyed by
+  status name and values must be strings. Reflected into the snapshot,
+  diffed like any declared content (drift emits `UpdateWorkflow`; live
+  properties on undeclared "preserved" statuses ride along untouched),
+  sent on create and update payloads, and reported by `engine.check` on
+  drift. The bulk create/update APIs have carried the `properties` field
+  on status nodes all along (per the API research notes); stint just
+  never modeled it. Live echo verification pending (workflow writes do
+  not execute automation rules — no step cost) — the shape is pinned by
+  the OpenAPI spec + the create/update request docs.
+
 ## [0.26.0] - 2026-12-08
 
 ### Added

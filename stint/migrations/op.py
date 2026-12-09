@@ -2058,6 +2058,14 @@ async def _resolve_workflow_statuses(
     return out, ids
 
 
+def _status_node_properties(status: Mapping[str, Any]) -> dict[str, str]:
+    """The declared properties of one workflow status node (the op call's
+    `statuses` entries carry an optional `properties` dict; everything
+    else is ignored so hand-written migrations stay safe)."""
+    raw = status.get("properties")
+    return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+
+
 def _record_workflow_mapping(
     ctx: Any,
     alias: str,
@@ -2181,10 +2189,20 @@ async def create_workflow(
             dialect, t.get("restrict_to") or [], op_name="create_workflow"
         )
     status_payload, status_ids = await _resolve_workflow_statuses(dialect, ctx, statuses, workflow_alias=alias)
+    # The workflow's status NODES carry the declared properties (per the
+    # StatusLayoutUpdate shape): every declared status sends its map,
+    # empty when none — the declarative replace removes live properties
+    # the schema does not declare.
     workflow_payload = {
         "name": name,
         "description": description,
-        "statuses": [{"statusReference": status_ids[str(s["name"])]} for s in statuses],
+        "statuses": [
+            {
+                "statusReference": status_ids[str(s["name"])],
+                **({"properties": _status_node_properties(s)} if s.get("properties") else {}),
+            }
+            for s in statuses
+        ],
         "transitions": _workflow_payload_transitions(
             transitions, status_ids, resolved_restrict, initial=initial, op_name="create_workflow"
         ),
@@ -2275,9 +2293,13 @@ async def update_workflow(
             project_id=project_id,
         )
     status_payload, status_ids = await _resolve_workflow_statuses(dialect, ctx, statuses, workflow_alias=alias)
-    # Preserved (undeclared) live statuses ride along with their id and
-    # category from the live read.
+    # Preserved (undeclared) live statuses ride along with their id,
+    # category, and live properties from the live read — the replace
+    # would otherwise drop whatever the UI set on them. The properties
+    # belong on the workflow's status NODE (StatusLayoutUpdate), which is
+    # where preserve_nodes feed.
     live_status_by_name = {s.name: s for s in live.statuses}
+    preserve_nodes: list[dict[str, Any]] = []
     for preserved_name in dict.fromkeys(preserve_statuses):
         preserved = live_status_by_name.get(preserved_name)
         if preserved is None or not preserved.id:
@@ -2285,6 +2307,7 @@ async def update_workflow(
                 f"update_workflow: preserved status {preserved_name!r} is no longer on the "
                 f"live workflow (out-of-band rename?); regenerate the migration."
             )
+        preserved_properties = live.status_properties.get(preserved_name) or {}
         status_payload.append(
             {
                 "id": preserved.id,
@@ -2294,13 +2317,23 @@ async def update_workflow(
             }
         )
         status_ids[preserved_name] = preserved.id
+        preserve_nodes.append(
+            {
+                "statusReference": preserved.id,
+                **({"properties": dict(preserved_properties)} if preserved_properties else {}),
+            }
+        )
     workflow_payload = {
         "id": mapping.id,
         "version": {"id": live.version_id, "versionNumber": live.version_number},
         "statuses": [
-            {"statusReference": status_ids[str(s["name"])]}
-            for s in statuses + [dict(name=n) for n in dict.fromkeys(preserve_statuses)]
-        ],
+            {
+                "statusReference": status_ids[str(s["name"])],
+                **({"properties": _status_node_properties(s)} if s.get("properties") else {}),
+            }
+            for s in statuses
+        ]
+        + preserve_nodes,
         "transitions": _workflow_payload_transitions(
             transitions, status_ids, resolved_restrict, initial=initial, op_name="update_workflow"
         ),

@@ -336,6 +336,11 @@ class WorkflowSnapshot:
     # POST /workflows/update; captured from create/search responses.
     version_id: str = ""
     version_number: int = 0
+    # Workflow-scoped status properties, keyed by status NAME (the
+    # properties attach to the status reference *inside this workflow*;
+    # the same status in another workflow carries its own). Empty maps
+    # are omitted so the diff compares declared-vs-reflected cleanly.
+    status_properties: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass

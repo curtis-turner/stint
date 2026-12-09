@@ -179,11 +179,17 @@ class DesiredPermissionScheme:
 
 @dataclass(frozen=True)
 class DesiredWorkflowStatus:
-    """One declared status on a workflow (tenant-global by name)."""
+    """One declared status on a workflow (tenant-global by name).
+
+    ``properties`` carries the workflow-scoped status properties declared
+    for this workflow's node of the status (Jira stores them per status
+    *reference inside the workflow*, not on the tenant-global status).
+    """
 
     name: str
     category: str  # new | indeterminate | done
     description: str = ""
+    properties: tuple[tuple[str, str], ...] = ()  # (key, value), declaration order
 
 
 @dataclass(frozen=True)
@@ -718,7 +724,12 @@ def build_desired_snapshot(
             name=workflow.name or alias,
             description=workflow.description or "",
             statuses=tuple(
-                DesiredWorkflowStatus(name=s.name, category=s.category, description=s.description or "")
+                DesiredWorkflowStatus(
+                    name=s.name,
+                    category=s.category,
+                    description=s.description or "",
+                    properties=tuple(sorted((workflow.status_properties or {}).get(s.name, {}).items())),
+                )
                 for s in workflow.statuses
             ),
             initial=workflow.initial.name,

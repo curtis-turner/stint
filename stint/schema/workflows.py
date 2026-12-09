@@ -111,6 +111,16 @@ class Workflow:
     - ``statuses``: at least one; ``initial`` must be one of them.
     - ``transitions``: each ``from_``/``to`` must reference a declared
       status (Jira adds the implicit Create transition into ``initial``).
+    - ``status_properties``: per-status workflow properties, keyed by
+      status NAME (properties attach to the status *within this
+      workflow*, not to the tenant-global status — the same status reused
+      in another workflow carries its own). Jira stores them as
+      string→string maps; the server-enforced ones include
+      ``jira.issue.editable`` (``"false"`` makes issues in that status
+      read-only for every caller — the whole-issue lock the screen lock
+      cannot provide) and ``jira.permission.edit.denied``. Values must be
+      strings; keys must name declared statuses. Unknown keys are Jira's
+      to accept or reject at apply time.
 
     Validators and postfunctions are not declarable: adopting an existing
     workflow leaves them untouched, and created workflows carry none beyond
@@ -123,6 +133,7 @@ class Workflow:
     statuses: list[Status] = field(default_factory=list)
     initial: Status | None = None
     transitions: list[Transition] = field(default_factory=list)
+    status_properties: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.alias:
@@ -161,6 +172,27 @@ class Workflow:
         if len(set(transition_names)) != len(transition_names):
             dupes = sorted({n for n in transition_names if transition_names.count(n) > 1})
             raise RegistryError(f"Workflow {self.alias!r}: duplicate transition names {dupes}")
+        for status_name, props in self.status_properties.items():
+            if status_name not in status_by_name:
+                raise RegistryError(
+                    f"Workflow {self.alias!r}: status_properties key {status_name!r} is not a declared status"
+                )
+            if not isinstance(props, dict):
+                raise RegistryError(
+                    f"Workflow {self.alias!r}: status_properties[{status_name!r}] must be a "
+                    f"dict of property key -> string value"
+                )
+            for key, value in props.items():
+                if not key or not key.strip():
+                    raise RegistryError(
+                        f"Workflow {self.alias!r}: status_properties[{status_name!r}] has an empty property key"
+                    )
+                if not isinstance(value, str):
+                    raise RegistryError(
+                        f"Workflow {self.alias!r}: status_properties[{status_name!r}][{key!r}] "
+                        f"must be a string (Jira stores properties as strings), got "
+                        f"{type(value).__name__}"
+                    )
         registry.register_workflow(self)
 
 
