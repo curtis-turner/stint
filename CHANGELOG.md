@@ -19,11 +19,22 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   diffed like any declared content (drift emits `UpdateWorkflow`; live
   properties on undeclared "preserved" statuses ride along untouched),
   sent on create and update payloads, and reported by `engine.check` on
-  drift. The bulk create/update APIs have carried the `properties` field
-  on status nodes all along (per the API research notes); stint just
-  never modeled it. Live echo verification pending (workflow writes do
-  not execute automation rules — no step cost) — the shape is pinned by
-  the OpenAPI spec + the create/update request docs.
+  drift. **Live round-trip verified** (scripts/probe_status_properties.py,
+  2026-12-09): set, flip, and remove all echo correctly on the real
+  tenant; workflow configuration writes execute no automation rules, so
+  no step cost.
+
+### Fixed
+
+- **Workflow create/update against the current Jira build** (caught by
+  the status-properties probe): Jira now rejects stint's non-UUID
+  statusReferences on BOTH project styles ("The reference stint-open is
+  not a UUID." — the doc claim that company-managed references need not
+  be UUIDs is false on build 1001.0.0-SNAPSHOT). stint mints a
+  deterministic UUID per status name (uuid5, stable across retries) and
+  reuses existing statuses via the numeric `id` field plus the UUID
+  reference; state's reference-resolution accepts any reference, not
+  just `stint-*` ones.
 
 ## [0.26.0] - 2026-12-08
 

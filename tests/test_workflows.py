@@ -536,11 +536,23 @@ def _stub_restrict_facts(mock: respx.MockRouter) -> None:
     mock.get(f"{CLOUD_ROOT}/statuses/byNames").mock(return_value=httpx.Response(200, json=[]))
 
 
+def _status_reference_for(name: str) -> str:
+    """The deterministic UUID reference the ops now mint per status name."""
+    from stint.migrations.op import _status_reference
+
+    return _status_reference(name)
+
+
 _CREATE_RESPONSE = {
     "statuses": [
-        {"id": "10001", "name": "Open", "statusCategory": "TODO", "statusReference": "stint-open"},
-        {"id": "10002", "name": "In Progress", "statusCategory": "IN_PROGRESS", "statusReference": "stint-in-progress"},
-        {"id": "10003", "name": "Done", "statusCategory": "DONE", "statusReference": "stint-done"},
+        {"id": "10001", "name": "Open", "statusCategory": "TODO", "statusReference": _status_reference_for("Open")},
+        {
+            "id": "10002",
+            "name": "In Progress",
+            "statusCategory": "IN_PROGRESS",
+            "statusReference": _status_reference_for("In Progress"),
+        },
+        {"id": "10003", "name": "Done", "statusCategory": "DONE", "statusReference": _status_reference_for("Done")},
     ],
     "workflows": [
         {
@@ -646,12 +658,13 @@ async def test_create_workflow_sends_status_properties():
 
     payload = _json.loads(create_route.calls.last.request.read())
     # Top-level status definitions carry no properties (they are
-    # tenant-global); the workflow's nodes carry them.
+    # tenant-global); the workflow's nodes carry them, keyed by the
+    # caller's per-call UUID reference.
     assert all("properties" not in s for s in payload["statuses"])
     (wf,) = payload["workflows"]
-    (open_node,) = [s for s in wf["statuses"] if s["statusReference"] == "stint-open"]
+    (open_node,) = [s for s in wf["statuses"] if s["statusReference"] == _status_reference_for("Open")]
     assert open_node["properties"] == {"jira.issue.editable": "false"}
-    (progress_node,) = [s for s in wf["statuses"] if s["statusReference"] == "stint-in-progress"]
+    (progress_node,) = [s for s in wf["statuses"] if s["statusReference"] == _status_reference_for("In Progress")]
     assert "properties" not in progress_node
 
 
@@ -741,16 +754,17 @@ async def test_update_workflow_declared_properties_and_preserved_ride_along():
     payload = _json.loads(update_route.calls.last.request.read())
     (wf,) = payload["workflows"]
     nodes = {s["statusReference"]: s for s in wf["statuses"]}
-    # Declared Open carries its declared properties; the synthetic
-    # references for statuses not in state resolve to real ids in the
-    # response, so identify the remaining declared nodes by exclusion.
-    assert nodes["10001"]["properties"] == {"jira.issue.editable": "false"}
-    # The preserved node keeps its live properties.
-    assert nodes["10004"]["properties"] == {"jira.issue.editable": "false"}
-    # Every other declared node sends no properties key (declarative
-    # removal), and the top-level status definitions never carry any.
+    # The workflow's nodes carry the caller's UUID references (the
+    # numeric ids ride the top-level status definitions' `id` fields).
+    open_ref, archived_ref = _status_reference_for("Open"), _status_reference_for("Archived")
+    # Declared Open carries its declared properties; the preserved node
+    # keeps its live properties; every other declared node sends no
+    # properties key (declarative removal), and the top-level status
+    # definitions never carry any.
+    assert nodes[open_ref]["properties"] == {"jira.issue.editable": "false"}
+    assert nodes[archived_ref]["properties"] == {"jira.issue.editable": "false"}
     for ref, node in nodes.items():
-        if ref in ("10001", "10004"):
+        if ref in (open_ref, archived_ref):
             continue
         assert "properties" not in node, (ref, node)
     assert all("properties" not in s for s in payload["statuses"])
