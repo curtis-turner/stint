@@ -67,6 +67,9 @@ plugins:
             show_submodules: true
             heading_anchors: 3
 
+hooks:
+  - docs_hooks.py
+
 markdown_extensions:
   - admonition
   - pymdownx.details
