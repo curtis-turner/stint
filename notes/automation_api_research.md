@@ -532,20 +532,43 @@ Source for the comparator shape: a real UI export in the Atlassian KB
 `jira.comparator.condition` with `{"first": "{{issue.epic link}}",
 "second": "", "operator": "NOT_EQUALS"}`.
 
-**NOT DONE: execution verification.** The live matrix (restore path:
-field on the Edit screen -> restore lands -> compare EQUALS -> run stops
--> no comment; skipped path: field off the Edit screen -> Edit skips ->
-compare NOT_EQUALS -> comment) was aborted mid-run — the tenant hit 80%
-of its paid Automation-steps allowance and the user stopped live
-probing. What the aborted runs DID confirm: every candidate restores the
-field and posts no comment on the success path (the gate held there);
-the skipped-path verdicts were invalid (the first run's screen-field
-removal didn't take effect; fixed in the script, unverified). Do not
-wire `conditional_comment` into `build_guard_payload` until a live run
-verifies BOTH paths on the target tenant — same standard as the
-restore-form matrix. scripts/probe_conditional_comment.py is ready
-(--shapes-only passed 8/8; the live matrix needs a user-approved budget:
-~2 candidates x 2 scenarios of rule runs).
+**NOT DONE: execution verification — BLOCKED UPSTREAM, not by budget.**
+The live campaign (2026-12-09, premium allowance) pinned the real cause:
+
+- The compare-condition shapes are accepted and the RUNS EXECUTE: the
+  restore lands (~3s) and a SECOND Edit action chained after the
+  restore also lands (changelog, Automation-authored) — the run
+  continues past the Edit as the design requires.
+- **The comment action posts NOTHING on this build** — in any position
+  (before/after the edit), any variant (stint's shape AND the harvested
+  UI shape), either rule actor (A4J app account AND the service
+  account), with or without the comparator, and with no Edit in the
+  rule at all. REST comments to the same issue work; the same comment
+  actions posted through Dec 1 (historical comments on the same issue).
+  Conclusion: an Atlassian-side behavior change between Dec 1 and Dec 9
+  breaks comment actions in API-created rules on build
+  1001.0.0-SNAPSHOT. The restore (the guard's enforcement) is intact;
+  the revert NOTICE is silently absent — a production-relevant
+  regression for every stint guard on this build, worth reporting to
+  Atlassian with this evidence.
+- Consequence: "comment only on failure" cannot be verified on this
+  build (the baseline never comments). The wiring into
+  `build_guard_payload` stays unwired until Atlassian restores comment
+  actions (or the behavior is re-pinned on a different build/tenant).
+
+Probe post-mortem (do not repeat): (1) every candidate's rule must be
+disabled+deleted before the next candidate — leaving N rules live fans
+every violation out to N runs (the run that exhausted the monthly
+allowance); (2) the changelog endpoint is OLDEST-FIRST — read the LAST
+page (startAt=total-N) or today's entries are invisible; (3) parse Jira
+timestamps with an explicit %z offset — `mktime(strptime(...)) -
+time.timezone` double-applies the offset and skewed every freshness
+check by hours; (4) Automation's Edit action follows EDITMETA, not
+screen membership — removing a field from the screen requires an
+editmeta-verified wait before trusting "restore skipped"; (5) a
+pre-set/violation write under a live rule is a billed run — pre-set
+BEFORE enabling; (6) screen-membership propagation can lag past 10s
+("not on the appropriate screen" 400s) — retry writes.
 
 **Live-probe cost guardrail (2026-12-08):** automation rule RUNS consume
 the org's paid steps allowance; this tenant was driven to 80% by live
