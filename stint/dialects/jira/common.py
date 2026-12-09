@@ -657,13 +657,22 @@ def parse_workflow(payload: dict[str, Any], statuses: dict[str, WorkflowStatusSn
     unmanaged.
     """
     workflow_statuses: list[WorkflowStatusSnapshot] = []
+    status_properties: dict[str, dict[str, str]] = {}
     for entry in payload.get("statuses") or []:
         if not isinstance(entry, dict):
             continue
         reference = str(entry.get("statusReference", ""))
         status = statuses.get(reference)
-        if status is not None:
-            workflow_statuses.append(status)
+        if status is None:
+            continue
+        workflow_statuses.append(status)
+        # Status properties live on the workflow's status NODE
+        # (WorkflowReferenceStatus.properties), not on the tenant-global
+        # status record — the same status in another workflow carries
+        # its own.
+        raw_props = entry.get("properties")
+        if isinstance(raw_props, dict) and raw_props:
+            status_properties[status.name] = {str(k): str(v) for k, v in raw_props.items()}
 
     transitions: list[TransitionSnapshot] = []
     for entry in payload.get("transitions") or []:
@@ -721,6 +730,7 @@ def parse_workflow(payload: dict[str, Any], statuses: dict[str, WorkflowStatusSn
         is_draft=bool(payload.get("isDraft", False)),
         version_id=str(version.get("id", "")),
         version_number=int(version.get("versionNumber", 0) or 0),
+        status_properties=status_properties,
     )
 
 

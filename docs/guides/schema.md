@@ -268,6 +268,33 @@ Restrict holders: `ProjectRole(name)`, `Group(name)`, `User(email)`,
 Role names resolve to Jira role ids and group names to group ids at apply
 time; unknown names fail loudly instead of restricting to nobody.
 
+### Status properties
+
+Statuses carry workflow-scoped *properties* — string maps that attach to the
+status **within a workflow** (the same tenant-global status reused in another
+workflow carries its own). The server-enforced ones make them the whole-issue
+lock the Edit screen cannot provide:
+
+```python
+tracker_flow = Workflow(
+    alias="tracker_flow",
+    statuses=[open_, in_progress, done],
+    initial=open_,
+    transitions=[...],
+    status_properties={
+        "Open": {"jira.issue.editable": "false"},  # issues in Open are read-only for EVERY caller
+    },
+)
+```
+
+`jira.issue.editable: "false"` blocks issue edits (all fields, REST included)
+while an issue sits in that status — enforced server-side, unlike the Edit
+screen (see the [locking guide](locking.md)). Property keys are Jira's to
+validate at apply time; stint requires string values and keys that name
+declared statuses. Declared maps diff like any declared content: drift emits
+an `UpdateWorkflow`, live properties on undeclared ("preserved") statuses
+ride along untouched, and `engine.check` warns on property drift.
+
 Declared vs. undeclared, per object:
 
 - **Adoption is non-destructive.** A workflow or scheme that already exists

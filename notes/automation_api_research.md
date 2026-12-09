@@ -500,3 +500,56 @@ restore works — version names ARE — and multiuser/multigroup do not);
 screen membership propagates lazily (~10s). stint's
 `MultiGroupField.searcher_key` was wrong (`multiselectsearcher` →
 `grouppickersearcher`) and is fixed — field creation 400'd before.
+
+## 9. Conditional guard comment (probe, 2026-12-08: shapes pinned, execution UNVERIFIED)
+
+The follow-up: gate the guard's comment on the restore actually landing
+(the Edit action "succeeds" even when it skips the field, §6d). Two
+candidate structures, both **accepted at create** on this build (8/8
+create+echo passes, disabled rules, immediately deleted):
+
+- **Flat comparator chain** (preferred — no nesting): after the Edit
+  action, before the Comment action,
+  `{"component": "CONDITION", "type": "jira.comparator.condition",
+  "schemaVersion": 1, "value": {"first": ..., "second": ...,
+  "operator": "NOT_EQUALS"}}`. Semantics if conditions halt the run as
+  the user condition does: a NOT_EQUALS compare (field's current value
+  vs the restore source) stops a SUCCESSFUL run before the comment and
+  continues a FAILED one into it — "comment only when the restore did
+  not land" with zero nesting.
+- **If-block nesting** (also accepted): container
+  `jira.condition.container.block` (value null) wrapping an
+  `jira.condition.if.block` (`value: {"conditionMatchType": "ALL"}`)
+  whose `conditions` carry the comparator and whose `children` carry the
+  comment action.
+
+Candidate compare pairs for a select field (current-value side × restore
+side): `{{issue.<fieldId>}}` / `{{issue.<fieldId>.value}}` /
+`{{issue.<fieldId>.id}}` vs `{{fieldChange.fromString}}` / `{{fieldChange.from}}`.
+
+Source for the comparator shape: a real UI export in the Atlassian KB
+("Update some field values from Story issue to Epic issue") shows
+`jira.comparator.condition` with `{"first": "{{issue.epic link}}",
+"second": "", "operator": "NOT_EQUALS"}`.
+
+**NOT DONE: execution verification.** The live matrix (restore path:
+field on the Edit screen -> restore lands -> compare EQUALS -> run stops
+-> no comment; skipped path: field off the Edit screen -> Edit skips ->
+compare NOT_EQUALS -> comment) was aborted mid-run — the tenant hit 80%
+of its paid Automation-steps allowance and the user stopped live
+probing. What the aborted runs DID confirm: every candidate restores the
+field and posts no comment on the success path (the gate held there);
+the skipped-path verdicts were invalid (the first run's screen-field
+removal didn't take effect; fixed in the script, unverified). Do not
+wire `conditional_comment` into `build_guard_payload` until a live run
+verifies BOTH paths on the target tenant — same standard as the
+restore-form matrix. scripts/probe_conditional_comment.py is ready
+(--shapes-only passed 8/8; the live matrix needs a user-approved budget:
+~2 candidates x 2 scenarios of rule runs).
+
+**Live-probe cost guardrail (2026-12-08):** automation rule RUNS consume
+the org's paid steps allowance; this tenant was driven to 80% by live
+gates. Ask the user before ANY probe that executes rules on their tenant
+(rule create/delete/field REST calls are free; only rule EXECUTIONS
+bill). Consider a scratch tenant for future probe campaigns
+(.stint/verify.env selects the tenant).

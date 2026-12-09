@@ -781,3 +781,41 @@ There is **no** `GET /rest/api/3/statuses/{id}` single-status endpoint; use `GET
 6. `POST /workflowscheme/project/switch` is labeled **Experimental** — may change without notice. [wfschemes]
 7. Whether GLOBAL (company-managed) workflows can be referenced in team-managed scheme mappings (and
    vice versa) is not spelled out; the scope fields suggest strict separation.
+
+---
+
+## 10. Status properties + reference format (live-verified 2026-12-09, scripts/probe_status_properties.py)
+
+Against cumulusec (build 1001.0.0-SNAPSHOT), one scratch GLOBAL workflow,
+round-trip create → echo → update (flip) → update (remove) → delete:
+
+- **Status properties round-trip**: `StatusLayoutUpdate.properties`
+  (the workflow's status NODE) carries the map; the search echo returns
+  it verbatim on the node (`{"jira.issue.editable": "false"}` set,
+  flipped to `"true"`, then REMOVED by omitting the key — all three
+  verified). Declarative replace works as stint's diff assumes.
+- **statusReference must be a UUID — both project styles, create AND
+  update.** The OpenAPI/doc claim "for company-managed a UUID is not
+  needed" is FALSE on this build: `"The reference stint-open is not a
+  UUID."` on a company-managed create, and `"The reference 10078 is not
+  a UUID."` on an update's top-level status entry. stint's
+  `_status_reference` now mints a deterministic UUID (uuid5 over the
+  sanitized name) and `_resolve_workflow_statuses` sends `{id:
+  <numeric id>, statusReference: <uuid>}` for known statuses.
+- **Reusing a status on update**: the top-level `statuses[]` entry
+  needs the numeric `id` field; without it Jira reads the entry as a NEW
+  status and 400s "Status name ... already in use".
+- **The search echo does NOT echo transitions** (empty/absent) — an
+  update payload must rebuild them; `/workflows/update` rejects an
+  empty transitions array ("workflows[0].transitions : must not be
+  empty").
+- **409 "Other workflow updates are in progress"** fires when the
+  PREVIOUS update's async task is still running (the flip returned
+  200-synchronous yet its task outlived the call); wait-and-retry
+  clears it. Awaits `taskId` from the response (§7) before the next
+  update.
+- **Cleanup**: classic `DELETE /rest/api/3/workflow/{uuid}` deletes an
+  unused workflow directly (both probe workflows deleted) — no bulk
+  delete on the new API family.
+- Zero automation-step cost: workflow configuration writes never execute
+  rules.

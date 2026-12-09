@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -1886,11 +1887,15 @@ def _status_reference(name: str) -> str:
     """A caller-supplied statusReference for one create/update call.
 
     References are per-call correlation keys Jira resolves to real status
-    ids in the response. Derived from the sanitized name so logs stay
-    readable; UUIDs are only required for team-managed workflows, which
-    stint does not manage."""
+    ids in the response. This build rejects non-UUID references on BOTH
+    project styles ("The reference stint-open is not a UUID." — probed
+    live 2026-12-09, scripts/probe_status_properties.py; the old
+    "UUIDs only for team-managed" doc claim is false on build
+    1001.0.0-SNAPSHOT), so the key is a DETERMINISTIC UUID minted from
+    the sanitized name: stable across retries, unique per status name,
+    and the response maps it back to the numeric id."""
     cleaned = "".join(c if (c.isalnum() or c in "-_") else "-" for c in name)
-    return f"stint-{cleaned.strip('-').lower()}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"https://stint.dev/status-reference/{cleaned.strip('-').lower()}"))
 
 
 async def _resolve_restrict_parameters(
@@ -2047,15 +2052,23 @@ async def _resolve_workflow_statuses(
         }
         if status.get("description"):
             body["description"] = str(status["description"])
+        reference = _status_reference(name)
         status_id = known_ids.get(name)
         if status_id:
-            out.append({"id": status_id, "statusReference": status_id, **body})
-            ids[name] = status_id
+            out.append({"id": status_id, "statusReference": reference, **body})
+            ids[name] = reference
         else:
-            reference = _status_reference(name)
             out.append({"statusReference": reference, **body})
             ids[name] = reference  # resolved to the numeric id by the response
     return out, ids
+
+
+def _status_node_properties(status: Mapping[str, Any]) -> dict[str, str]:
+    """The declared properties of one workflow status node (the op call's
+    `statuses` entries carry an optional `properties` dict; everything
+    else is ignored so hand-written migrations stay safe)."""
+    raw = status.get("properties")
+    return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
 
 
 def _record_workflow_mapping(
@@ -2121,8 +2134,8 @@ def _mapping_from_response(ctx: Any, alias: str, response: Mapping[str, Any], *,
 def _reference_resolution_updates(
     ctx: Any, alias: str, references: Mapping[str, str], response: Mapping[str, Any]
 ) -> None:
-    """After a create/update, replace synthetic statusReferences with the
-    numeric ids the response assigned."""
+    """After a create/update, replace the sent statusReferences (per-call
+    correlation UUIDs) with the numeric ids the response assigned."""
     mapping = ctx.state.workflows.get(alias)
     if mapping is None:
         return
@@ -2130,7 +2143,7 @@ def _reference_resolution_updates(
         if not isinstance(s, dict):
             continue
         reference = str(s.get("statusReference", ""))
-        if not reference.startswith("stint-") or not s.get("id"):
+        if not reference or not s.get("id"):
             continue
         for status_name, mapped in list(references.items()):
             if mapped == reference:
@@ -2181,10 +2194,20 @@ async def create_workflow(
             dialect, t.get("restrict_to") or [], op_name="create_workflow"
         )
     status_payload, status_ids = await _resolve_workflow_statuses(dialect, ctx, statuses, workflow_alias=alias)
+    # The workflow's status NODES carry the declared properties (per the
+    # StatusLayoutUpdate shape): every declared status sends its map,
+    # empty when none — the declarative replace removes live properties
+    # the schema does not declare.
     workflow_payload = {
         "name": name,
         "description": description,
-        "statuses": [{"statusReference": status_ids[str(s["name"])]} for s in statuses],
+        "statuses": [
+            {
+                "statusReference": status_ids[str(s["name"])],
+                **({"properties": _status_node_properties(s)} if s.get("properties") else {}),
+            }
+            for s in statuses
+        ],
         "transitions": _workflow_payload_transitions(
             transitions, status_ids, resolved_restrict, initial=initial, op_name="create_workflow"
         ),
@@ -2275,9 +2298,13 @@ async def update_workflow(
             project_id=project_id,
         )
     status_payload, status_ids = await _resolve_workflow_statuses(dialect, ctx, statuses, workflow_alias=alias)
-    # Preserved (undeclared) live statuses ride along with their id and
-    # category from the live read.
+    # Preserved (undeclared) live statuses ride along with their id,
+    # category, and live properties from the live read — the replace
+    # would otherwise drop whatever the UI set on them. The properties
+    # belong on the workflow's status NODE (StatusLayoutUpdate), which is
+    # where preserve_nodes feed.
     live_status_by_name = {s.name: s for s in live.statuses}
+    preserve_nodes: list[dict[str, Any]] = []
     for preserved_name in dict.fromkeys(preserve_statuses):
         preserved = live_status_by_name.get(preserved_name)
         if preserved is None or not preserved.id:
@@ -2285,22 +2312,34 @@ async def update_workflow(
                 f"update_workflow: preserved status {preserved_name!r} is no longer on the "
                 f"live workflow (out-of-band rename?); regenerate the migration."
             )
+        preserved_properties = live.status_properties.get(preserved_name) or {}
+        preserved_reference = _status_reference(preserved.name)
         status_payload.append(
             {
                 "id": preserved.id,
-                "statusReference": preserved.id,
+                "statusReference": preserved_reference,
                 "name": preserved.name,
                 "statusCategory": _category_to_jira(preserved.category),
             }
         )
-        status_ids[preserved_name] = preserved.id
+        status_ids[preserved_name] = preserved_reference
+        preserve_nodes.append(
+            {
+                "statusReference": preserved_reference,
+                **({"properties": dict(preserved_properties)} if preserved_properties else {}),
+            }
+        )
     workflow_payload = {
         "id": mapping.id,
         "version": {"id": live.version_id, "versionNumber": live.version_number},
         "statuses": [
-            {"statusReference": status_ids[str(s["name"])]}
-            for s in statuses + [dict(name=n) for n in dict.fromkeys(preserve_statuses)]
-        ],
+            {
+                "statusReference": status_ids[str(s["name"])],
+                **({"properties": _status_node_properties(s)} if s.get("properties") else {}),
+            }
+            for s in statuses
+        ]
+        + preserve_nodes,
         "transitions": _workflow_payload_transitions(
             transitions, status_ids, resolved_restrict, initial=initial, op_name="update_workflow"
         ),

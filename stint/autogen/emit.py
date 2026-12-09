@@ -822,7 +822,7 @@ def _render_one(change: Change, allow_lockout: bool = False) -> str:
         )
 
     if isinstance(change, CreateWorkflow):
-        statuses_str = _render_workflow_statuses(change.statuses)
+        statuses_str = _render_workflow_statuses(change.statuses, change.status_properties)
         transitions_str = _render_workflow_transitions(change.transitions)
         desc_kv = f",\n        description={change.description!r}" if change.description else ""
         return (
@@ -839,7 +839,7 @@ def _render_one(change: Change, allow_lockout: bool = False) -> str:
         return f"    await op.adopt_workflow(alias={change.alias!r}, name={change.name!r})"
 
     if isinstance(change, UpdateWorkflow):
-        statuses_str = _render_workflow_statuses(change.statuses)
+        statuses_str = _render_workflow_statuses(change.statuses, change.status_properties)
         transitions_str = _render_workflow_transitions(change.transitions)
         kwargs = [
             f"alias={change.alias!r}",
@@ -1001,19 +1001,26 @@ def _kwargs_call(prefix: str, kwargs: list[str]) -> str:
     return f"    await {prefix}(\n        {body},\n    )"
 
 
-def _render_workflow_statuses(statuses: Any) -> str:
-    """Render a (name, category, description) tuple list as op-call dicts."""
+def _render_workflow_statuses(statuses: Any, status_properties: Any = ()) -> str:
+    """Render a (name, category, description) tuple list as op-call dicts.
+
+    ``status_properties`` is the sparse declared (status name, ((key,
+    value), ...)) list; entries for a named status ride its dict as a
+    ``properties`` kwarg the op forwards onto the workflow's status node."""
+    props_by_name = dict(status_properties or ())
     if not statuses:
         return "[]"
-    entries = ",\n            ".join(
-        (
-            f"dict(name={name!r}, category={category!r})"
-            if not description
-            else f"dict(name={name!r}, category={category!r}, description={description!r})"
-        )
-        for name, category, description in statuses
-    )
-    return "[\n            " + entries + ",\n        ]"
+    entries = []
+    for name, category, description in statuses:
+        fields = [f"name={name!r}", f"category={category!r}"]
+        if description:
+            fields.append(f"description={description!r}")
+        props = props_by_name.get(name)
+        if props:
+            rendered = ", ".join(f"{k!r}: {v!r}" for k, v in props)
+            fields.append(f"properties={{{rendered}}}")
+        entries.append(f"dict({', '.join(fields)})")
+    return "[\n            " + ",\n            ".join(entries) + ",\n        ]"
 
 
 def _render_workflow_transitions(transitions: Any) -> str:

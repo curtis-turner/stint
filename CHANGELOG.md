@@ -4,6 +4,38 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.0] - 2026-12-09
+
+### Added
+
+- **Workflow status properties** (plan item 6): declare the
+  workflow-scoped status properties — the server-enforced whole-issue
+  locks like `jira.issue.editable: "false"` (issues in that status are
+  read-only for every caller, REST included) — per status with
+  `Workflow(status_properties={"Open": {...}})`. Properties attach to
+  the status *within the workflow* (the same tenant-global status in
+  another workflow carries its own), so the declaration is keyed by
+  status name and values must be strings. Reflected into the snapshot,
+  diffed like any declared content (drift emits `UpdateWorkflow`; live
+  properties on undeclared "preserved" statuses ride along untouched),
+  sent on create and update payloads, and reported by `engine.check` on
+  drift. **Live round-trip verified** (scripts/probe_status_properties.py,
+  2026-12-09): set, flip, and remove all echo correctly on the real
+  tenant; workflow configuration writes execute no automation rules, so
+  no step cost.
+
+### Fixed
+
+- **Workflow create/update against the current Jira build** (caught by
+  the status-properties probe): Jira now rejects stint's non-UUID
+  statusReferences on BOTH project styles ("The reference stint-open is
+  not a UUID." — the doc claim that company-managed references need not
+  be UUIDs is false on build 1001.0.0-SNAPSHOT). stint mints a
+  deterministic UUID per status name (uuid5, stable across retries) and
+  reuses existing statuses via the numeric `id` field plus the UUID
+  reference; state's reference-resolution accepts any reference, not
+  just `stint-*` ones.
+
 ## [0.26.0] - 2026-12-08
 
 ### Added

@@ -58,7 +58,11 @@ What IS enforced server-side for every caller:
 - workflow transition conditions and validators,
 - issue security levels,
 - workflow status properties (`jira.permission.edit.denied`,
-  `jira.issue.editable=false`, ... — status-scoped, whole-issue),
+  `jira.issue.editable=false`, ... — status-scoped, whole-issue). stint
+  declares these: `Workflow(status_properties={"Review":
+  {"jira.issue.editable": "false"}})` makes every issue in Review
+  read-only for every caller, REST included — see the
+  [schema guide](schema.md#status-properties).
 - the create screen (uniform, not per-identity).
 
 Pin the behavior on your own tenant with the bundled script (run against a

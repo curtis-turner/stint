@@ -56,6 +56,7 @@ from stint.state.snapshot import (
     ServerInfoSnapshot,
     Snapshot,
     WorkflowSchemeSnapshot,
+    WorkflowSnapshot,
 )
 from tests._stubs import paginated, stub_project_roles_and_permission_schemes, stub_workflows
 
@@ -98,6 +99,19 @@ def test_workflow_registers():
 def test_workflow_rejects_initial_not_in_statuses():
     with pytest.raises(RegistryError, match="initial status"):
         _flow(initial=Status("Ghost"))
+
+
+def test_workflow_status_properties_validation():
+    """Properties are workflow-scoped (per status node), string-valued,
+    and must name declared statuses."""
+    workflow = _flow(status_properties={"Open": {"jira.issue.editable": "false"}})
+    assert workflow.status_properties == {"Open": {"jira.issue.editable": "false"}}
+    with pytest.raises(RegistryError, match="not a declared status"):
+        _flow(status_properties={"Ghost": {"jira.issue.editable": "false"}})
+    with pytest.raises(RegistryError, match="must be a string"):
+        _flow(status_properties={"Open": {"jira.issue.editable": False}})
+    with pytest.raises(RegistryError, match="empty property key"):
+        _flow(status_properties={"Open": {"  ": "false"}})
 
 
 def test_workflow_rejects_undeclared_transition_statuses():
@@ -235,6 +249,19 @@ def test_parse_workflow_resolves_references_and_rules():
     assert done_transition.postfunctions[0].raw["ruleKey"] == "system:update-field"
 
 
+def test_parse_workflow_captures_status_properties():
+    """Status properties live on the workflow's status NODES (the same
+    status in another workflow carries its own); empty maps stay absent."""
+    payload = _search_payload()
+    payload["values"][0]["statuses"][0]["properties"] = {"jira.issue.editable": "false"}
+    statuses = common.parse_workflow_status_map(payload["statuses"])
+    workflow = common.parse_workflow(payload["values"][0], statuses)
+    assert workflow.status_properties == {"Open": {"jira.issue.editable": "false"}}
+    # No properties anywhere: the map is empty.
+    workflow_bare = common.parse_workflow(_search_payload()["values"][0], statuses)
+    assert workflow_bare.status_properties == {}
+
+
 def test_parse_workflow_scheme_classic_shape():
     scheme = common.parse_workflow_scheme(
         {
@@ -251,8 +278,8 @@ def test_parse_workflow_scheme_classic_shape():
 
 
 # ── Desired snapshot ─────────────────────────────────────────────────
-def _schema() -> tuple[type[Project], Workflow, WorkflowScheme]:
-    workflow = _flow()
+def _schema(**flow_overrides: Any) -> tuple[type[Project], Workflow, WorkflowScheme]:
+    workflow = _flow(**flow_overrides)
     scheme = WorkflowScheme(alias="tracker_wfs", name="Tracker WFS", default=workflow)
 
     class Bug(IssueType):
@@ -362,6 +389,100 @@ def test_diff_orphan_deletes_behind_allow_delete():
     assert any(isinstance(c, DeleteWorkflow) for c in result.changes)
 
 
+def test_desired_and_diff_carry_status_properties():
+    """Declared status properties ride the desired record and the emitted
+    changes, sparse (only statuses the schema declares properties for)."""
+    _schema(status_properties={"Open": {"jira.issue.editable": "false"}})
+    desired = build_desired_snapshot()
+    (status,) = [s for s in desired.workflows["tracker_flow"].statuses if s.name == "Open"]
+    assert status.properties == (("jira.issue.editable", "false"),)
+    # No drift against an empty live workflow: greenfield create carries them.
+    state = _state()
+    result = diff(desired=desired, snapshot=_snapshot(), state=state)
+    create = next(c for c in result.changes if isinstance(c, CreateWorkflow))
+    assert create.status_properties == (("Open", (("jira.issue.editable", "false"),)),)
+
+
+def _live_workflow_snapshot(properties: dict[str, dict[str, str]] | None = None) -> WorkflowSnapshot:
+    """A reflected form of the declared tracker workflow (all declared
+    statuses/transitions present, restrict provably equal), with the
+    given status properties."""
+    from stint.state.snapshot import (
+        TransitionSnapshot,
+        WorkflowSnapshot,
+        WorkflowStatusSnapshot,
+    )
+
+    return WorkflowSnapshot(
+        id="c5ef565c-1b1e-427e-bc3b-e677b0dc027c",
+        name="Tracker Workflow",
+        version_id="v-1",
+        version_number=3,
+        statuses=(
+            WorkflowStatusSnapshot(id="10001", name="Open"),
+            WorkflowStatusSnapshot(id="10002", name="In Progress"),
+            WorkflowStatusSnapshot(id="10003", name="Done"),
+        ),
+        transitions=(
+            TransitionSnapshot(id="1", name="Create", from_statuses=(), to_status="Open", is_initial=True, raw={}),
+            TransitionSnapshot(id="11", name="Start", from_statuses=("Open",), to_status="In Progress", raw={}),
+            TransitionSnapshot(
+                id="31",
+                name="Close",
+                from_statuses=("In Progress",),
+                to_status="Done",
+                raw={
+                    "conditions": {
+                        "operation": "ALL",
+                        "conditions": [
+                            {"ruleKey": "system:restrict-issue-transition", "parameters": {"roleIds": "10360"}}
+                        ],
+                    }
+                },
+            ),
+        ),
+        status_properties=properties or {},
+    )
+
+
+def _adopted_state(live: WorkflowSnapshot) -> StateFile:
+    state = _state()
+    state.workflows["tracker_flow"] = WorkflowMapping(
+        id=live.id, name=live.name, version_id=live.version_id, version_number=live.version_number
+    )
+    state.workflow_schemes["tracker_wfs"] = WorkflowSchemeMapping(id="10000")
+    return state
+
+
+def test_diff_flags_status_property_drift():
+    """Live properties that differ from declared (different values, or
+    properties where the schema declares none) emit an UpdateWorkflow
+    carrying the declared maps; exact match emits none."""
+    project_cls, _workflow, _scheme = _schema(status_properties={"Open": {"jira.issue.editable": "false"}})
+    snap = _snapshot()
+    snap.project_roles["Administrators"] = "10360"  # role name resolvable for the restrict comparison
+
+    # Different value on a declared status → update.
+    live = _live_workflow_snapshot({"Open": {"jira.issue.editable": "true"}})
+    snap.workflows[live.name] = live
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=_adopted_state(live))
+    update = next(c for c in result.changes if isinstance(c, UpdateWorkflow))
+    assert update.status_properties == (("Open", (("jira.issue.editable", "false"),)),)
+
+    # Properties where the schema declares none → update (removal).
+    live = _live_workflow_snapshot({"In Progress": {"legacy": "x"}})
+    snap.workflows[live.name] = live
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=_adopted_state(live))
+    update = next(c for c in result.changes if isinstance(c, UpdateWorkflow))
+    assert update.status_properties == (("Open", (("jira.issue.editable", "false"),)),)
+
+    # Exact match → no workflow update emitted.
+    live = _live_workflow_snapshot({"Open": {"jira.issue.editable": "false"}})
+    snap.workflows[live.name] = live
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=_adopted_state(live))
+    assert not any(isinstance(c, UpdateWorkflow) for c in result.changes)
+
+
 # ── Emit ─────────────────────────────────────────────────────────────
 def test_render_create_workflow_roundtrips_through_compile():
     project_cls, _workflow, _scheme = _schema()
@@ -374,6 +495,15 @@ def test_render_create_workflow_roundtrips_through_compile():
     assert "op.create_workflow(" in rendered
     assert "op.create_workflow_scheme(" in rendered
     assert "op.set_project_workflow_scheme(" in rendered
+
+
+def test_render_create_workflow_with_properties_roundtrips():
+    _schema(status_properties={"Open": {"jira.issue.editable": "false"}})
+    result = diff(desired=build_desired_snapshot(), snapshot=_snapshot(), state=_state())
+    create = next(c for c in result.changes if isinstance(c, CreateWorkflow))
+    rendered = _render_one(create)
+    compile(textwrap.dedent(f"async def upgrade():\n{rendered}"), "<migration>", "exec")
+    assert "properties={'jira.issue.editable': 'false'}" in rendered
 
 
 # ── Ops ──────────────────────────────────────────────────────────────
@@ -406,11 +536,23 @@ def _stub_restrict_facts(mock: respx.MockRouter) -> None:
     mock.get(f"{CLOUD_ROOT}/statuses/byNames").mock(return_value=httpx.Response(200, json=[]))
 
 
+def _status_reference_for(name: str) -> str:
+    """The deterministic UUID reference the ops now mint per status name."""
+    from stint.migrations.op import _status_reference
+
+    return _status_reference(name)
+
+
 _CREATE_RESPONSE = {
     "statuses": [
-        {"id": "10001", "name": "Open", "statusCategory": "TODO", "statusReference": "stint-open"},
-        {"id": "10002", "name": "In Progress", "statusCategory": "IN_PROGRESS", "statusReference": "stint-in-progress"},
-        {"id": "10003", "name": "Done", "statusCategory": "DONE", "statusReference": "stint-done"},
+        {"id": "10001", "name": "Open", "statusCategory": "TODO", "statusReference": _status_reference_for("Open")},
+        {
+            "id": "10002",
+            "name": "In Progress",
+            "statusCategory": "IN_PROGRESS",
+            "statusReference": _status_reference_for("In Progress"),
+        },
+        {"id": "10003", "name": "Done", "statusCategory": "DONE", "statusReference": _status_reference_for("Done")},
     ],
     "workflows": [
         {
@@ -480,6 +622,152 @@ async def test_create_workflow_builds_payload_and_records_state():
     assert mapping.id == "wf-uuid-1"
     assert mapping.version_id == "ver-1"
     assert mapping.status_ids == {"Open": "10001", "In Progress": "10002", "Done": "10003"}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_create_workflow_sends_status_properties():
+    """Declared status properties ride the workflow's status NODES (the
+    StatusLayoutUpdate shape), not the top-level status definitions."""
+    mock = respx.mock
+    _stub_restrict_facts(mock)
+    create_route = mock.post(f"{CLOUD_ROOT}/workflows/create").mock(
+        return_value=httpx.Response(200, json=_CREATE_RESPONSE)
+    )
+    engine = _engine()
+    state = _state()
+
+    async with engine:
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.create_workflow(
+                alias="tracker_flow",
+                name="Tracker Workflow",
+                statuses=[
+                    {"name": "Open", "category": "new", "properties": {"jira.issue.editable": "false"}},
+                    {"name": "In Progress", "category": "indeterminate"},
+                    {"name": "Done", "category": "done"},
+                ],
+                initial="Open",
+                transitions=[{"name": "Start", "from_": ["Open"], "to": "In Progress"}],
+            ),
+        )
+
+    import json as _json
+
+    payload = _json.loads(create_route.calls.last.request.read())
+    # Top-level status definitions carry no properties (they are
+    # tenant-global); the workflow's nodes carry them, keyed by the
+    # caller's per-call UUID reference.
+    assert all("properties" not in s for s in payload["statuses"])
+    (wf,) = payload["workflows"]
+    (open_node,) = [s for s in wf["statuses"] if s["statusReference"] == _status_reference_for("Open")]
+    assert open_node["properties"] == {"jira.issue.editable": "false"}
+    (progress_node,) = [s for s in wf["statuses"] if s["statusReference"] == _status_reference_for("In Progress")]
+    assert "properties" not in progress_node
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_update_workflow_declared_properties_and_preserved_ride_along():
+    """The declarative update: declared statuses carry their declared
+    properties (empty removes drift), and PRESERVED (undeclared) statuses
+    ride their live properties so the replace never drops them."""
+    mock = respx.mock
+    _stub_restrict_facts(mock)
+    # The live workflow has all three declared statuses plus an undeclared
+    # "Archived" node carrying properties the apply must not drop.
+    mock.get(f"{CLOUD_ROOT}/workflows/search").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "values": [
+                    {
+                        "id": "wf-uuid-1",
+                        "name": "Tracker Workflow",
+                        "description": "",
+                        "scope": {"type": "GLOBAL"},
+                        "version": {"id": "ver-2", "versionNumber": 5},
+                        "statuses": [
+                            {"statusReference": "10001"},
+                            {"statusReference": "10002"},
+                            {"statusReference": "10003"},
+                            {"statusReference": "10004", "properties": {"jira.issue.editable": "false"}},
+                        ],
+                        "transitions": [],
+                    }
+                ],
+                "statuses": [
+                    {"id": "10001", "name": "Open", "statusCategory": "TODO", "scope": {"type": "GLOBAL"}},
+                    {
+                        "id": "10002",
+                        "name": "In Progress",
+                        "statusCategory": "IN_PROGRESS",
+                        "scope": {"type": "GLOBAL"},
+                    },
+                    {"id": "10003", "name": "Done", "statusCategory": "DONE", "scope": {"type": "GLOBAL"}},
+                    {"id": "10004", "name": "Archived", "statusCategory": "DONE", "scope": {"type": "GLOBAL"}},
+                ],
+                "isLast": True,
+            },
+        )
+    )
+    update_route = mock.post(f"{CLOUD_ROOT}/workflows/update").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "statuses": [],
+                "workflows": [
+                    {"id": "wf-uuid-1", "name": "Tracker Workflow", "version": {"id": "ver-3", "versionNumber": 6}}
+                ],
+            },
+        )
+    )
+    engine = _engine()
+    state = _state()
+    state.workflows["tracker_flow"] = WorkflowMapping(
+        id="wf-uuid-1", name="Tracker Workflow", status_ids={"Open": "10001"}
+    )
+
+    async with engine:
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.update_workflow(
+                alias="tracker_flow",
+                name="Tracker Workflow",
+                statuses=[
+                    {"name": "Open", "category": "new", "properties": {"jira.issue.editable": "false"}},
+                    {"name": "In Progress", "category": "indeterminate"},
+                    {"name": "Done", "category": "done"},
+                ],
+                initial="Open",
+                transitions=[{"name": "Start", "from_": ["Open"], "to": "In Progress"}],
+                preserve_statuses=["Archived"],
+                allow_lockout=True,
+            ),
+        )
+
+    import json as _json
+
+    payload = _json.loads(update_route.calls.last.request.read())
+    (wf,) = payload["workflows"]
+    nodes = {s["statusReference"]: s for s in wf["statuses"]}
+    # The workflow's nodes carry the caller's UUID references (the
+    # numeric ids ride the top-level status definitions' `id` fields).
+    open_ref, archived_ref = _status_reference_for("Open"), _status_reference_for("Archived")
+    # Declared Open carries its declared properties; the preserved node
+    # keeps its live properties; every other declared node sends no
+    # properties key (declarative removal), and the top-level status
+    # definitions never carry any.
+    assert nodes[open_ref]["properties"] == {"jira.issue.editable": "false"}
+    assert nodes[archived_ref]["properties"] == {"jira.issue.editable": "false"}
+    for ref, node in nodes.items():
+        if ref in (open_ref, archived_ref):
+            continue
+        assert "properties" not in node, (ref, node)
+    assert all("properties" not in s for s in payload["statuses"])
 
 
 @pytest.mark.asyncio

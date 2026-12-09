@@ -630,6 +630,18 @@ async def _check_workflows(
         live_status_names = {s.name for s in live.statuses}
         for missing in sorted(declared_status_names - live_status_names):
             report.errors.append(f"workflow {wf_alias!r}: declared status {missing!r} is not on the live workflow")
+        # Status properties drift: declared maps vs the live status node's
+        # (the server-enforced whole-issue locks like jira.issue.editable
+        # live here, so silent drift is a security-relevant finding).
+        declared_props = getattr(project_cls_workflow, "status_properties", None) or {}
+        for status_name in sorted(declared_status_names & live_status_names):
+            declared = dict(declared_props.get(status_name) or {})
+            live_props = dict(live.status_properties.get(status_name) or {})
+            if declared != live_props:
+                report.warnings.append(
+                    f"workflow {wf_alias!r}: status {status_name!r} properties drift — declared "
+                    f"{declared or '{}'} vs live {live_props or '{}'}"
+                )
         declared_transitions = {t.name: t for t in project_cls_workflow.transitions}
         live_transitions = {t.name: t for t in live.transitions}
         for name in sorted(set(declared_transitions) - set(live_transitions)):
