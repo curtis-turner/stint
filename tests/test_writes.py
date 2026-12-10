@@ -790,6 +790,30 @@ def test_hydrate_description_from_adf():
     assert bug.description == "hello world"
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_session_get_raw_returns_untouched_json():
+    """session.get_raw returns the untouched issue JSON — escape hatch for
+    the raw ADF behind description/environment (GH #81)."""
+    raw_issue = {
+        "key": "TEST-1",
+        "fields": {
+            "summary": "x",
+            "description": {
+                "type": "doc",
+                "content": [{"type": "paragraph", "content": [{"type": "text", "text": "raw"}]}],
+            },
+        },
+    }
+    respx.get(f"{CLOUD_ROOT}/issue/TEST-1").mock(return_value=httpx.Response(200, json=raw_issue))
+    engine = _cloud_engine()
+    state = _platform_state()
+    async with AsyncSession(engine, state) as session:
+        raw = await session.get_raw("TEST-1")
+        assert raw == raw_issue
+        assert raw["fields"]["description"]["content"][0]["content"][0]["text"] == "raw"
+
+
 # ── TextArea custom fields: ADF on Cloud ─────────────────────────────
 # The module-level declaration carries the `_cf` suffix per the schema
 # convention; the attribute name itself must not collide with it.

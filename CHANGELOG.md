@@ -4,6 +4,27 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.0] - 2026-12-10
+
+### Added
+
+- **ADF read fidelity** (GH #81): `adf.parse_text` now flattens rich
+  documents instead of dropping them — headings render `#`-prefixed,
+  list items get `-`/`1.` markers (nested lists indented), code blocks
+  keep their raw content, block quotes get `>`, table rows join with
+  ` | `, and mention/status/emoji/inlineCard nodes render their
+  text/url. Link marks render `text (href)`; other marks render inner
+  text. The wrap/parse round-trip from 0.30.0 is unchanged.
+- **`session.get_raw(key)`** (sync + async): returns the untouched issue
+  JSON — escape hatch for the original ADF document behind
+  `description`/`environment`, changelog, or plugin fields.
+
+### Fixed
+
+- `hydrate()` no longer carries its own ADF parser: the system-field
+  path (description/environment) and TextAreaField custom fields all go
+  through `stint.query.adf.parse_text` — one parser implementation.
+
 ## [0.30.0] - 2026-12-10
 
 ### Added

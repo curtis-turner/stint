@@ -212,6 +212,16 @@ class AsyncSession:
             return cast("M", existing)
         return self._hydrate_with_identity(model, issue)
 
+    async def get_raw(self, key: str) -> dict[str, Any]:
+        """Fetch the raw issue JSON (all fields), bypassing model hydration.
+
+        Escape hatch for shapes the typed models flatten — e.g. the
+        original ADF document behind ``description``/``environment``
+        (``issue["fields"]["description"]``), changelog, or plugin fields.
+        The typed path: ``get(Model, key)``.
+        """
+        return await self.engine.dialect.get_issue(key, fields=[])
+
     # ── Writes ───────────────────────────────────────────────────────
     def add(self, instance: IssueType, *, project: str | None = None) -> None:
         """Stage `instance` for insertion on the next commit.

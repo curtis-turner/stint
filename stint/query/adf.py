@@ -70,24 +70,117 @@ wrap_text = wrap_plain_text
 def parse_text(adf: dict) -> str:
     """Parse an ADF dict into plain text.
 
-    Paragraphs are separated by two newlines; ``hardBreak`` nodes become a
-    single ``\\n`` so documents written with ``wrap_plain_text`` round-trip.
-    Other node types are ignored for now — full-fidelity flattening
-    (headings, lists, marks, tables) is GH #81.
+    Fidelity vs the stored document: paragraphs are separated by two
+    newlines and ``hardBreak`` becomes ``\\n`` (so documents written with
+    ``wrap_plain_text`` round-trip); headings render with ``#`` prefixes,
+    list items with ``-``/``1.`` markers (nested lists indented), code
+    blocks as their raw content, block quotes with ``> ``, table rows
+    joined with `` | ``, and mention/status/emoji/inlineCard nodes render
+    their text/url. Link marks append the href in parentheses; other
+    marks (bold, italic, code, strike) render their inner text. Genuinely
+    unknown nodes are ignored.
     """
     if not isinstance(adf, dict) or adf.get("type") != "doc":
         return ""
-    paragraphs: list[str] = []
+    blocks: list[str] = []
     for node in adf.get("content", []):
-        if node.get("type") == "paragraph":
-            texts: list[str] = []
-            for leaf in node.get("content", []):
-                if leaf.get("type") == "text":
-                    texts.append(leaf.get("text", ""))
-                elif leaf.get("type") == "hardBreak":
-                    texts.append("\n")
-            paragraphs.append("".join(texts))
-    return "\n\n".join(paragraphs)
+        _render_block(node, blocks, depth=0)
+    return "\n\n".join(b for b in blocks if b)
+
+
+def _inline(content: Any) -> str:
+    """Flatten a node's inline content (text leaves, hardBreaks, mention/
+    status/emoji/inlineCard, marks) to a string."""
+    if not content:
+        return ""
+    parts: list[str] = []
+    for leaf in content:
+        if not isinstance(leaf, dict):
+            parts.append(str(leaf))
+            continue
+        kind = leaf.get("type")
+        if kind == "text":
+            body = leaf.get("text", "")
+            marks = leaf.get("marks", [])
+            link_mark = next((m for m in marks if isinstance(m, dict) and m.get("type") == "link"), None)
+            if link_mark is not None:
+                href = (link_mark.get("attrs") or {}).get("href", "")
+                parts.append(f"{body} ({href})" if href else body)
+            else:
+                parts.append(body)
+        elif kind == "hardBreak":
+            parts.append("\n")
+        elif kind in ("mention", "status"):
+            attrs = leaf.get("attrs") or {}
+            parts.append(str(attrs.get("text", "")))
+        elif kind == "emoji":
+            attrs = leaf.get("attrs") or {}
+            parts.append(str(attrs.get("text") or attrs.get("shortName") or ""))
+        elif kind == "inlineCard":
+            attrs = leaf.get("attrs") or {}
+            parts.append(str(attrs.get("url", "")))
+        # unknown inline node: ignored
+    return "".join(parts)
+
+
+def _render_block(node: dict, blocks: list[str], depth: int) -> None:
+    """Render one block node into ``blocks`` (each entry a multi-line string)."""
+    kind = node.get("type")
+    if kind == "paragraph":
+        blocks.append(_inline(node.get("content")))
+    elif kind == "heading":
+        level = (node.get("attrs") or {}).get("level", 1)
+        blocks.append(f"{'#' * level} {_inline(node.get('content'))}")
+    elif kind in ("bulletList", "orderedList"):
+        lines: list[str] = []
+        _render_list(node, lines, depth=depth, ordered=kind == "orderedList")
+        blocks.append("\n".join(lines))
+    elif kind == "codeBlock":
+        blocks.append("\n".join(leaf.get("text", "") for leaf in node.get("content", []) if leaf.get("type") == "text"))
+    elif kind == "blockquote":
+        inner: list[str] = []
+        for sub in node.get("content", []):
+            _render_block(sub, inner, depth=depth)
+        blocks.append("\n".join(f"> {line}" for line in "\n\n".join(inner).split("\n")))
+    elif kind == "table":
+        rows: list[str] = []
+        for row in node.get("content", []):
+            cells: list[str] = []
+            for cell in row.get("content", []):
+                # cell content holds block nodes (paragraphs), not inline leaves
+                cell_blocks: list[str] = []
+                for sub in cell.get("content", []):
+                    _render_block(sub, cell_blocks, depth=depth)
+                cells.append(" ".join(" ".join(b.split("\n")) for b in cell_blocks if b))
+            rows.append(" | ".join(cells))
+        blocks.append("\n".join(rows))
+    elif kind in ("panel", "expand"):
+        for sub in node.get("content", []):
+            _render_block(sub, blocks, depth=depth)
+    # unknown block node: ignored
+
+
+def _render_list(node: dict, lines: list[str], *, depth: int, ordered: bool) -> None:
+    """Flatten bulletList/orderedList entries, recursing into nested lists."""
+    number = 0
+    for item in node.get("content", []):
+        if item.get("type") != "listItem":
+            continue
+        number += 1
+        marker = f"{number}." if ordered else "-"
+        item_lines: list[str] = []
+        for sub in item.get("content", []):
+            sub_kind = sub.get("type")
+            if sub_kind in ("bulletList", "orderedList"):
+                _render_list(sub, item_lines, depth=depth + 1, ordered=sub_kind == "orderedList")
+            else:
+                _render_block(sub, item_lines, depth=depth)
+        indent = "  " * depth
+        if item_lines:
+            joined = "\n".join(item_lines)
+            first, *rest = joined.split("\n")
+            lines.append(f"{indent}{marker} {first}")
+            lines.extend(f"{indent}  {line}" for line in rest)
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +234,7 @@ def hard_break() -> dict:
     return {"type": "hardBreak"}
 
 
-def _inline(node: str | dict) -> dict:
+def _as_inline_node(node: str | dict) -> dict:
     """Accept a bare string as an unmarked text node in inline positions."""
     if isinstance(node, str):
         return text(node)
@@ -151,14 +244,14 @@ def _inline(node: str | dict) -> dict:
 def paragraph(*inline: str | dict) -> dict:
     """A paragraph; entries are strings (plain text) or text/hardBreak
     nodes from the ``text``/``bold``/... helpers."""
-    return {"type": "paragraph", "content": [_inline(n) for n in inline]}
+    return {"type": "paragraph", "content": [_as_inline_node(n) for n in inline]}
 
 
 def heading(level: int, *inline: str | dict) -> dict:
     """A heading (level 1-6)."""
     if not 1 <= level <= 6:
         raise ValueError(f"heading level must be 1-6, got {level}")
-    return {"type": "heading", "attrs": {"level": level}, "content": [_inline(n) for n in inline]}
+    return {"type": "heading", "attrs": {"level": level}, "content": [_as_inline_node(n) for n in inline]}
 
 
 def _list_item(item: str | dict) -> dict:

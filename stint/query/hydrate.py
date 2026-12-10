@@ -35,7 +35,7 @@ from stint.fields import (
     VersionField,
     _FieldType,
 )
-from stint.query.adf import SYSTEM_TEXT_FIELDS
+from stint.query.adf import SYSTEM_TEXT_FIELDS, parse_text
 
 if TYPE_CHECKING:
     from stint.fields import CustomField
@@ -136,7 +136,7 @@ def _coerce_system_field(attr_name: str, raw: Any) -> Any:
         # description/environment are ADF documents on Cloud (see
         # adf.SYSTEM_TEXT_FIELDS)
         if attr_name in SYSTEM_TEXT_FIELDS:
-            return _parse_adf_to_text(raw)
+            return parse_text(raw)
         # Sub-task parent: fields.parent is {"id": ..., "key": "PROJ-123",
         # "fields": {...}} — the attribute stores the parent issue key.
         if attr_name == "parent":
@@ -153,26 +153,6 @@ def _coerce_system_field(attr_name: str, raw: Any) -> Any:
             return raw["value"]
         return raw
     return raw
-
-
-def _parse_adf_to_text(doc: dict) -> str:
-    """Parse a minimal Atlassian Document Format (ADF) dict into plain text.
-
-    The implementation follows the logic used in ``wrap_plain_text``: each
-    paragraph is joined by spaces, and paragraphs are separated by two newlines.
-    Non-text nodes are ignored.
-    """
-    if not isinstance(doc, dict) or doc.get("type") != "doc":
-        return ""
-    paragraphs: list[str] = []
-    for node in doc.get("content", []):
-        if node.get("type") == "paragraph":
-            texts: list[str] = []
-            for leaf in node.get("content", []):
-                if leaf.get("type") == "text":
-                    texts.append(leaf.get("text", ""))
-            paragraphs.append(" ".join(texts))
-    return "\n\n".join(paragraphs)
 
 
 def _coerce_custom_field(field_type: type[_FieldType], raw: Any) -> Any:
@@ -227,6 +207,6 @@ def _coerce_custom_field(field_type: type[_FieldType], raw: Any) -> Any:
         # plain text so read-modify-write comparisons don't flap. v2 / Data
         # Center sends the bare string, which passes through unchanged.
         if isinstance(raw, dict):
-            return _parse_adf_to_text(raw)
+            return parse_text(raw)
         return raw
     return raw
