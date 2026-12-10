@@ -4,6 +4,30 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.35.0] - 2026-12-10
+
+### Added
+
+- **`TimeTracking` system field** (GH #80): declare
+  `time_tracking: TimeTracking | None` (`original_estimate` /
+  `remaining_estimate`, Jira estimate strings). Writes emit
+  `{"timetracking": {"originalEstimate": ...}}` (only the set fields);
+  a deliberate clear emits `{}` — Jira rejects `null` ("Time tracking
+  is required", live-verified). Reads hydrate the derived object; a
+  `{}` read is `None`.
+- **`plugin_field_type` escape hatch** (GH #80): a factory returning a
+  passthrough field class for plugin field types without a dedicated
+  marker class — sprint (`gh-sprint`), epic link (`gh-epic-link`),
+  third-party app fields. Values pass through both ways untransformed;
+  optional `searcher_key` for genuinely new fields (only pass one you
+  have verified for your tenant); TMP schemas reject at plan time.
+
+### Not typed (decision recorded in #80)
+
+- `security` left to the documented passthrough: the write shape is not
+  verifiable on the available tenant (400 even with screen membership)
+  and its value space is project-scoped.
+
 ## [0.34.0] - 2026-12-10
 
 ### Added

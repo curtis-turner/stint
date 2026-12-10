@@ -100,11 +100,42 @@ system fields. Naming and shapes:
 - **ADF text fields**: `description` (and `environment`) wrap plain
   strings into ADF on write and parse back to text on read; a `dict`
   value is sent as raw ADF (build it with `stint.adf` helpers).
+- **`time_tracking`** takes a `TimeTracking` value
+  (`original_estimate` / `remaining_estimate`, Jira estimate strings
+  like `"30m"`). Writes emit only the set fields; a deliberate clear
+  emits `{}` (Jira rejects `null`). Reads hydrate Jira's derived
+  object — `remaining_estimate` is Jira-derived when unset, so clearing
+  it re-derives from `original_estimate`.
 - Others: `reporter`/`assignee` take accountIds and emit
   `{"accountId": ...}`; `priority` takes a name and emits `{"name": ...}`;
   `duedate` takes a date; `parent` takes an issue key (sub-tasks).
 - Anything else passes through bare — check the create screen in
   `stint check` catches a misspelling before a real write does.
+
+### Plugin fields (escape hatch)
+
+Field types without a dedicated marker class (sprint, epic link,
+third-party app fields) use `plugin_field_type`, which returns a
+passthrough field class carrying your type id:
+
+```python
+from stint import CustomField, plugin_field_type
+
+SprintField = plugin_field_type("com.pyxis.greenhopper.jira:gh-sprint")
+sprint_field = CustomField(alias="sprint", name="Sprint", type=SprintField)
+
+
+class Task(IssueType):
+    __alias__ = "task"
+    summary: str
+    sprint: Annotated[list[dict] | None, sprint_field] = None
+```
+
+Values pass through both ways with no transformation or validation —
+the raw Jira wire shape in and out. Jira Software's built-ins
+(`gh-sprint`, `gh-epic-link`) normally already exist as locked fields:
+declare and `stint stamp` so they alias into state instead of creating.
+Team-managed (TMP) schemas reject plugin types at plan time.
 
 ## Screens, screen schemes, field configuration
 

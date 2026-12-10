@@ -40,6 +40,7 @@ from stint.fields import (
     jira_system_field_wire_id,
 )
 from stint.query.adf import SYSTEM_TEXT_FIELDS, parse_text
+from stint.schema.issuetype import TimeTracking
 
 if TYPE_CHECKING:
     from stint.fields import CustomField
@@ -136,6 +137,18 @@ def _coerce_system_field(attr_name: str, raw: Any) -> Any:
     Strings and primitives pass through unchanged."""
     if raw is None:
         return None
+    if attr_name == "timetracking" or jira_system_field_id(attr_name) == "timetracking":
+        # Live-verified: Jira answers a derived object
+        # {"originalEstimate", "remainingEstimate", "*Seconds"}; {} means no
+        # tracking is set -> None (keeps read-modify-write baselines stable).
+        if isinstance(raw, dict):
+            if not raw:
+                return None
+            return TimeTracking(
+                original_estimate=raw.get("originalEstimate"),
+                remaining_estimate=raw.get("remainingEstimate"),
+            )
+        return raw
     if isinstance(raw, list) and jira_system_field_id(attr_name) in _LIST_OF_NAME_SYSTEM_FIELDS:
         # components/fixVersions/versions/affectsVersions answer as a list
         # of objects; the attribute stores the names (the same values the
