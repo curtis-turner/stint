@@ -1,12 +1,17 @@
 from stint.query.adf import (
+    bold,
     bullet_list,
+    code,
     code_block,
     doc,
     hard_break,
     heading,
+    italic,
+    link,
     ordered_list,
     paragraph,
     parse_text,
+    strike,
     wrap_text,
 )
 from stint.query.hydrate import hydrate
@@ -109,7 +114,7 @@ def test_builder_shapes():
 
 
 def test_builder_marks():
-    from stint.query.adf import bold, code, italic, link, strike, text
+    from stint.query.adf import bold, text
 
     assert bold("x") == {"type": "text", "text": "x", "marks": [{"type": "bold"}]}
     assert italic("x") == {"type": "text", "text": "x", "marks": [{"type": "italic"}]}
@@ -138,6 +143,107 @@ def test_builder_heading_level_range():
         heading(0, "x")
     with _pytest.raises(ValueError):
         heading(7, "x")
+
+
+# ── Read fidelity (GH #81) ───────────────────────────────────────────
+
+
+def test_parse_rich_document():
+    """Headings, lists (incl. nested), code blocks, quotes, tables flatten
+    to recognizable text."""
+    rich = doc(
+        heading(2, "Repro"),
+        bullet_list("step one", paragraph("step two", hard_break(), "continuation")),
+        ordered_list("first", paragraph("second ", bold("bold"))),
+        code_block("print('hi')\nprint('bye')"),
+    )
+    text = parse_text(rich)
+    assert text == (
+        "## Repro\n\n- step one\n- step two\n  continuation\n\n1. first\n2. second bold\n\nprint('hi')\nprint('bye')"
+    )
+
+
+def test_parse_table_and_quote():
+    rich = doc(
+        {
+            "type": "table",
+            "content": [
+                {
+                    "type": "tableRow",
+                    "content": [
+                        {"type": "tableHeader", "content": [paragraph("Name")]},
+                        {"type": "tableHeader", "content": [paragraph("Value")]},
+                    ],
+                },
+                {
+                    "type": "tableRow",
+                    "content": [
+                        {"type": "tableCell", "content": [paragraph("a")]},
+                        {"type": "tableCell", "content": [paragraph("b")]},
+                    ],
+                },
+            ],
+        },
+        {"type": "blockquote", "content": [paragraph("quoted")]},
+    )
+    text = parse_text(rich)
+    assert "Name | Value" in text and "a | b" in text and "> quoted" in text
+
+
+def test_parse_marks_and_special_nodes():
+    from stint.query.adf import bold
+
+    rich = doc(
+        paragraph(
+            link("docs", "https://a.b"),
+            " end",
+            {"type": "mention", "attrs": {"text": "@Carol"}},
+            {"type": "status", "attrs": {"text": "DONE"}},
+            {"type": "emoji", "attrs": {"text": ":grinning:"}},
+            {"type": "inlineCard", "attrs": {"url": "https://x.y"}},
+            bold("b"),
+            italic("i"),
+            code("c"),
+            strike("s"),
+        ),
+    )
+    parts = parse_text(rich).split("\n")
+    assert len(parts) == 1
+    flat = parts[0]
+    assert "docs (https://a.b)" in flat
+    assert "@Carol" in flat and "DONE" in flat and ":grinning:" in flat and "https://x.y" in flat
+    assert flat.endswith("bics")
+
+
+def test_parse_plain_roundtrip_unchanged():
+    """The #82 wrap/parse round-trip guarantee holds with the rich parser."""
+    text = "a\nb\n\nc"
+    assert parse_text(wrap_text(text)) == text
+
+
+def test_hydrate_textarea_and_description_share_one_parser():
+    """hydrate() must not carry its own ADF parser: system text fields and
+    TextAreaField both go through stint.query.adf.parse_text (GH #81)."""
+
+    from stint.query import hydrate as hydrate_mod
+
+    assert not hasattr(hydrate_mod, "_parse_adf_to_text")
+    rich = doc(heading(2, "Env"), bullet_list("linux", "mac"))
+    issue = {
+        "key": "TEST-1",
+        "fields": {"summary": "x", "description": rich, "environment": rich},
+    }
+    instance = hydrate(SimpleIssue, issue, make_state())
+    # same doc object parsed twice -> identical text, via the shared parser
+    expected = parse_text(rich)
+    assert instance.description == expected
+    # SimpleIssue has no environment attr; check the system-field path with
+    # the ADF example schema instead
+    import examples.adf.schema as adf_schema
+
+    issue2 = {"key": "TEST-1", "fields": {"summary": "x", "environment": rich}}
+    foo = hydrate(adf_schema.Foo, issue2, make_state())
+    assert foo.environment == expected
 
 
 def test_hydrate_description_from_adf():

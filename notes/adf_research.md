@@ -43,3 +43,20 @@ Script: `scripts/probe_adf_system_fields.py` pinned the system-field shapes
   module from `stint` (`stint.adf.doc(...)`).
 - System text fields (description/environment) and TextAreaField accept
   a raw ADF dict passthrough on Cloud writes (str still wraps).
+
+## Read fidelity (GH #81, 0.31.0)
+
+Same tenant; verdicts derive from the same probe runs plus unit tests:
+
+- The structured nodes above are the read path's coverage list:
+  headings render `#`-prefixed, bullet/ordered lists with `-`/`N.`
+  markers and 2-space nesting indents, code blocks as raw content,
+  blockquote lines `>`-prefixed, table rows joined with ` | `,
+  mention/status/emoji/inlineCard render their text/url attrs.
+- Link marks render `text (href)`; bold/italic/code/strike render inner
+  text (mark styling is intentionally not reconstructed).
+- `hydrate()` no longer carries its own parser: both the system-field
+  path (description/environment) and TextAreaField custom fields call
+  `stint.query.adf.parse_text` (the #82-era duplicate is gone).
+- Raw escape hatch: `session.get_raw(key)` (sync + async) returns the
+  untouched issue JSON, so the original ADF document stays reachable.

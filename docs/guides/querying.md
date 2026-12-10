@@ -258,6 +258,8 @@ bug.description = adf.doc(
 
 Marks available: `adf.bold`, `adf.italic`, `adf.code`, `adf.strike`, `adf.link`; blocks: `adf.paragraph`, `adf.heading`, `adf.bullet_list`, `adf.ordered_list`, `adf.code_block`. Comments accept the same: a `str` body wraps to ADF on Cloud, a `dict` body is sent as raw ADF.
 
+Reading rich content back: `adf.parse_text` flattens to plain text (headings get `#` prefixes, list items get `-`/`1.` markers, table rows join with ` | `, links render as `text (href)`), so the model's `str` attributes stay comparable for read-modify-write. When the flattening is not enough — original ADF nodes, changelog, plugin fields — `session.get_raw(key)` returns the untouched issue JSON.
+
 A runnable ADF walkthrough lives in [`examples/adf/`](https://github.com/curtis-turner/stint/tree/main/examples/adf), including round-tripping generated ADF JSON.
 
 ## Sync vs async
@@ -266,6 +268,7 @@ A runnable ADF walkthrough lives in [`examples/adf/`](https://github.com/curtis-
 |---|---|---|
 | Query | `session.scalars(select(Bug).where(...))` | `await session.scalars(...)` |
 | `get` | `session.get(Bug, key)` | `await session.get(...)` |
+| `get_raw` | `session.get_raw(key)` | `await session.get_raw(...)` |
 | `add` / `delete` | same | same |
 | `commit` | `session.commit()` | `await session.commit()` |
 | Context manager | `with` | `async with` |

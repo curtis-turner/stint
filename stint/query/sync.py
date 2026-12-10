@@ -26,7 +26,7 @@ AsyncSession directly.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from stint.query.session import AsyncSession, CommitResult
 
@@ -88,6 +88,16 @@ class Session:
     # ── Reads ────────────────────────────────────────────────────────
     def get(self, model: type[M], key: str) -> M | None:
         return self._loop.run_until_complete(self._async.get(model, key))
+
+    def get_raw(self, key: str) -> dict[str, Any]:
+        """Fetch the raw issue JSON (all fields), bypassing model hydration.
+
+        Escape hatch for shapes the typed models flatten — e.g. the
+        original ADF document behind ``description``/``environment``
+        (``issue["fields"]["description"]``), changelog, or plugin fields.
+        The typed path: ``get(Model, key)``.
+        """
+        return self._loop.run_until_complete(self._async.get_raw(key))
 
     def scalars(self, stmt: Select[M]) -> list[M]:
         return self._loop.run_until_complete(self._async.scalars(stmt))
