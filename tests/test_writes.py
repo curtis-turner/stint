@@ -21,7 +21,7 @@ from stint import (
 from stint.engine import Engine
 from stint.exceptions import ConfigurationError
 from stint.query.adf import wrap_plain_text
-from stint.query.hydrate import hydrate
+from stint.query.hydrate import field_keys_for_model, hydrate
 from stint.query.payload import (
     build_fields_payload,
     build_insert_payload,
@@ -114,6 +114,75 @@ def test_payload_reporter_account_id():
     bug = p.Bug(summary="x", reporter="acc-123", severity="S1")
     fields = build_fields_payload(bug, state)
     assert fields["reporter"] == {"accountId": "acc-123"}
+
+
+# ── List-of-name system fields: components / fixVersions (GH #79) ────
+
+
+class ListFieldsIT(IssueType):
+    __alias__ = "list_fields_it"
+    summary: str
+    components: list[str] | None = None
+    fix_versions: list[str] | None = None
+    versions: list[str] | None = None
+    affects_versions: list[str] | None = None
+    labels: list[str] | None = None
+
+
+def test_payload_list_of_name_system_fields():
+    """components/fixVersions/versions/affectsVersions emit [{"name": ...}]
+    objects; a bare list of strings 400s on the wire (live-verified,
+    scripts/probe_system_list_fields.py). Labels stays a bare list. Attrs
+    are snake_case; the wire keys are Jira's camelCase ids."""
+    instance = ListFieldsIT(
+        summary="x",
+        components=["backend"],
+        fix_versions=["1.0"],
+        versions=["2.0"],
+        affects_versions=["0.9"],
+        labels=["a", "b"],
+    )
+    fields = build_fields_payload(instance, _platform_state())
+    assert fields["components"] == [{"name": "backend"}]
+    assert fields["fixVersions"] == [{"name": "1.0"}]  # camelCase wire id
+    assert fields["versions"] == [{"name": "2.0"}]
+    assert fields["affectsVersions"] == [{"name": "0.9"}]
+    assert fields["labels"] == ["a", "b"]  # bare list, no {"name"} wrap
+
+
+def test_payload_single_string_list_field_wraps_to_object():
+    """A single string value for a list-of-name field emits one object
+    (defensive leniency — Pydantic list[str] attrs reject bare strings at
+    construction, so this path is model_construct-only)."""
+    instance = ListFieldsIT.model_construct(summary="x", fix_versions="1.0")
+    fields = build_fields_payload(instance, _platform_state())
+    assert fields["fixVersions"] == [{"name": "1.0"}]
+
+
+def test_hydrate_list_of_name_system_fields():
+    """components/fixVersions answer as lists of objects; hydrate stores the
+    names. camelCase ids are looked up from snake_case attrs."""
+    issue = {
+        "key": "PLAT-1",
+        "fields": {
+            "summary": "x",
+            "components": [{"self": "https://x", "id": "10002", "name": "10000"}],
+            "fixVersions": [{"self": "https://x", "id": "10020", "name": "1.0"}],
+            "labels": ["probe-orig-label"],
+        },
+    }
+    back = hydrate(ListFieldsIT, issue, _platform_state())
+    assert back.components == ["10000"]
+    assert back.fix_versions == ["1.0"]
+    assert back.labels == ["probe-orig-label"]
+
+
+def test_field_keys_uses_wire_names():
+    """The ?fields= request uses Jira's real (camelCase) ids."""
+    keys = field_keys_for_model(ListFieldsIT, _platform_state())
+    assert "fixVersions" in keys
+    assert "affectsVersions" in keys
+    assert "components" in keys
 
 
 def test_payload_description_wrapped_in_adf():

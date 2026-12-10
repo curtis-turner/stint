@@ -159,6 +159,10 @@ async def _check_createmeta_only(
                 f"{report.project}'s createmeta (gone from the project, or Create issues permission lost)"
             )
             continue
+        # createmeta answers Jira's real field ids ("fixVersions"); the
+        # reference space is lowercase (jira_system_field_id). Compare
+        # case-folded so camelCase ids match their lowercase attrs.
+        meta_ids = {jira_system_field_id(f) for f in meta_fields}
         for attr_name, field_info in it.model_fields.items():
             if attr_name == "key" or attr_name in _CREATE_EXEMPT:
                 continue
@@ -174,7 +178,8 @@ async def _check_createmeta_only(
                     )
                     continue
                 field_id = mapping.id
-            if field_id not in meta_fields:
+            missing = field_id not in meta_ids if cf is None else field_id not in meta_fields
+            if missing:
                 report.errors.append(
                     f"{label}.{attr_name}: field "
                     f"{cf.alias if cf is not None else attr_name!r} ({field_id}) "
@@ -873,13 +878,16 @@ def _check_issuetype(
     if meta_fields is None:
         report.errors.append(f"{label}: no create screen for this issuetype on project {report.project}")
         return
+    # createmeta answers Jira's real field ids ("fixVersions"); the
+    # reference space is lowercase. Compare case-folded.
+    meta_ids = {jira_system_field_id(f) for f in meta_fields}
 
     for attr_name, field_info in it.model_fields.items():
         if attr_name == "key" or attr_name in _CREATE_EXEMPT:
             continue
         cf = next((m for m in field_info.metadata if isinstance(m, CustomField)), None)
         if cf is None:
-            if attr_name not in meta_fields:
+            if jira_system_field_id(attr_name) not in meta_ids:
                 report.errors.append(
                     f"{label}.{attr_name}: system field {attr_name!r} is not on the create screen for this issuetype"
                 )

@@ -82,6 +82,30 @@ deletes its children first, which Jira requires. Team-managed (TMP)
 projects do not support cascading select — the TMP write surface rejects
 the type at plan time.
 
+## System fields
+
+Attributes without a `CustomField` in their `Annotated` metadata are Jira
+system fields. Naming and shapes:
+
+- **Python style is snake_case; Jira gets its own ids.** `fix_versions` is
+  sent as (and read from) Jira's `fixVersions`; single-word fields are
+  identical both ways (`summary`, `components`, `duedate`). Both spellings
+  of an attribute normalize to the same field, but snake_case is the
+  convention.
+- **List-of-name fields**: `components`, `fix_versions`, `versions`,
+  `affects_versions` take and return lists of names (`["1.0"]`). stint
+  wraps writes into `{"name": ...}` objects (a bare list of strings 400s,
+  live-verified) and flattens reads down to names.
+- **`labels`** takes and returns a bare list of strings, no wrapping.
+- **ADF text fields**: `description` (and `environment`) wrap plain
+  strings into ADF on write and parse back to text on read; a `dict`
+  value is sent as raw ADF (build it with `stint.adf` helpers).
+- Others: `reporter`/`assignee` take accountIds and emit
+  `{"accountId": ...}`; `priority` takes a name and emits `{"name": ...}`;
+  `duedate` takes a date; `parent` takes an issue key (sub-tasks).
+- Anything else passes through bare — check the create screen in
+  `stint check` catches a misspelling before a real write does.
+
 ## Screens, screen schemes, field configuration
 
 These are company-managed concepts. `Screen` is an ordered list of fields — strings are Jira system field names, `CustomField` instances are your declared fields:
