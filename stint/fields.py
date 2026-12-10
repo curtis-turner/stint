@@ -192,6 +192,42 @@ def jira_system_field_wire_id(ref: str) -> str:
     return _SYSTEM_FIELD_WIRE_NAMES.get(normalized, normalized)
 
 
+def plugin_field_type(jira_type_id: str, *, searcher_key: str = "") -> type[_FieldType]:
+    """Escape hatch for plugin field types without a dedicated marker class
+    (GH #80): sprint, epic link, and third-party app fields.
+
+    Returns a fresh ``_FieldType`` subclass carrying the given ids, so it
+    works anywhere a marker class does (``CustomField(type=...)``, screen
+    ops, reflect/diff type-id comparison). Values pass through BOTH ways
+    with no transformation or validation — the raw Jira wire shape in and
+    out (e.g. sprint values are sprint objects ``{"id": ..., "name": ...}``).
+    Not in the TMP type map, so TMP schemas reject it at plan time.
+
+    Jira Software's built-ins (``gh-sprint``, ``gh-epic-link``) normally
+    already exist as locked fields — declare and ``stint stamp``/``stamp``
+    them so they alias into state instead of creating. Only pass
+    ``searcher_key`` when creating a genuinely new field; omitting it makes
+    the field unsearchable in JQL.
+
+    Examples::
+
+        SprintField = plugin_field_type("com.pyxis.greenhopper.jira:gh-sprint")
+        InsightField = plugin_field_type(
+            "com.riadalabs.jira.plugins.insight:rlabs-customfield-default-object",
+        )
+
+    Only pass ``searcher_key`` when you have verified it for your tenant
+    (e.g. from a field your instance already created) — a wrong key 400s at
+    create time.
+    """
+    name = f"PluginField[{jira_type_id.rsplit(':', 1)[-1]}]"
+    return type(
+        name,
+        (_FieldType,),
+        {"jira_type_id": jira_type_id, "searcher_key": searcher_key, "__module__": __name__},
+    )
+
+
 @dataclass(frozen=False)
 class CustomField:
     """A custom field declaration. Auto-registers with the global registry on creation."""

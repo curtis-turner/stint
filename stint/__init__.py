@@ -55,12 +55,14 @@ from stint.fields import (
     URLField,
     UserField,
     VersionField,
+    plugin_field_type,
 )
 from stint.migrations import Migration, MigrationContext, get_context, load_migrations, op
 from stint.query import AsyncSession, CommitResult, Session, adf, and_, not_, or_, select
 from stint.registry import registry
 from stint.schema import FieldConfiguration, IssueType, Project, Screen, ScreenScheme
 from stint.schema.automation import AutomationRule, AutomationRuleScheme, ControlFieldGuard
+from stint.schema.issuetype import TimeTracking
 from stint.schema.permissions import (
     ApplicationRole,
     Assignee,
@@ -83,7 +85,7 @@ from stint.state import (
 )
 from stint.validate import validate, validate_or_raise
 
-__version__ = "0.34.0"
+__version__ = "0.35.0"
 
 __all__ = [
     "APITokenAuth",
@@ -120,6 +122,8 @@ __all__ = [
     "NotFoundError",
     "NumberField",
     "ProjectPickerField",
+    "TimeTracking",
+    "plugin_field_type",
     "PATAuth",
     "PartialCommitError",
     "PermissionScheme",

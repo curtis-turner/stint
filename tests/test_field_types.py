@@ -519,3 +519,56 @@ def test_cascading_select_literal_not_confused_with_plain_select():
             __alias__ = "sel_bad"
 
             env: Annotated[Literal["A", "B"] | None, cf] = None
+
+
+# ── plugin_field_type escape hatch (GH #80) ───────────────────────────
+
+
+def test_plugin_field_type_carries_ids():
+    from stint import plugin_field_type
+
+    sprint = plugin_field_type("com.pyxis.greenhopper.jira:gh-sprint")
+    assert sprint.jira_type_id == "com.pyxis.greenhopper.jira:gh-sprint"
+    assert sprint.searcher_key == ""
+
+    with_searcher = plugin_field_type("a:b", searcher_key="a:bsearcher")
+    assert with_searcher.searcher_key == "a:bsearcher"
+
+
+def test_plugin_field_create_payload_and_passthrough():
+    from stint import plugin_field_type
+
+    sprint = plugin_field_type("com.pyxis.greenhopper.jira:gh-sprint")
+    cf = CustomField(alias="sprint", name="Sprint", type=sprint)
+    state = _state_with("sprint")
+
+    class SprintIT(IssueType):
+        __alias__ = "sprint_it"
+
+        sprint: Annotated[list[dict] | None, cf] = None
+
+    # write: raw value passthrough (escape hatch = no transformation)
+    fields = build_fields_payload(SprintIT(sprint=[{"id": 34}]), state)
+    assert fields["customfield_10099"] == [{"id": 34}]
+
+    # read: raw wire shape passthrough
+    raw = {"key": "P-1", "fields": {"customfield_10099": [{"id": 34, "name": "Sprint 3"}]}}
+    back = hydrate(SprintIT, raw, state)
+    assert back.sprint == [{"id": 34, "name": "Sprint 3"}]
+
+
+def test_plugin_field_rejects_options():
+    from stint import plugin_field_type
+
+    sprint = plugin_field_type("com.pyxis.greenhopper.jira:gh-sprint")
+    with pytest.raises(ValueError, match="options only valid for select-style types"):
+        CustomField(alias="sprint", name="Sprint", type=sprint, options=["S1"])
+
+
+def test_plugin_field_rejected_on_tmp_at_plan_time():
+    from stint import plugin_field_type
+    from stint.dialects.jira.tmp.types import TmpFieldTypeError, tmp_type_key_for
+
+    sprint = plugin_field_type("com.pyxis.greenhopper.jira:gh-sprint")
+    with pytest.raises(TmpFieldTypeError):
+        tmp_type_key_for(sprint)

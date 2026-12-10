@@ -28,6 +28,24 @@ if typing.TYPE_CHECKING:
 _SELECT_FIELD_TYPES: tuple[type, ...] = (SelectField, MultiSelectField, RadioButtonsField, CheckboxesField)
 
 
+class TimeTracking(BaseModel):
+    """Value type for the ``timetracking`` system field (GH #80).
+
+    Attribute: ``time_tracking: TimeTracking | None`` (or ``timetracking`` —
+    both normalize to the same system field). ``original_estimate`` /
+    ``remaining_estimate`` are Jira estimate strings ("30m", "1h 30m").
+    Writes emit only the set fields (``{"timetracking": {"originalEstimate":
+    ...}}``); a deliberate clear (dirty None on update) emits ``{}`` —
+    Jira rejects ``null`` ("Time tracking is required", live-verified).
+    Reads hydrate Jira's derived object (which also carries ``*Seconds``);
+    note ``remaining_estimate`` is Jira-derived when unset — clearing it
+    re-derives from ``original_estimate`` on the next read.
+    """
+
+    original_estimate: str | None = None
+    remaining_estimate: str | None = None
+
+
 class IssueTypeMeta(StintMeta):
     """Validates and registers IssueType subclasses after dunders are reattached."""
 

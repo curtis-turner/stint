@@ -16,6 +16,7 @@ from stint import (
     PATAuth,
     StateFile,
     TextAreaField,
+    TimeTracking,
     create_engine,
 )
 from stint.engine import Engine
@@ -1009,3 +1010,52 @@ async def test_commit_clears_pending_inserts_and_deletes():
             await engine.close()
     assert session._pending_inserts == []
     assert session._pending_deletes == []
+
+
+# ── timetracking system field (GH #80) ────────────────────────────────
+
+
+class TrackingIT(IssueType):
+    __alias__ = "tracking_it"
+    summary: str
+    time_tracking: TimeTracking | None = None
+
+
+def test_payload_timetracking_emits_estimate_object():
+    instance = TrackingIT(summary="x", time_tracking=TimeTracking(original_estimate="30m"))
+    fields = build_fields_payload(instance, _platform_state())
+    assert fields["timetracking"] == {"originalEstimate": "30m"}
+
+
+def test_payload_timetracking_both_fields_and_clear():
+    both = TrackingIT(summary="x", time_tracking=TimeTracking(original_estimate="1h", remaining_estimate="30m"))
+    fields = build_fields_payload(both, _platform_state())
+    assert fields["timetracking"] == {"originalEstimate": "1h", "remainingEstimate": "30m"}
+
+    # Deliberate clear (dirty None on update): {} — Jira rejects null
+    # ("Time tracking is required", live-verified).
+    cleared = TrackingIT.model_construct(summary="x", time_tracking=None)
+    fields = build_update_payload(cleared, _platform_state(), dirty={"time_tracking"})
+    assert fields["fields"]["timetracking"] == {}
+
+
+def test_hydrate_timetracking():
+    issue = {
+        "key": "PLAT-1",
+        "fields": {
+            "summary": "x",
+            "timetracking": {
+                "originalEstimate": "30m",
+                "remainingEstimate": "30m",
+                "originalEstimateSeconds": 1800,
+                "remainingEstimateSeconds": 1800,
+            },
+        },
+    }
+    back = hydrate(TrackingIT, issue, _platform_state())
+    assert back.time_tracking == TimeTracking(original_estimate="30m", remaining_estimate="30m")
+
+    # {} = nothing set -> None (keeps read-modify-write baselines stable)
+    empty = {"key": "PLAT-1", "fields": {"summary": "x", "timetracking": {}}}
+    back = hydrate(TrackingIT, empty, _platform_state())
+    assert back.time_tracking is None

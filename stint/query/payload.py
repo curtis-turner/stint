@@ -340,6 +340,25 @@ def _emit_system_field(attr_name: str, value: Any) -> tuple[str, Any]:
         the camelCase ids; a bare list of strings 400s).
     """
     wire = jira_system_field_wire_id(attr_name)
+    if attr_name == "timetracking" or jira_system_field_id(attr_name) == "timetracking":
+        # Live-verified (notes/security_timetracking_research.md): Jira takes
+        # {"originalEstimate": "30m", "remainingEstimate": ...} and derives
+        # the seconds. A bare string would pass through and 400; a dict is
+        # taken as the estimate object as-is. Deliberate clear (dirty None
+        # on update) emits {} -- Jira rejects null ("Time tracking is
+        # required").
+        if value is None:
+            return wire, {}
+        if isinstance(value, dict):
+            return wire, value
+        return wire, {
+            k: v
+            for k, v in (
+                ("originalEstimate", value.original_estimate),
+                ("remainingEstimate", value.remaining_estimate),
+            )
+            if v is not None
+        }
     if value is None:
         return wire, None
     if attr_name == "parent":
