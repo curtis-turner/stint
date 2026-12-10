@@ -296,12 +296,16 @@ stint validate   Run schema-level checks on a Python schema module.
 ## State files
 
 Each env has a state file (`state/<env>.yaml`) mapping schema aliases to Jira
-object IDs, plus the current migration revision. **Commit it.** It is the
-shared source of truth for a tenant, and it is not sensitive: it holds object
-IDs, the tenant URL, and a revision pointer — no credentials, tokens, issue
-data, or PII. Secrets stay in environment variables (`STINT_TOKEN` /
-`STINT_USER`); they never touch the state file. This is unlike Terraform state,
-which can embed secrets and warrants an encrypted backend.
+object IDs, plus the current migration revision. **Keep it out of git.** The
+file holds no credentials or tokens, but it does carry your tenant URL and
+your object-ID/name mappings — tenant-identifying values you probably do not
+want in a shared or public repository. Store it somewhere private and
+consistent — a private repo, a shared drive, a CI artifact — the same path
+wherever your applies run. Secrets stay in environment variables
+(`STINT_TOKEN` / `STINT_USER`); they never touch the state file. This is
+unlike Terraform state, which can embed secrets and warrants an encrypted
+backend — stint's need is tenant-privacy, and a built-in state-management
+solution is planned.
 
 - **Rebuildable.** Lose or corrupt a state file and `stint stamp` reflects the
   tenant and reconstructs the ID mapping by name/key. Only the revision pointer
@@ -311,8 +315,10 @@ which can embed secrets and warrants an encrypted backend.
   teammates or CI on different machines.
 - **Coordinate writers.** Two people running `upgrade` against the same tenant
   at once can double-apply ops and diverge the state file. The simplest safe
-  pattern is to **apply from CI on `main`**, so applies serialize and the
-  committed state stays canonical. Cross-machine locking is tracked in #12.
+  pattern is to **apply from one place** — a pipeline or one designated
+  machine — so applies serialize, with the state file injected into that
+  runner from private storage rather than the repo. Cross-machine locking is
+  tracked in #12.
 
 ## Caveats
 

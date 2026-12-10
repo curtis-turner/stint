@@ -141,6 +141,6 @@ Jira's admin APIs have real constraints, and stint is honest about them:
 
 - **No transactions.** Jira admin REST has no transactional boundaries; a batch can partially commit. stint raises [`PartialCommitError`](api/query.md) naming each failed operation, and successful work is **not** rolled back.
 - **Drift is not auto-reverted.** Changes made outside stint (or another deployment tool) are detected as diffs, not undone.
-- **State files are meant to be committed.** They contain alias → id maps and the current revision — no secrets. Credentials come from `STINT_USER` / `STINT_TOKEN` or environment files.
+- **State files stay out of git.** They contain alias → id maps and the current revision — no secrets, but tenant-identifying values; keep them in private storage (a built-in state backend is planned). Credentials come from `STINT_USER` / `STINT_TOKEN` or environment files.
 
 See the [quick start](guides/quick-start.md) for a full end-to-end walkthrough.

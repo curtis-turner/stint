@@ -161,7 +161,9 @@ $ stint upgrade --state state/dev.yaml --env dev
 
 `upgrade` executes pending migrations in revision order. Operations are
 idempotent: they resolve objects through the state file's alias → id maps,
-so re-runs converge. State files contain **no secrets** — commit them.
+so re-runs converge. State files contain **no secrets**, but they do
+identify your tenant — keep them out of git (a private share or CI
+artifact works; a built-in state backend is planned).
 
 ## 5. Query and write issues
 

@@ -93,7 +93,7 @@ This raises `UnsupportedDowngradeError` rather than performing a wrong guess.
 - the current migration revision,
 - reflected snapshot data (`Snapshot`, `ServerInfoSnapshot`, ...).
 
-Environment name (`--env`) plus `--url` / `--auth` flags, or `~/.stint/envs/dev.yaml`, supply the tenant connection. A process-level advisory lock guards concurrent applies on one machine; for CI, run `stint upgrade` from your pipeline so state is written in exactly one place. State files are safe to commit — secrets live only in `STINT_USER` / `STINT_TOKEN`.
+Environment name (`--env`) plus `--url` / `--auth` flags, or `~/.stint/envs/dev.yaml`, supply the tenant connection. A process-level advisory lock guards concurrent applies on one machine; for CI, run `stint upgrade` from your pipeline so state is written in exactly one place — inject the state file into the runner from private storage rather than the repo. State files carry no secrets but do identify your tenant — keep them out of git; secrets live only in `STINT_USER` / `STINT_TOKEN`.
 
 ## Brownfield: populating state from an existing instance
 
