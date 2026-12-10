@@ -18,7 +18,7 @@ Per-field-type rules:
   - Date:          ``"YYYY-MM-DD"``
   - DateTime:      ``"YYYY-MM-DDTHH:MM:SS+00:00"``
   - System fields (summary, reporter, assignee, priority, description,
-    duedate, parent): per-attr
+    environment, duedate, parent): per-attr
 
 The function emits ``fields`` only for attributes the caller asked for via
 ``only=`` (used on UPDATE for dirty fields). For INSERT, the caller passes
@@ -59,7 +59,7 @@ from stint.fields import (
     VersionField,
     _FieldType,
 )
-from stint.query.adf import wrap_plain_text
+from stint.query.adf import SYSTEM_TEXT_FIELDS, wrap_plain_text
 from stint.registry import registry
 from stint.state.file import SimpleMapping
 
@@ -68,11 +68,6 @@ if TYPE_CHECKING:
 
     from stint.fields import CustomField
     from stint.state.file import StateFile
-
-
-# Cloud system text fields that need ADF wrapping. ``description`` is the
-# main one; comments and worklog bodies also, but those aren't issue fields.
-_CLOUD_ADF_SYSTEM_FIELDS = {"description"}
 
 
 def build_fields_payload(
@@ -349,7 +344,8 @@ def _emit_system_field(
     Most system fields share the attribute name (summary, description, priority,
     reporter, assignee). A few need transformation:
       - None values pass through as null (deliberate clear on update).
-      - description on Cloud: wrap in ADF.
+      - description/environment on Cloud: wrap in ADF (adf.SYSTEM_TEXT_FIELDS)
+        -- a bare string 400s "Operation value must be an Atlassian Document".
       - reporter/assignee: {"accountId":...} on Cloud; {"name":...} is the
         legacy fallback.
       - priority: {"name": "High"}.
@@ -361,7 +357,7 @@ def _emit_system_field(
         # DC both), never a bare string. Hydrate() reads fields.parent.key
         # back (hydrate._coerce_system_field).
         return attr_name, {"key": str(value)}
-    if attr_name == "description" and is_cloud:
+    if is_cloud and attr_name in SYSTEM_TEXT_FIELDS:
         return attr_name, wrap_plain_text(str(value))
     if attr_name in ("reporter", "assignee", "creator"):
         if is_cloud:

@@ -22,6 +22,7 @@ class Foo(IssueType):
     # System fields
     summary: str
     description: str | None = None
+    environment: str | None = None
 
 
 # --- Project ---------------------------------------------------------------

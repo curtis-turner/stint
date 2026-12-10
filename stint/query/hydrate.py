@@ -35,6 +35,7 @@ from stint.fields import (
     VersionField,
     _FieldType,
 )
+from stint.query.adf import SYSTEM_TEXT_FIELDS
 
 if TYPE_CHECKING:
     from stint.fields import CustomField
@@ -132,8 +133,9 @@ def _coerce_system_field(attr_name: str, raw: Any) -> Any:
     if raw is None:
         return None
     if isinstance(raw, dict):
-        # Special case: description may be an ADF document
-        if attr_name == "description":
+        # description/environment are ADF documents on Cloud (see
+        # adf.SYSTEM_TEXT_FIELDS)
+        if attr_name in SYSTEM_TEXT_FIELDS:
             return _parse_adf_to_text(raw)
         # Sub-task parent: fields.parent is {"id": ..., "key": "PROJ-123",
         # "fields": {...}} — the attribute stores the parent issue key.
