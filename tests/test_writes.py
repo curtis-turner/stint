@@ -101,24 +101,22 @@ def test_payload_select_field_emitted_as_value_object():
         reporter="alice",
         severity="S2",
     )
-    fields = build_fields_payload(bug, state, is_cloud=False)
+    fields = build_fields_payload(bug, state)
     assert fields["customfield_10044"] == {"value": "S2"}
     assert fields["summary"] == "boom"
-    assert fields["reporter"] == {"name": "alice"}
+    assert fields["reporter"] == {"accountId": "alice"}
 
 
-def test_payload_reporter_dc_vs_cloud():
+def test_payload_reporter_account_id():
     import examples.company_managed.platform_schema as p
 
     state = _platform_state()
     bug = p.Bug(summary="x", reporter="acc-123", severity="S1")
-    dc = build_fields_payload(bug, state, is_cloud=False)
-    cloud = build_fields_payload(bug, state, is_cloud=True)
-    assert dc["reporter"] == {"name": "acc-123"}
-    assert cloud["reporter"] == {"accountId": "acc-123"}
+    fields = build_fields_payload(bug, state)
+    assert fields["reporter"] == {"accountId": "acc-123"}
 
 
-def test_payload_description_wrapped_in_adf_on_cloud():
+def test_payload_description_wrapped_in_adf():
     import examples.company_managed.platform_schema as p
 
     state = _platform_state()
@@ -128,23 +126,19 @@ def test_payload_description_wrapped_in_adf_on_cloud():
         severity="S1",
         description="multi-line\n\nbody",
     )
-    dc = build_fields_payload(bug, state, is_cloud=False)
-    cloud = build_fields_payload(bug, state, is_cloud=True)
-    assert dc["description"] == "multi-line\n\nbody"  # raw string
-    assert cloud["description"]["type"] == "doc"
-    assert len(cloud["description"]["content"]) == 2  # two paragraphs
+    fields = build_fields_payload(bug, state)
+    assert fields["description"]["type"] == "doc"
+    assert len(fields["description"]["content"]) == 2  # two paragraphs
 
 
-def test_payload_environment_wrapped_in_adf_on_cloud():
+def test_payload_environment_wrapped_in_adf():
     """environment joins description in adf.SYSTEM_TEXT_FIELDS: a bare string
-    write 400s on Cloud with 'Operation value must be an Atlassian Document'
-    (live-verified, GH #77). DC v2 takes the plain string."""
+    write 400s with 'Operation value must be an Atlassian Document'
+    (live-verified, GH #77)."""
     bug = p.Foo(summary="x", environment="probe env")
-    dc = build_fields_payload(bug, _platform_state(), is_cloud=False)
-    cloud = build_fields_payload(bug, _platform_state(), is_cloud=True)
-    assert dc["environment"] == "probe env"  # raw string
-    assert cloud["environment"]["type"] == "doc"
-    assert cloud["environment"]["content"][0]["content"][0]["text"] == "probe env"
+    fields = build_fields_payload(bug, _platform_state())
+    assert fields["environment"]["type"] == "doc"
+    assert fields["environment"]["content"][0]["content"][0]["text"] == "probe env"
 
 
 def test_hydrate_environment_from_adf():
@@ -182,8 +176,8 @@ def test_payload_system_text_field_dict_passthrough():
     )
     bug_str = p.Foo(summary="x", environment="plain")
     bug_dict = p.Foo(summary="x", environment=rich)
-    cloud_str = build_fields_payload(bug_str, _platform_state(), is_cloud=True)
-    cloud_dict = build_fields_payload(bug_dict, _platform_state(), is_cloud=True)
+    cloud_str = build_fields_payload(bug_str, _platform_state())
+    cloud_dict = build_fields_payload(bug_dict, _platform_state())
     assert cloud_str["environment"]["type"] == "doc"  # wrapped
     assert cloud_dict["environment"] == rich  # passthrough, untouched
 
@@ -195,7 +189,7 @@ def test_payload_omits_unset_optionals():
 
     state = _platform_state()
     bug = p.Bug(summary="x", reporter="alice", severity="S1")
-    fields = build_fields_payload(bug, state, is_cloud=False)
+    fields = build_fields_payload(bug, state)
     assert "assignee" not in fields
     assert "description" not in fields
 
@@ -208,7 +202,6 @@ def test_payload_only_filter_for_update():
     fields = build_fields_payload(
         bug,
         state,
-        is_cloud=False,
         only={"severity"},
     )
     assert set(fields) == {"customfield_10044"}
@@ -221,7 +214,7 @@ def test_payload_unmapped_custom_field_raises():
     state.issuetypes["bug"] = SimpleMapping(id="10010")
     bug = p.Bug(summary="x", reporter="alice", severity="S1")
     with pytest.raises(ConfigurationError) as e:
-        build_fields_payload(bug, state, is_cloud=False)
+        build_fields_payload(bug, state)
     assert "bug_severity" in str(e.value)
 
 
@@ -245,7 +238,7 @@ def test_payload_attr_shadowing_declared_custom_field_raises():
     state = _platform_state()
     bug = ShadowBug(test_text_field="boom")
     with pytest.raises(ConfigurationError) as e:
-        build_fields_payload(bug, state, is_cloud=False)
+        build_fields_payload(bug, state)
     assert "test_text_field" in str(e.value)
     assert "Annotated" in str(e.value)
     assert "TestTextField" in str(e.value)  # the declaration it shadows
@@ -269,7 +262,7 @@ def test_payload_attr_self_shadowing_declaration_raises_with_rename_hint():
     state = _platform_state()
     bug = SelfShadowBug(test_text_field="boom")
     with pytest.raises(ConfigurationError) as e:
-        build_fields_payload(bug, state, is_cloud=False)
+        build_fields_payload(bug, state)
     message = str(e.value)
     assert "resolves to None" in message
     assert "Rename the" in message
@@ -281,7 +274,7 @@ def test_insert_payload_includes_project_and_issuetype():
 
     state = _platform_state()
     bug = p.Bug(summary="x", reporter="alice", severity="S1")
-    body = build_insert_payload(bug, state, is_cloud=False, project_key="SEC")
+    body = build_insert_payload(bug, state, project_key="SEC")
     assert body["fields"]["project"] == {"key": "SEC"}
     assert body["fields"]["issuetype"] == {"id": "10010"}
 
@@ -296,12 +289,12 @@ def test_insert_payload_strips_reporter():
 
     state = _platform_state()
     bug = p.Bug(summary="x", reporter="5b10ac8b86e24b0016d46e0f", severity="S1")
-    body = build_insert_payload(bug, state, is_cloud=True, project_key="SEC")
+    body = build_insert_payload(bug, state, project_key="SEC")
     assert "reporter" not in body["fields"]
     # The attribute survives on the instance (hydration path fills it on read):
     assert bug.reporter == "5b10ac8b86e24b0016d46e0f"
     # Update payloads keep it: PUT /issue accepts reporter reassignment.
-    body = build_update_payload(bug, state, is_cloud=True, dirty={"reporter"})
+    body = build_update_payload(bug, state, dirty={"reporter"})
     assert body["fields"]["reporter"] == {"accountId": "5b10ac8b86e24b0016d46e0f"}
 
 
@@ -310,7 +303,7 @@ def test_update_payload_only_dirty_fields():
 
     state = _platform_state()
     bug = p.Bug(summary="x", reporter="alice", severity="S2")
-    body = build_update_payload(bug, state, is_cloud=False, dirty={"severity"})
+    body = build_update_payload(bug, state, dirty={"severity"})
     assert set(body["fields"]) == {"customfield_10044"}
 
 
@@ -323,7 +316,7 @@ def test_update_payload_emits_null_for_deliberate_clear():
     state = _platform_state()
     bug = p.Bug(summary="x", reporter="alice", severity="S1", assignee="acc-1")
     bug.assignee = None
-    body = build_update_payload(bug, state, is_cloud=False, dirty={"assignee"})
+    body = build_update_payload(bug, state, dirty={"assignee"})
     assert body["fields"] == {"assignee": None}
 
 
@@ -336,7 +329,7 @@ def test_update_payload_null_for_optional_custom_field_clear():
     )
     bug = p.Bug(summary="x", reporter="alice", severity="S1", root_cause="cache")
     bug.root_cause = None
-    body = build_update_payload(bug, state, is_cloud=True, dirty={"root_cause"})
+    body = build_update_payload(bug, state, dirty={"root_cause"})
     assert body["fields"] == {"customfield_10045": None}
 
 
@@ -379,7 +372,7 @@ def test_insert_payload_sends_duedate_isoformat():
     model = _workitem_model()
     state = _workitem_state()
     item = model(summary="x", duedate=date(2026, 12, 1))
-    body = build_insert_payload(item, state, is_cloud=True, project_key="SEC")
+    body = build_insert_payload(item, state, project_key="SEC")
     assert body["fields"]["duedate"] == "2026-12-01"
 
 
@@ -390,7 +383,7 @@ def test_update_payload_clears_duedate_with_null():
     state = _workitem_state()
     item = model(summary="x", duedate=date(2026, 12, 1), key="PLAT-1")
     item.duedate = None
-    body = build_update_payload(item, state, is_cloud=True, dirty={"duedate"})
+    body = build_update_payload(item, state, dirty={"duedate"})
     assert body["fields"] == {"duedate": None}
 
 
@@ -407,7 +400,7 @@ def test_insert_payload_wraps_parent_key():
     model = _workitem_model()
     state = _workitem_state()
     item = model(summary="x", parent="PLAT-9")
-    body = build_insert_payload(item, state, is_cloud=True, project_key="SEC")
+    body = build_insert_payload(item, state, project_key="SEC")
     assert body["fields"]["parent"] == {"key": "PLAT-9"}
 
 
@@ -417,7 +410,7 @@ def test_update_payload_wraps_parent_key():
     state = _workitem_state()
     item = model(summary="x", parent="PLAT-1", key="PLAT-2")
     item.parent = "PLAT-10"
-    body = build_update_payload(item, state, is_cloud=True, dirty={"parent"})
+    body = build_update_payload(item, state, dirty={"parent"})
     assert body["fields"] == {"parent": {"key": "PLAT-10"}}
 
 
@@ -447,7 +440,7 @@ def test_subtask_insert_without_parent_raises_before_request():
     state.issuetypes["followup"] = SimpleMapping(id="10011")
     subtask = FollowUp(summary="x")
     with pytest.raises(ConfigurationError) as e:
-        build_insert_payload(subtask, state, is_cloud=True, project_key="SEC")
+        build_insert_payload(subtask, state, project_key="SEC")
     message = str(e.value)
     assert "parent" in message
     assert "__subtask__" in message
@@ -463,7 +456,7 @@ def test_subtask_insert_with_parent_passes_guard():
     state = _workitem_state()
     state.issuetypes["followup"] = SimpleMapping(id="10011")
     subtask = FollowUp(summary="x", parent="PLAT-9")
-    body = build_insert_payload(subtask, state, is_cloud=True, project_key="SEC")
+    body = build_insert_payload(subtask, state, project_key="SEC")
     assert body["fields"]["parent"] == {"key": "PLAT-9"}
 
 
@@ -475,7 +468,7 @@ def test_non_subtask_type_has_no_parent_guard():
     state = _platform_state()
     bug = p.Bug(summary="x", reporter="alice", severity="S1")
     assert p.Bug.__subtask__ is False
-    body = build_insert_payload(bug, state, is_cloud=True, project_key="SEC")
+    body = build_insert_payload(bug, state, project_key="SEC")
     assert "parent" not in body["fields"]
 
 
@@ -834,24 +827,21 @@ def _textarea_state() -> StateFile:
     return state
 
 
-def test_payload_textarea_wrapped_in_adf_on_cloud():
-    """Cloud v3 answers 400 "Operation value must be an Atlassian Document"
-    for a bare string in a multi-line text custom field; it takes ADF, the
-    same way the system description does. v2 / Data Center keeps the plain
-    string (live tenant, 2026-11)."""
+def test_payload_textarea_wrapped_in_adf():
+    """A bare string in a multi-line text custom field 400s "Operation value
+    must be an Atlassian Document"; it takes ADF, the same way the system
+    description does (live tenant, 2026-11)."""
     doc = Doc(summary="x", notes="line one\n\nline two")
-    dc = build_fields_payload(doc, _textarea_state(), is_cloud=False)
-    cloud = build_fields_payload(doc, _textarea_state(), is_cloud=True)
-    assert dc["customfield_10050"] == "line one\n\nline two"
-    assert cloud["customfield_10050"]["type"] == "doc"
-    assert len(cloud["customfield_10050"]["content"]) == 2
+    fields = build_fields_payload(doc, _textarea_state())
+    assert fields["customfield_10050"]["type"] == "doc"
+    assert len(fields["customfield_10050"]["content"]) == 2
 
 
-def test_payload_textarea_passes_raw_adf_through_on_cloud():
+def test_payload_textarea_passes_raw_adf_through():
     """A value already shaped as ADF is sent as-is, like dict comment bodies."""
     doc = Doc.model_construct(summary="x", notes={"type": "doc", "version": 1, "content": []})
-    cloud = build_fields_payload(doc, _textarea_state(), is_cloud=True)
-    assert cloud["customfield_10050"] == {"type": "doc", "version": 1, "content": []}
+    fields = build_fields_payload(doc, _textarea_state())
+    assert fields["customfield_10050"] == {"type": "doc", "version": 1, "content": []}
 
 
 def test_hydrate_textarea_parses_adf_back_to_plain_text():

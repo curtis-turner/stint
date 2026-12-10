@@ -4,6 +4,21 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.0] - 2026-12-10
+
+### Removed
+
+- **Vestigial Data Center (v2) wire branches** — Jira DC was already out of
+  scope (docs) and the engine only ever registers `jira_cloud`; the
+  unreachable `is_cloud=False` paths stayed alive only through tests.
+  `build_fields_payload` / `build_insert_payload` / `build_update_payload`
+  (and the internal `_emit_*` helpers) no longer take `is_cloud`:
+  user-typed values always emit `{"accountId": ...}`, TextAreaField and
+  the `description`/`environment` system fields always ADF-wrap (dict
+  values still pass through as raw ADF). Read-side coercion keeps
+  tolerating `{"name": ...}` objects it sees in the wild. Calls that
+  passed `is_cloud=...` need the argument removed (0.32.0-era call sites).
+
 ## [0.32.0] - 2026-12-10
 
 ### Added

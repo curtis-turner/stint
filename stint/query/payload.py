@@ -1,19 +1,22 @@
 """Construct Jira `{"fields": ...}` payloads from Pydantic model instances.
 
+Cloud-only wire shapes (the DC/v2 branches were removed — the engine only
+ever registers ``jira_cloud``).
+
 Per-field-type rules:
   - Text / URL / ReadOnly: bare string
-  - TextArea: bare string on v2 / Data Center; ADF document on Cloud (a dict
-    value passes through as raw ADF), like the system ``description``
+  - TextArea: ADF document (a dict value passes through as raw ADF),
+    like the system ``description``
   - Select / RadioButtons: ``{"value": "S1"}``
   - MultiSelect / Checkboxes: ``[{"value": "S1"}, ...]``
   - Labels:        bare list of strings, no ``value`` wrapping: ``["a", "b"]``
-  - User:          ``{"accountId": "..."}`` on Jira Cloud; ``name`` is the
-                   legacy fallback
+  - User:          ``{"accountId": "..."}``
   - MultiUser:     list of the same shape
   - Version:       ``{"name": "1.0"}``
   - MultiVersion:  ``[{"name": "1.0"}, ...]``
   - Group:         ``{"name": "jira-admins"}``
   - MultiGroup:    ``[{"name": "jira-admins"}, ...]``
+  - ProjectPicker: ``{"key": "KEY"}``
   - Number:        bare number
   - Date:          ``"YYYY-MM-DD"``
   - DateTime:      ``"YYYY-MM-DDTHH:MM:SS+00:00"``
@@ -75,7 +78,6 @@ def build_fields_payload(
     instance: BaseModel,
     state: StateFile,
     *,
-    is_cloud: bool,
     only: set[str] | None = None,
 ) -> dict[str, Any]:
     """Return the ``fields`` mapping. Caller wraps as ``{"fields": ...}``.
@@ -106,7 +108,7 @@ def build_fields_payload(
         cf = _custom_field_meta(field_info)
         if cf is None:
             _raise_on_shadows_declared_custom_field(model, attr_name, field_info)
-            key, val = _emit_system_field(attr_name, value, is_cloud=is_cloud)
+            key, val = _emit_system_field(attr_name, value)
             payload[key] = val
             continue
         mapping = state.custom_fields.get(cf.alias)
@@ -115,7 +117,7 @@ def build_fields_payload(
                 f"build_fields_payload: custom-field alias {cf.alias!r} "
                 f"is not in state. Run `stint stamp` or `stint upgrade` first."
             )
-        payload[mapping.id] = _emit_custom_field(cf.type, value, is_cloud=is_cloud)
+        payload[mapping.id] = _emit_custom_field(cf.type, value)
     return payload
 
 
@@ -173,7 +175,6 @@ def build_insert_payload(
     instance: BaseModel,
     state: StateFile,
     *,
-    is_cloud: bool,
     project_key: str,
 ) -> dict[str, Any]:
     """Build the full POST /issue body. Pulls project + issuetype ids from state.
@@ -186,7 +187,7 @@ def build_insert_payload(
     read back, and UPDATE payloads (PUT) accept real reporter changes.
     """
     model = type(instance)
-    fields = build_fields_payload(instance, state, is_cloud=is_cloud)
+    fields = build_fields_payload(instance, state)
     fields.pop("reporter", None)
 
     # Sub-task guard: fail in-payload, before the request. A parentless
@@ -230,18 +231,10 @@ def build_update_payload(
     instance: BaseModel,
     state: StateFile,
     *,
-    is_cloud: bool,
     dirty: set[str],
 ) -> dict[str, Any]:
     """Build a PUT /issue/{key} body with only the dirty fields."""
-    return {
-        "fields": build_fields_payload(
-            instance,
-            state,
-            is_cloud=is_cloud,
-            only=dirty,
-        )
-    }
+    return {"fields": build_fields_payload(instance, state, only=dirty)}
 
 
 # ── Internal: per-type emission ──────────────────────────────────────
@@ -254,12 +247,7 @@ def _custom_field_meta(field_info: Any) -> CustomField | None:
     )
 
 
-def _emit_custom_field(
-    field_type: type[_FieldType],
-    value: Any,
-    *,
-    is_cloud: bool,
-) -> Any:
+def _emit_custom_field(field_type: type[_FieldType], value: Any) -> Any:
     if value is None:
         # Null clears the field server-side; never wrap None in a shape
         # ({"value": "None"}, {"accountId": "None"}, ...).
@@ -289,11 +277,10 @@ def _emit_custom_field(
             return [str(v) for v in value]
         return [str(value)]
     if field_type is UserField:
-        return {"accountId": str(value)} if is_cloud else {"name": str(value)}
+        return {"accountId": str(value)}
     if field_type is MultiUserField:
         values = value if isinstance(value, (list, tuple)) else [value]
-        key = "accountId" if is_cloud else "name"
-        return [{key: str(v)} for v in values]
+        return [{"accountId": str(v)} for v in values]
     if field_type is VersionField:
         return {"name": str(value)}
     if field_type is MultiVersionField:
@@ -308,8 +295,7 @@ def _emit_custom_field(
         return [{"name": str(value)}]
     if field_type is ProjectPickerField:
         # Live-verified on Cloud: {"key": KEY} is accepted; {"value": KEY}
-        # and a bare string 400 ("Specify a valid 'id' or 'key'"). The DC v2
-        # shape is unverified (no live DC tenant; same caveat as #4).
+        # and a bare string 400 ("Specify a valid 'id' or 'key'").
         return {"key": str(value)}
     if field_type is DateField:
         if isinstance(value, datetime):
@@ -326,53 +312,42 @@ def _emit_custom_field(
     if field_type is TextAreaField:
         # Cloud v3 stores multi-line text custom fields as ADF; a bare
         # string answers 400 "Operation value must be an Atlassian Document".
-        # A dict value is taken as raw ADF and sent as-is. v2 / Data Center
-        # takes the plain string.
-        if is_cloud:
-            if isinstance(value, dict):
-                return value
-            return wrap_plain_text(str(value))
-        return value
+        # A dict value is taken as raw ADF and sent as-is.
+        if isinstance(value, dict):
+            return value
+        return wrap_plain_text(str(value))
     if field_type in (TextField, URLField, ReadOnlyField):
         return value
     # Unknown field type → pass through and hope Jira understands
     return value
 
 
-def _emit_system_field(
-    attr_name: str,
-    value: Any,
-    *,
-    is_cloud: bool,
-) -> tuple[str, Any]:
+def _emit_system_field(attr_name: str, value: Any) -> tuple[str, Any]:
     """System field translation. Returns (Jira-field-name, JSON-shaped value).
 
     Most system fields share the attribute name (summary, description, priority,
     reporter, assignee). A few need transformation:
       - None values pass through as null (deliberate clear on update).
-      - description/environment on Cloud: wrap in ADF (adf.SYSTEM_TEXT_FIELDS)
-        -- a bare string 400s "Operation value must be an Atlassian Document".
-      - reporter/assignee: {"accountId":...} on Cloud; {"name":...} is the
-        legacy fallback.
+      - description/environment: wrap in ADF (adf.SYSTEM_TEXT_FIELDS) --
+        a bare string 400s "Operation value must be an Atlassian Document".
+      - reporter/assignee: {"accountId":...}.
       - priority: {"name": "High"}.
     """
     if value is None:
         return attr_name, None
     if attr_name == "parent":
-        # Sub-task parent link: Jira takes an object with a key (Cloud and
-        # DC both), never a bare string. Hydrate() reads fields.parent.key
-        # back (hydrate._coerce_system_field).
+        # Sub-task parent link: Jira takes an object with a key, never a
+        # bare string. Hydrate() reads fields.parent.key back
+        # (hydrate._coerce_system_field).
         return attr_name, {"key": str(value)}
-    if is_cloud and attr_name in SYSTEM_TEXT_FIELDS:
-        # A bare string 400s on Cloud ("Operation value must be an Atlassian
+    if attr_name in SYSTEM_TEXT_FIELDS:
+        # A bare string 400s ("Operation value must be an Atlassian
         # Document"); a dict is taken as raw ADF and sent as-is.
         if isinstance(value, dict):
             return attr_name, value
         return attr_name, wrap_plain_text(str(value))
     if attr_name in ("reporter", "assignee", "creator"):
-        if is_cloud:
-            return attr_name, {"accountId": str(value)}
-        return attr_name, {"name": str(value)}
+        return attr_name, {"accountId": str(value)}
     if attr_name == "priority":
         return attr_name, {"name": str(value)}
     if isinstance(value, datetime):

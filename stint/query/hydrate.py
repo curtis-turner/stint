@@ -7,8 +7,8 @@ slot key is the attribute name itself (``summary``, ``description``, etc.).
 
 The shape of each value also varies:
   - select / multiselect: ``{"value": "S1", "id": "100"}`` → extract ``.value``
-  - reporter / assignee: ``{"accountId": "..."}`` on Jira Cloud; ``name`` is
-    retained as a legacy fallback
+  - reporter / assignee: ``{"accountId": "..."}`` (``name`` tolerated as a
+    read fallback)
   - priority: ``{"name": "High"}``
   - text fields: bare string
 
@@ -211,8 +211,8 @@ def _coerce_custom_field(field_type: type[_FieldType], raw: Any) -> Any:
         return raw
     if field_type is TextAreaField:
         # Cloud stores textarea values as an ADF document; render it back to
-        # plain text so read-modify-write comparisons don't flap. v2 / Data
-        # Center sends the bare string, which passes through unchanged.
+        # plain text so read-modify-write comparisons don't flap. A bare
+        # string (never ADF) passes through unchanged.
         if isinstance(raw, dict):
             return parse_text(raw)
         return raw

@@ -122,7 +122,7 @@ def test_radiobuttons_round_trip():
 
     state = _state_with("rb")
     instance = RBIT(choice="A")
-    fields = build_fields_payload(instance, state, is_cloud=True)
+    fields = build_fields_payload(instance, state)
     assert fields["customfield_10099"] == {"value": "A"}
 
     back = hydrate(RBIT, {"key": "P-1", "fields": {"customfield_10099": {"value": "A"}}}, state)
@@ -139,7 +139,7 @@ def test_checkboxes_round_trip():
 
     state = _state_with("cb")
     instance = CBIT(choices=["x", "y"])
-    fields = build_fields_payload(instance, state, is_cloud=True)
+    fields = build_fields_payload(instance, state)
     assert fields["customfield_10099"] == [{"value": "x"}, {"value": "y"}]
 
     raw = {"key": "P-1", "fields": {"customfield_10099": [{"value": "x"}, {"value": "y"}]}}
@@ -157,7 +157,7 @@ def test_labels_round_trip():
 
     state = _state_with("labels")
     instance = LabelIT(tags=["backend", "urgent"])
-    fields = build_fields_payload(instance, state, is_cloud=True)
+    fields = build_fields_payload(instance, state)
     assert fields["customfield_10099"] == ["backend", "urgent"]
 
     raw = {"key": "P-1", "fields": {"customfield_10099": ["backend", "urgent"]}}
@@ -175,7 +175,7 @@ def test_url_round_trip():
 
     state = _state_with("link")
     instance = LinkIT(link="https://example.com")
-    fields = build_fields_payload(instance, state, is_cloud=True)
+    fields = build_fields_payload(instance, state)
     assert fields["customfield_10099"] == "https://example.com"
 
     raw = {"key": "P-1", "fields": {"customfield_10099": "https://example.com"}}
@@ -193,7 +193,7 @@ def test_readonly_round_trip():
 
     state = _state_with("ro")
     instance = ROIT(note="computed value")
-    fields = build_fields_payload(instance, state, is_cloud=True)
+    fields = build_fields_payload(instance, state)
     assert fields["customfield_10099"] == "computed value"
 
 
@@ -207,7 +207,7 @@ def test_version_round_trip():
 
     state = _state_with("version")
     instance = VersionIT(v="1.0")
-    fields = build_fields_payload(instance, state, is_cloud=True)
+    fields = build_fields_payload(instance, state)
     assert fields["customfield_10099"] == {"name": "1.0"}
 
     raw = {"key": "P-1", "fields": {"customfield_10099": {"name": "1.0"}}}
@@ -227,7 +227,7 @@ def test_project_picker_round_trip():
 
     state = _state_with("project")
     instance = PickerIT(proj="SEC")
-    fields = build_fields_payload(instance, state, is_cloud=True)
+    fields = build_fields_payload(instance, state)
     assert fields["customfield_10099"] == {"key": "SEC"}
 
     raw = {
@@ -255,7 +255,7 @@ def test_multiversion_round_trip():
 
     state = _state_with("multiversion")
     instance = MultiVersionIT(vs=["1.0", "2.0"])
-    fields = build_fields_payload(instance, state, is_cloud=True)
+    fields = build_fields_payload(instance, state)
     assert fields["customfield_10099"] == [{"name": "1.0"}, {"name": "2.0"}]
 
     raw = {"key": "P-1", "fields": {"customfield_10099": [{"name": "1.0"}, {"name": "2.0"}]}}
@@ -273,7 +273,7 @@ def test_group_round_trip():
 
     state = _state_with("group")
     instance = GroupIT(g="jira-admins")
-    fields = build_fields_payload(instance, state, is_cloud=True)
+    fields = build_fields_payload(instance, state)
     assert fields["customfield_10099"] == {"name": "jira-admins"}
 
     raw = {"key": "P-1", "fields": {"customfield_10099": {"name": "jira-admins"}}}
@@ -291,7 +291,7 @@ def test_multigroup_round_trip():
 
     state = _state_with("multigroup")
     instance = MultiGroupIT(gs=["jira-admins", "devs"])
-    fields = build_fields_payload(instance, state, is_cloud=True)
+    fields = build_fields_payload(instance, state)
     assert fields["customfield_10099"] == [{"name": "jira-admins"}, {"name": "devs"}]
 
     raw = {"key": "P-1", "fields": {"customfield_10099": [{"name": "jira-admins"}, {"name": "devs"}]}}
@@ -299,7 +299,7 @@ def test_multigroup_round_trip():
     assert back.gs == ["jira-admins", "devs"]
 
 
-def test_multiuser_round_trip_cloud_and_dc():
+def test_multiuser_round_trip():
     cf = CustomField(alias="multiuser", name="Users", type=MultiUserField)
 
     class MultiUserIT(IssueType):
@@ -309,10 +309,8 @@ def test_multiuser_round_trip_cloud_and_dc():
 
     state = _state_with("multiuser")
     instance = MultiUserIT(watchers=["acc-1", "acc-2"])
-    cloud = build_fields_payload(instance, state, is_cloud=True)
-    dc = build_fields_payload(instance, state, is_cloud=False)
-    assert cloud["customfield_10099"] == [{"accountId": "acc-1"}, {"accountId": "acc-2"}]
-    assert dc["customfield_10099"] == [{"name": "acc-1"}, {"name": "acc-2"}]
+    fields = build_fields_payload(instance, state)
+    assert fields["customfield_10099"] == [{"accountId": "acc-1"}, {"accountId": "acc-2"}]
 
     raw = {"key": "P-1", "fields": {"customfield_10099": [{"accountId": "acc-1"}, {"name": "acc-2"}]}}
     back = hydrate(MultiUserIT, raw, state)
@@ -330,7 +328,7 @@ def test_user_field_unaffected_by_new_types():
 
     state = _state_with("user")
     instance = UserIT(owner="acc-9")
-    fields = build_fields_payload(instance, state, is_cloud=True)
+    fields = build_fields_payload(instance, state)
     assert fields["customfield_10099"] == {"accountId": "acc-9"}
 
 
@@ -463,7 +461,7 @@ def test_cascading_round_trip():
 
     state = _state_with("cascade")
     instance = CascIT(env=("prod", "eu"))
-    fields = build_fields_payload(instance, state, is_cloud=True)
+    fields = build_fields_payload(instance, state)
     assert fields["customfield_10099"] == {"value": "prod", "child": {"value": "eu"}}
 
     raw = {
@@ -474,7 +472,7 @@ def test_cascading_round_trip():
     assert back.env == ("prod", "eu")
 
     # Parent-only: Jira's child is optional; hydrate keeps the None slot.
-    fields = build_fields_payload(CascIT(env=("dev", None)), state, is_cloud=True)
+    fields = build_fields_payload(CascIT(env=("dev", None)), state)
     assert fields["customfield_10099"] == {"value": "dev"}
     raw = {"key": "P-1", "fields": {"customfield_10099": {"value": "dev"}}}
     back = hydrate(CascIT, raw, state)
@@ -494,7 +492,7 @@ def test_cascading_bad_tuple_shape_rejected_at_emit():
 
     state = _state_with("cascade")
     with pytest.raises(ValueError, match="parent, child"):
-        build_fields_payload(CascIT.model_construct(env=("dev", "eu", "x")), state, is_cloud=True)
+        build_fields_payload(CascIT.model_construct(env=("dev", "eu", "x")), state)
 
 
 def test_cascading_single_pair_tree_accepted():

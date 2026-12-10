@@ -83,7 +83,7 @@ from stint.state import (
 )
 from stint.validate import validate, validate_or_raise
 
-__version__ = "0.32.0"
+__version__ = "0.33.0"
 
 __all__ = [
     "APITokenAuth",

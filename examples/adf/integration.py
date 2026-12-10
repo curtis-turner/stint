@@ -64,7 +64,7 @@ async def main():
 
     # Create an issue
     issue = SimpleIssue(summary="Live ADF test", description="Live line 1\n\nLive line 2")
-    payload = build_insert_payload(issue, state_file, is_cloud=True, project_key=project_key)
+    payload = build_insert_payload(issue, state_file, project_key=project_key)
     created = await engine.dialect.create_issue(payload)
     print("Created issue key:", created.get("key"))
 
