@@ -2,10 +2,15 @@
 
 The TMP write path (``createCustomFieldInProjectAndAddToAllIssueTypes``)
 accepts only a subset of the Jira custom-field type ids that the classic
-company-managed REST API supports. Out of the 18 ``_FieldType`` classes in
-``stint.fields``, only 9 currently work on TMP. The full live-tested
-breakdown lives in ``ISSUE_DRAFT.md`` (TMP-B, Finding 1); this module is
-the runtime surface for that fact.
+company-managed REST API supports. Out of the 20 ``_FieldType`` classes in
+``stint.fields`` (plus the ``plugin_field_type`` escape hatch), 9 are in
+this map and confirmed live (``notes/tmp_type_probe_verdicts.md``;
+re-verified 2026-12-10). Notably ``cascadingselect`` is CREATIVE-capable
+on TMP with parent options but child linkage server-errors on the TMP
+edit surface, so it is deliberately excluded -- admitting it would let
+TMP schemas manage cascading fields as flat option lists (children
+unlinkable). ``project`` and plugin ids (e.g. gh-sprint) fail the create
+with "Invalid field type specified".
 
 Two consumers:
 - ``build_tmp_desired`` calls ``tmp_type_key_for(cf.type)`` while walking
@@ -46,10 +51,12 @@ if Atlassian ever renames the plugin module.
 
 # Mapping from stint's ``_FieldType`` class to the Jira type id the TMP
 # ``createCustomFieldInProjectAndAddToAllIssueTypes`` mutation accepts for it.
-# Confirmed live 2026-07-05 (see ``ISSUE_DRAFT.md`` TMP-B); 9 of 18 types work,
-# the rest fail with ``400 Invalid field type specified``. Re-run
-# ``tools/tmp_type_probe.py`` to re-verify against a live tenant; update this
-# map in lockstep with what the probe reports.
+# Re-confirmed live 2026-12-10 (``notes/tmp_type_probe_verdicts.md``;
+# originally confirmed 2026-07-05, TMP-B); 9 types, the rest fail with
+# ``400 Invalid field type specified`` (cascadingselect creates with parents
+# only — children unlinkable on the TMP edit surface, so excluded).
+# Re-run ``tools/tmp_type_probe.py`` to re-verify against a live tenant;
+# update this map in lockstep with what the probe reports.
 TMP_FIELD_TYPE_KEYS: Final[dict[type, str]] = {
     TextField: f"{TMP_TYPE_KEY_PREFIX}textfield",
     TextAreaField: f"{TMP_TYPE_KEY_PREFIX}textarea",

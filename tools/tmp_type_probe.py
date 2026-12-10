@@ -62,7 +62,9 @@ class Ctx:
 
 def graphql(ctx: Ctx, query: str, operation_name: str) -> dict:
     payload = {"query": query, "operationName": operation_name}
-    r = ctx.client.post(f"{ctx.site}{GRAPHQL_PATH}", content=json.dumps(payload))
+    # json= (not content=str): httpx only sets Content-Type: application/json
+    # for json=, and the gateway 415s a body without it (newer httpx).
+    r = ctx.client.post(f"{ctx.site}{GRAPHQL_PATH}", json=payload)
     r.raise_for_status()
     body = r.json()
     if body.get("errors"):
@@ -99,23 +101,26 @@ def discover(client: httpx.Client, site: str, project_key: str) -> Ctx:
 
 # Map of stint _FieldType class name to its Jira type id (mirroring
 # ``stint/dialects/jira/tmp/types.py`` exactly so the diff at the end of a
-# run is "what should this map look like").
+# run is "what should this map look like"), plus CANDIDATES: type ids NOT
+# in the tree map whose live verdict informs whether they should be.
 def stint_type_keys() -> dict[str, str]:
     # Local import keeps this script runnable without importing the
     # full stint package (and its registry / engine wiring).
     from stint.fields import (
+        CascadingSelectField,
         CheckboxesField,
         DateField,
         DateTimeField,
         LabelsField,
         NumberField,
+        ProjectPickerField,
         SelectField,
         TextAreaField,
         TextField,
         URLField,
     )
 
-    return {
+    mapped = {
         TextField.__name__: f"{TMP_TYPE_KEY_PREFIX}textfield",
         TextAreaField.__name__: f"{TMP_TYPE_KEY_PREFIX}textarea",
         SelectField.__name__: f"{TMP_TYPE_KEY_PREFIX}select",
@@ -126,6 +131,14 @@ def stint_type_keys() -> dict[str, str]:
         DateField.__name__: f"{TMP_TYPE_KEY_PREFIX}datepicker",
         DateTimeField.__name__: f"{TMP_TYPE_KEY_PREFIX}datetime",
     }
+    # Newer _FieldType classes and plugin ids not (yet) in the tree map.
+    # Verdicts here decide whether TMP_FIELD_TYPE_KEYS grows.
+    candidates = {
+        CascadingSelectField.__name__: f"{TMP_TYPE_KEY_PREFIX}cascadingselect",
+        ProjectPickerField.__name__: f"{TMP_TYPE_KEY_PREFIX}project",
+        "PluginField[gh-sprint]": "com.pyxis.greenhopper.jira:gh-sprint",
+    }
+    return {**mapped, **candidates}
 
 
 def try_field_create(ctx: Ctx, type_key: str, name: str) -> tuple[bool, str]:
@@ -134,12 +147,20 @@ def try_field_create(ctx: Ctx, type_key: str, name: str) -> tuple[bool, str]:
     ``ok`` is True only if the mutation returned success=true. ``detail``
     holds the error message on failure (for the final report) or the
     field id on success (so we can clean it up).
+
+    Option-bearing types (select/multicheckboxes/cascadingselect) REQUIRE
+    at least one option at create time ("must include atleast one option",
+    live 2026-12-10) -- they are probed with a seeded parent option.
     """
+    if type_key.endswith((":select", ":multicheckboxes", ":cascadingselect")):
+        options = '[{value: "probe-option-a", optionId: null, externalUuid: "' + str(uuid.uuid4()) + '"}]'
+    else:
+        options = "[]"
     q = f"""mutation StintTypeProbeCreate {{
       jira {{
         createCustomFieldInProjectAndAddToAllIssueTypes(input: {{
           cloudId: "{ctx.cloud_id}", projectId: "{ctx.project_id}",
-          type: "{type_key}", name: "{name}", description: "stint type-probe", options: []
+          type: "{type_key}", name: "{name}", description: "stint type-probe", options: {options}
         }}) @optIn(to: "{OPTIN_CREATE_FIELD}") {{
           success
           fieldAssociationWithIssueTypes {{ field {{ fieldId scope }} }}
@@ -190,18 +211,29 @@ def main() -> int:
 
     client = httpx.Client(auth=(user, token), timeout=30.0)
     ctx = discover(client, args.site, args.project)
-    expected_map = stint_type_keys()
+    all_keys = stint_type_keys()
+    # The tree map's 9 (plus whatever it has grown to); candidates are the
+    # rest — their verdicts inform map updates, they are not "expected".
+    from stint.dialects.jira.tmp.types import TMP_FIELD_TYPE_KEYS
 
-    print(f"Probing {len(expected_map)} stint field types against {args.site} ({args.project}).")
+    mapped_names = {cls.__name__ for cls in TMP_FIELD_TYPE_KEYS}
+    candidate_names = set(all_keys) - mapped_names
+
+    print(
+        f"Probing {len(all_keys)} field types "
+        f"({len(mapped_names)} mapped + {len(candidate_names)} candidates) "
+        f"against {args.site} ({args.project})."
+    )
     print()
-    results: dict[str, tuple[bool, bool, str]] = {}
+    results: dict[str, tuple[bool, str]] = {}
     try:
-        for type_name, type_key in expected_map.items():
+        for type_name, type_key in all_keys.items():
             name = f"stint-type-probe-{type_name}-{uuid.uuid4().hex[:6]}"
             ok, detail = try_field_create(ctx, type_key, name)
-            results[type_name] = (ok, True, detail)  # (probe_ok, expected_ok, detail)
+            results[type_name] = (ok, detail)
             verdict = "PASS" if ok else "FAIL"
-            print(f"  {verdict}  {type_name:<20} {type_key}")
+            tag = "mapped" if type_name in mapped_names else "candidate"
+            print(f"  {verdict}  [{tag}]  {type_name:<24} {type_key}")
             if not ok:
                 print(f"        detail: {detail[:200]}")
     finally:
@@ -209,26 +241,38 @@ def main() -> int:
         for cleanup in reversed(ctx.cleanups):
             cleanup()
 
-    # The mapping says "these 9 should work". If the live probe says
-    # otherwise, surface a non-zero exit so CI / a maintainer notices.
-    expected_passes = {n for n, k in expected_map.items()}
-    actual_passes = {n for n, (ok, _, _) in results.items() if ok}
+    expected_passes = {n for n in mapped_names if n in all_keys}
+    actual_passes = {n for n, (ok, _) in results.items() if ok}
     new_passes = actual_passes - expected_passes
     new_fails = expected_passes - actual_passes
-    if not (new_passes or new_fails):
+    candidate_passes = new_passes & candidate_names
+    drift_fails = new_fails
+    newly_mapped = new_passes - candidate_names  # mapped-in-tool but missing from tree
+    exit_code = 0
+    if drift_fails or newly_mapped:
+        exit_code = 1
+    if not (drift_fails or newly_mapped or candidate_passes):
         print()
-        print(f"All {len(expected_passes)} mapped types still pass live. Mapping is current.")
+        print(f"All {len(mapped_names)} mapped types still pass live; candidates all rejected. Mapping is current.")
         return 0
 
     print()
-    print("Drift between in-tree mapping and live behavior:")
-    if new_fails:
-        print(f"  no longer accepted: {sorted(new_fails)}")
+    if candidate_passes:
+        print("Candidates ACCEPTED by the TMP write surface (update TMP_FIELD_TYPE_KEYS):")
+        for n in sorted(candidate_passes):
+            print(f"  + {n} -> {all_keys[n]}")
+    if candidate_names - candidate_passes:
+        print("Candidates rejected (plan-time rejection stays):")
+        for n in sorted(candidate_names - candidate_passes):
+            print(f"  - {n} -> {all_keys[n]}")
+    if newly_mapped:
+        print("Mapped-in-tool but missing from the tree map:")
+        print(f"  {sorted(newly_mapped)}")
+    if drift_fails:
+        print("Drift between in-tree mapping and live behavior:")
+        print(f"  no longer accepted: {sorted(drift_fails)}")
         print("    -> remove these from stint/dialects/jira/tmp/types.py::TMP_FIELD_TYPE_KEYS")
-    if new_passes:
-        print(f"  newly accepted:     {sorted(new_passes)}")
-        print("    -> add these to stint/dialects/jira/tmp/types.py::TMP_FIELD_TYPE_KEYS")
-    return 1
+    return exit_code
 
 
 if __name__ == "__main__":
