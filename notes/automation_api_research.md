@@ -532,29 +532,51 @@ Source for the comparator shape: a real UI export in the Atlassian KB
 `jira.comparator.condition` with `{"first": "{{issue.epic link}}",
 "second": "", "operator": "NOT_EQUALS"}`.
 
-**NOT DONE: execution verification — BLOCKED UPSTREAM, not by budget.**
-The live campaign (2026-12-09, premium allowance) pinned the real cause:
+**Execution verdict (2026-12-09, corrected after the user read the
+Automation audit log — the first conclusion here was WRONG):**
 
-- The compare-condition shapes are accepted and the RUNS EXECUTE: the
-  restore lands (~3s) and a SECOND Edit action chained after the
-  restore also lands (changelog, Automation-authored) — the run
-  continues past the Edit as the design requires.
-- **The comment action posts NOTHING on this build** — in any position
-  (before/after the edit), any variant (stint's shape AND the harvested
-  UI shape), either rule actor (A4J app account AND the service
-  account), with or without the comparator, and with no Edit in the
-  rule at all. REST comments to the same issue work; the same comment
-  actions posted through Dec 1 (historical comments on the same issue).
-  Conclusion: an Atlassian-side behavior change between Dec 1 and Dec 9
-  breaks comment actions in API-created rules on build
-  1001.0.0-SNAPSHOT. The restore (the guard's enforcement) is intact;
-  the revert NOTICE is silently absent — a production-relevant
-  regression for every stint guard on this build, worth reporting to
-  Atlassian with this evidence.
-- Consequence: "comment only on failure" cannot be verified on this
-  build (the baseline never comments). The wiring into
-  `build_guard_payload` stays unwired until Atlassian restores comment
-  actions (or the behavior is re-pinned on a different build/tenant).
+The comment actions fired ALL ALONG. The campaign's "no comment"
+verdicts were a probe bug: the comment reads sent `orderby` (lowercase)
+which Jira's comment endpoint ignores, so every read returned the
+DEFAULT order (oldest first) and small maxResults pages showed only the
+Nov 25 comments. With full pagination the issue carries 73 marker
+comments — every campaign run posted, in every shape, position, actor,
+with and without the comparator. There is NO Atlassian comment-action
+regression; that conclusion is withdrawn.
+
+The join of changelog + comments gives the REAL mechanism verdict:
+
+- The restore lands (~3s) and the run continues past it (a chained
+  second Edit action also landed).
+- The compare condition does NOT gate: comments fired after LANDED
+  restores too (every scenario-1 trip). The reason is pinned by the
+  ladder's rendered smart values: inside a rule run,
+  `{{issue.<field>}}` reflects the EVENT-TIME snapshot (the violating
+  value `probe-b`), not the post-restore state — LADDER-3 rendered it
+  AFTER the restore had landed. So
+  NOT_EQUALS(event-time value, previous value) is TRUE on every run and
+  the comment always fires.
+- **The fix: a Re-fetch issue action** (`jira.issue.refresh.issue`)
+  between the restore and the compare — it re-reads the issue into the
+  rule's context so the compare sees the post-restore state. Shape
+  verified free (create + echo, three candidate value variants all
+  canonicalized to `{"delayMs": None}`, component order preserved,
+  2026-12-09). stint's `conditional_comment` payload now emits
+  edit -> re-fetch -> compare -> comment.
+- Still unpinned: whether the re-fetch makes the compare read the
+  post-restore value at RUNTIME (the 2-trip check: landed restore ->
+  no comment; skipped restore -> comment). End users pin per tenant
+  with scripts/probe_conditional_comment.py before trusting the flag —
+  same standard as the restore-form matrix. Worst case if the re-fetch
+  does not refresh the compare's view: the comment fires on every
+  violation exactly as the ungated default does (no enforcement
+  impact — the restore happens before the compare either way).
+
+Probe-method lessons (extended): (7) Jira's comment endpoint ignores
+unknown query params silently — `orderby` is not `orderBy`; paginate
+comments fully and never trust a first page as "the newest"; (8) smart
+values inside a rule run see the EVENT-TIME issue snapshot — a
+post-action check needs the Re-fetch issue action first.
 
 Probe post-mortem (do not repeat): (1) every candidate's rule must be
 disabled+deleted before the next candidate — leaving N rules live fans
