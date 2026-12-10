@@ -135,6 +135,42 @@ def test_payload_description_wrapped_in_adf_on_cloud():
     assert len(cloud["description"]["content"]) == 2  # two paragraphs
 
 
+def test_payload_environment_wrapped_in_adf_on_cloud():
+    """environment joins description in adf.SYSTEM_TEXT_FIELDS: a bare string
+    write 400s on Cloud with 'Operation value must be an Atlassian Document'
+    (live-verified, GH #77). DC v2 takes the plain string."""
+    bug = p.Foo(summary="x", environment="probe env")
+    dc = build_fields_payload(bug, _platform_state(), is_cloud=False)
+    cloud = build_fields_payload(bug, _platform_state(), is_cloud=True)
+    assert dc["environment"] == "probe env"  # raw string
+    assert cloud["environment"]["type"] == "doc"
+    assert cloud["environment"]["content"][0]["content"][0]["text"] == "probe env"
+
+
+def test_hydrate_environment_from_adf():
+    # environment answers as an ADF document on Cloud, same as description.
+    issue = {
+        "key": "PLAT-1",
+        "fields": {
+            "summary": "x",
+            "reporter": {"name": "alice"},
+            "environment": {
+                "type": "doc",
+                "content": [
+                    {
+                        "type": "paragraph",
+                        "content": [
+                            {"type": "text", "text": "linux/amd64"},
+                        ],
+                    }
+                ],
+            },
+        },
+    }
+    bug = hydrate(p.Foo, issue, _platform_state())
+    assert bug.environment == "linux/amd64"
+
+
 def test_payload_omits_unset_optionals():
     """assignee is Optional[str] = None; description default None. Skipped
     so a PUT doesn't accidentally clear existing Jira data."""

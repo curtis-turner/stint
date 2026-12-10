@@ -4,6 +4,19 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.1] - 2026-12-10
+
+### Fixed
+
+- **`environment` system field on Jira Cloud** (GH #77): a bare string write
+  400s with "Operation value must be an Atlassian Document"
+  (live-verified); `environment` now ADF-wraps on Cloud writes and
+  hydrates ADF back to text on reads, like `description`.
+- Removed the unused `_CLOUD_ADF_SYSTEM_FIELDS` constant; the set of
+  Cloud ADF system fields now lives in one place
+  (`stint.query.adf.SYSTEM_TEXT_FIELDS`) shared by the payload builder
+  and hydrate.
+
 ## [0.29.0] - 2026-12-10
 
 ### Added

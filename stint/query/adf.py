@@ -10,6 +10,15 @@ The parser handles paragraphs, text nodes, and ignores unknown nodes.
 
 from __future__ import annotations
 
+SYSTEM_TEXT_FIELDS: frozenset[str] = frozenset({"description", "environment"})
+"""Cloud v3 system fields stored as ADF documents.
+
+A bare string write for either 400s with ``Operation value must be an
+Atlassian Document`` (live-verified 2026-12-10, scripts/probe_adf_system_fields.py).
+Consumed by the payload builder (wrap on write) and hydrate (parse on read).
+"""
+
+
 # ---------------------------------------------------------------------------
 #  Wrapping helpers
 # ---------------------------------------------------------------------------
