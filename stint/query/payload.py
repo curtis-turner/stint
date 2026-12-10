@@ -49,6 +49,7 @@ from stint.fields import (
     MultiUserField,
     MultiVersionField,
     NumberField,
+    ProjectPickerField,
     RadioButtonsField,
     ReadOnlyField,
     SelectField,
@@ -305,6 +306,11 @@ def _emit_custom_field(
         if isinstance(value, (list, tuple)):
             return [{"name": str(v)} for v in value]
         return [{"name": str(value)}]
+    if field_type is ProjectPickerField:
+        # Live-verified on Cloud: {"key": KEY} is accepted; {"value": KEY}
+        # and a bare string 400 ("Specify a valid 'id' or 'key'"). The DC v2
+        # shape is unverified (no live DC tenant; same caveat as #4).
+        return {"key": str(value)}
     if field_type is DateField:
         if isinstance(value, datetime):
             return value.date().isoformat()

@@ -122,6 +122,19 @@ class MultiUserField(_FieldType):
     searcher_key = _CFT + "userpickergroupsearcher"
 
 
+class ProjectPickerField(_FieldType):
+    """Project Picker (single project). Like the other pickers, values are
+    project keys validated against Jira-side projects; no ``options``.
+
+    Wire shapes live-verified (notes/project_picker_research.md): Cloud
+    writes take ``{"key": <KEY>}`` (``{"value"}`` and a bare string 400);
+    reads answer the full project object and hydrate to the key.
+    """
+
+    jira_type_id = _CFT + "project"
+    searcher_key = _CFT + "projectsearcher"
+
+
 class ReadOnlyField(_FieldType):
     jira_type_id = _CFT + "readonlyfield"
     searcher_key = _CFT + "textsearcher"

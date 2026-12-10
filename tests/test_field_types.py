@@ -36,6 +36,7 @@ from stint import (
     VersionField,
     registry,
 )
+from stint.fields import ProjectPickerField
 from stint.query.hydrate import hydrate
 from stint.query.payload import build_fields_payload
 from stint.state.file import CustomFieldMapping
@@ -102,6 +103,7 @@ def test_checkboxes_list_literal_mismatch_rejected():
         MultiGroupField,
         MultiUserField,
         ReadOnlyField,
+        ProjectPickerField,
     ],
 )
 def test_non_select_style_type_rejects_options(field_type):
@@ -211,6 +213,36 @@ def test_version_round_trip():
     raw = {"key": "P-1", "fields": {"customfield_10099": {"name": "1.0"}}}
     back = hydrate(VersionIT, raw, state)
     assert back.v == "1.0"
+
+
+def test_project_picker_round_trip():
+    """Live-verified shapes (notes/project_picker_research.md): Cloud write
+    {'key': KEY}; read-back is the full project object -> hydrate to KEY."""
+    cf = CustomField(alias="project", name="Project", type=ProjectPickerField)
+
+    class PickerIT(IssueType):
+        __alias__ = "picker_it"
+
+        proj: Annotated[str | None, cf] = None
+
+    state = _state_with("project")
+    instance = PickerIT(proj="SEC")
+    fields = build_fields_payload(instance, state, is_cloud=True)
+    assert fields["customfield_10099"] == {"key": "SEC"}
+
+    raw = {
+        "key": "P-1",
+        "fields": {
+            "customfield_10099": {
+                "self": "https://x/rest/api/3/project/10100",
+                "id": "10100",
+                "key": "SEC",
+                "name": "SecurityPlatform",
+            }
+        },
+    }
+    back = hydrate(PickerIT, raw, state)
+    assert back.proj == "SEC"
 
 
 def test_multiversion_round_trip():
