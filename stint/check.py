@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from stint.exceptions import ConfigurationError, PermissionError, StintError
 from stint.fields import (
+    CascadingSelectField,
     CheckboxesField,
     CustomField,
     MultiSelectField,
@@ -911,6 +912,21 @@ def _check_issuetype(
                 report.warnings.append(
                     f"{label}.{attr_name}: field {cf.name!r} has option(s) not declared in the schema: {extra}"
                 )
+        if cf.type is CascadingSelectField:
+            for parent, children in cf.child_options.items():
+                live_children = set(cf_snap.child_options.get(parent, ()))
+                missing = [c for c in children if c not in live_children]
+                if missing:
+                    report.errors.append(
+                        f"{label}.{attr_name}: child option(s) {missing} missing under parent "
+                        f"{parent!r} of field {cf.name!r} ({mapping.id})"
+                    )
+                extra = sorted(live_children - set(children))
+                if extra:
+                    report.warnings.append(
+                        f"{label}.{attr_name}: field {cf.name!r} has child option(s) under "
+                        f"parent {parent!r} not declared in the schema: {extra}"
+                    )
         if cf.description and cf_snap.description and cf_snap.description != cf.description:
             report.warnings.append(f"{label}.{attr_name}: field {cf.name!r} description changed on the tenant")
         if mapping.id not in meta_fields:

@@ -17,6 +17,7 @@ from typing import Annotated, Literal
 import pytest
 
 from stint import (
+    CascadingSelectField,
     CheckboxesField,
     ConfigurationError,
     CustomField,
@@ -28,6 +29,7 @@ from stint import (
     MultiVersionField,
     RadioButtonsField,
     ReadOnlyField,
+    SelectField,
     StateFile,
     URLField,
     UserField,
@@ -298,3 +300,192 @@ def test_user_field_unaffected_by_new_types():
     instance = UserIT(owner="acc-9")
     fields = build_fields_payload(instance, state, is_cloud=True)
     assert fields["customfield_10099"] == {"accountId": "acc-9"}
+
+
+# ── Cascading select (GH #21) ──────────────────────────────────────────
+def _cascade_cf() -> CustomField:
+    return CustomField(
+        alias="cascade",
+        name="Cascade",
+        type=CascadingSelectField,
+        options=["dev", "prod"],
+        child_options={"dev": ["eu", "us"], "prod": ["eu"]},
+    )
+
+
+def test_cascading_requires_options():
+    with pytest.raises(ValueError, match="CascadingSelectField requires options"):
+        CustomField(alias="bad", name="Bad", type=CascadingSelectField)
+
+
+def test_cascading_child_options_rejects_other_types():
+    with pytest.raises(ValueError, match="child_options only valid for CascadingSelectField"):
+        CustomField(alias="bad", name="Bad", type=SelectField, options=["A"], child_options={"A": ["B"]})
+
+
+def test_cascading_child_options_keys_must_be_parents():
+    with pytest.raises(ValueError, match="child_options key 'staging' is not in options"):
+        CustomField(
+            alias="bad",
+            name="Bad",
+            type=CascadingSelectField,
+            options=["dev"],
+            child_options={"staging": ["x"]},
+        )
+
+
+def test_cascading_empty_child_list_rejected():
+    with pytest.raises(ValueError, match="omit the key to declare a childless parent"):
+        CustomField(alias="bad", name="Bad", type=CascadingSelectField, options=["dev"], child_options={"dev": []})
+
+
+def test_cascading_select_options_not_rejected():
+    """CascadingSelectField takes options like the select-style types."""
+    cf = _cascade_cf()
+    assert cf.options == ["dev", "prod"]
+    assert cf.child_options == {"dev": ["eu", "us"], "prod": ["eu"]}
+
+
+def test_cascading_union_of_pairs_accepted():
+    cf = _cascade_cf()
+
+    class CascIT(IssueType):
+        __alias__ = "casc_it"
+
+        env: Annotated[
+            tuple[Literal["dev"], Literal["eu", "us"]]
+            | tuple[Literal["prod"], Literal["eu"]]
+            | tuple[Literal["dev"], None]
+            | None,
+            cf,
+        ] = None
+
+    assert CascIT.__custom_field_map__["env"] is cf
+
+
+def test_cascading_missing_pair_rejected():
+    cf = _cascade_cf()
+    with pytest.raises(ConfigurationError, match="child_options pairs not covered by any member"):
+
+        class CascIT(IssueType):
+            __alias__ = "casc_missing"
+
+            env: Annotated[tuple[Literal["dev"], Literal["eu"]] | None, cf] = None
+
+
+def test_cascading_child_outside_parent_rejected():
+    cf = _cascade_cf()
+    with pytest.raises(ConfigurationError, match=r"child Literal values not in child_options\['prod'\]"):
+
+        class CascIT(IssueType):
+            __alias__ = "casc_extra"
+
+            env: Annotated[
+                tuple[Literal["dev"], Literal["eu", "us"]]
+                | tuple[Literal["prod"], Literal["eu", "x"]]
+                | tuple[Literal["dev"], None]
+                | None,
+                cf,
+            ] = None
+
+
+def test_cascading_orphan_parent_rejected():
+    cf = _cascade_cf()
+    with pytest.raises(ConfigurationError, match="parent Literal values not in options"):
+
+        class CascIT(IssueType):
+            __alias__ = "casc_orphan"
+
+            env: Annotated[
+                tuple[Literal["dev"], Literal["eu", "us"]]
+                | tuple[Literal["prod"], Literal["eu"]]
+                | tuple[Literal["staging"], None]
+                | None,
+                cf,
+            ] = None
+
+
+def test_cascading_non_tuple_union_rejected():
+    cf = _cascade_cf()
+    with pytest.raises(ConfigurationError, match="member tuple\\[str, str\\] is not tuple\\[Literal"):
+
+        class CascIT(IssueType):
+            __alias__ = "casc_noliteral"
+
+            env: Annotated[tuple[str, str] | None, cf] = None
+
+
+def test_cascading_round_trip():
+    cf = _cascade_cf()
+
+    class CascIT(IssueType):
+        __alias__ = "casc_rt"
+
+        env: Annotated[
+            tuple[Literal["dev"], Literal["eu", "us"]]
+            | tuple[Literal["prod"], Literal["eu"]]
+            | tuple[Literal["dev"], None]
+            | None,
+            cf,
+        ] = None
+
+    state = _state_with("cascade")
+    instance = CascIT(env=("prod", "eu"))
+    fields = build_fields_payload(instance, state, is_cloud=True)
+    assert fields["customfield_10099"] == {"value": "prod", "child": {"value": "eu"}}
+
+    raw = {
+        "key": "P-1",
+        "fields": {"customfield_10099": {"value": "prod", "child": {"value": "eu"}}},
+    }
+    back = hydrate(CascIT, raw, state)
+    assert back.env == ("prod", "eu")
+
+    # Parent-only: Jira's child is optional; hydrate keeps the None slot.
+    fields = build_fields_payload(CascIT(env=("dev", None)), state, is_cloud=True)
+    assert fields["customfield_10099"] == {"value": "dev"}
+    raw = {"key": "P-1", "fields": {"customfield_10099": {"value": "dev"}}}
+    back = hydrate(CascIT, raw, state)
+    assert back.env == ("dev", None)
+
+
+def test_cascading_bad_tuple_shape_rejected_at_emit():
+    cf = _cascade_cf()
+
+    class CascIT(IssueType):
+        __alias__ = "casc_badtuple"
+
+        env: Annotated[
+            tuple[Literal["dev"], Literal["eu", "us"]] | tuple[Literal["prod"], Literal["eu"]] | None,
+            cf,
+        ] = None
+
+    state = _state_with("cascade")
+    with pytest.raises(ValueError, match="parent, child"):
+        build_fields_payload(CascIT.model_construct(env=("dev", "eu", "x")), state, is_cloud=True)
+
+
+def test_cascading_single_pair_tree_accepted():
+    """A one-pair tree needs no escape hatch: the union-of-tuples form has
+    no Literal-single-tuple flattening trap."""
+    cf = CustomField(
+        alias="one_pair", name="OP", type=CascadingSelectField, options=["dev"], child_options={"dev": ["eu"]}
+    )
+
+    class CascIT(IssueType):
+        __alias__ = "one_pair_ok"
+
+        env: Annotated[tuple[Literal["dev"], Literal["eu"]] | None, cf] = None
+
+    assert CascIT.__custom_field_map__["env"] is cf
+
+
+def test_cascading_select_literal_not_confused_with_plain_select():
+    """A select-style field rejects a two-tier annotation (set mismatch)."""
+    cf = CustomField(alias="sel", name="Sel", type=SelectField, options=["A"])
+    with pytest.raises(ConfigurationError, match="in annotation but not in options"):
+
+        class SelIT(IssueType):
+            __alias__ = "sel_bad"
+
+            env: Annotated[Literal["A", "B"] | None, cf] = None

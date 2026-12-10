@@ -4,6 +4,28 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`CascadingSelectField`** (GH #21): the two-tier option field type.
+  Declare `options` (parents) plus `child_options` (parent value ->
+  child values; a parent absent from the dict is a legal childless
+  parent). The IssueType attribute is a union of per-parent
+  `tuple[Literal[<parent>], Literal[<children>] | None]` members —
+  pairing validated structurally by Pydantic, ty/mypy-valid, with the
+  option tree cross-checked at class-definition time. Values are
+  2-tuples hydrating with `None` in the child slot when unset; writes
+  use `{"value": P, "child": {"value": C}}`. Option ops and diff/emit
+  handle per-parent children (`parent=` on
+  `add`/`remove_custom_field_option`); parent removal deletes children
+  first (Jira requires it). All shapes pinned live
+  (`scripts/probe_cascading_select.py`; searcher key is
+  `cascadingselectsearcher` — the docs table omits it; duplicate child
+  values under different parents are allowed; parent deletes with
+  children 400). Team-managed (TMP) projects reject the type at plan
+  time.
+
 ## [0.28.0] - 2026-12-10
 
 ### Added

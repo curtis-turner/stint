@@ -40,6 +40,9 @@ class CustomFieldSnapshot:
     name: str  # display name in Jira
     type_id: str  # e.g. "...customfieldtypes:select"
     options: Mapping[str, str] = field(default_factory=dict)  # option name -> option id
+    # Cascading select only: parent option name -> (child option name -> child
+    # option id), parsed from the flat option list via ``optionId``.
+    child_options: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     description: str = ""  # TMP reflect fills this; CMP endpoints omit it
     # None = reflection did not report it (dialect gap; skip comparison).
     # ""   = reported as missing → field has search template None.
@@ -47,6 +50,11 @@ class CustomFieldSnapshot:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "options", _frozen_mapping(self.options))
+        object.__setattr__(
+            self,
+            "child_options",
+            {p: _frozen_mapping(c) for p, c in self.child_options.items()},
+        )
 
 
 @dataclass(frozen=True)

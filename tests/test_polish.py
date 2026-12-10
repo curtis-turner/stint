@@ -1422,3 +1422,134 @@ def test_cli_revision_autogenerate_errors_with_missing_connection(tmp_path, monk
         )
     assert "url" in str(e.value)
     assert "auth" in str(e.value)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Cascading select ops (GH #21)
+# ──────────────────────────────────────────────────────────────────────
+@pytest.mark.asyncio
+@respx.mock
+async def test_create_cascading_field_creates_parents_then_children():
+    """create_custom_field with child_options: parents POST flat, children
+    POST with optionId naming the parent's fresh option id."""
+    from stint.fields import CascadingSelectField
+
+    respx.post(f"{CLOUD_ROOT}/field").mock(return_value=httpx.Response(201, json={"id": "customfield_10077"}))
+    respx.put(f"{CLOUD_ROOT}/field/customfield_10077").mock(return_value=httpx.Response(204))
+    respx.get(f"{CLOUD_ROOT}/field/customfield_10077/context").mock(
+        return_value=httpx.Response(200, json={"values": [{"id": "ctx-1"}], "isLast": True})
+    )
+    parent_route = respx.post(f"{CLOUD_ROOT}/field/customfield_10077/context/ctx-1/option").mock(
+        side_effect=[
+            httpx.Response(200, json={"options": [{"id": "201", "value": "dev"}]}),
+            httpx.Response(200, json={"options": [{"id": "202", "value": "eu", "optionId": "201"}]}),
+        ]
+    )
+
+    state = StateFile(env="dev", jira_url=BASE)
+    engine = _engine()
+    try:
+        await _in_ctx(
+            engine,
+            state,
+            lambda: op.create_custom_field(
+                alias="env",
+                name="Environment",
+                type=CascadingSelectField,
+                options=["dev"],
+                child_options={"dev": ["eu"]},
+            ),
+        )
+    finally:
+        await engine.close()
+
+    mapping = state.custom_fields["env"]
+    assert mapping.options == {"dev": "201"}
+    assert mapping.child_options == {"dev": {"eu": "202"}}
+    first = parent_route.calls[0].request.content.decode()
+    second = parent_route.calls[1].request.content.decode()
+    assert '{"options":[{"value":"dev"}]}' in first
+    assert '{"options":[{"value":"eu","optionId":"201"}]}' in second
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_add_custom_field_option_child_records_under_parent():
+
+    respx.get(f"{CLOUD_ROOT}/field/customfield_10042/context").mock(
+        return_value=httpx.Response(200, json={"values": [{"id": "ctx-1"}], "isLast": True})
+    )
+    respx.post(
+        f"{CLOUD_ROOT}/field/customfield_10042/context/ctx-1/option",
+        json__eq={"options": [{"value": "us", "optionId": "100"}]},
+    ).mock(return_value=httpx.Response(200, json={"options": [{"id": "300", "value": "us"}]}))
+
+    state = StateFile(env="dev", jira_url=BASE)
+    state.custom_fields["env"] = CustomFieldMapping(id="customfield_10042", options={"dev": "100"})
+    engine = _engine()
+    try:
+        await _in_ctx(
+            engine,
+            state,
+            lambda: op.add_custom_field_option(field_alias="env", value="us", parent="dev"),
+        )
+    finally:
+        await engine.close()
+    assert state.custom_fields["env"].child_options == {"dev": {"us": "300"}}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_add_custom_field_option_unknown_parent_raises():
+    from stint.exceptions import ConfigurationError
+
+    state = StateFile(env="dev", jira_url=BASE)
+    state.custom_fields["env"] = CustomFieldMapping(id="customfield_10042", options={"dev": "100"})
+    engine = _engine()
+    try:
+        with pytest.raises(ConfigurationError, match="no parent option 'prod'"):
+            await _in_ctx(
+                engine,
+                state,
+                lambda: op.add_custom_field_option(field_alias="env", value="eu", parent="prod"),
+            )
+    finally:
+        await engine.close()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_remove_custom_field_option_parent_deletes_children_first():
+    """Jira refuses to delete a parent with cascading options (pinned live):
+    the op deletes the tracked children first, then the parent."""
+
+    state = StateFile(env="dev", jira_url=BASE)
+    state.custom_fields["env"] = CustomFieldMapping(
+        id="customfield_10042",
+        options={"dev": "100", "prod": "110"},
+        child_options={"dev": {"eu": "300", "us": "301"}},
+    )
+    order: list[str] = []
+
+    def _route(opt_id: str) -> object:
+        return respx.delete(f"{CLOUD_ROOT}/field/customfield_10042/context/ctx-1/option/{opt_id}").mock(
+            side_effect=lambda request, opt_id=opt_id: (order.append(opt_id), httpx.Response(204))[1]
+        )
+
+    respx.get(f"{CLOUD_ROOT}/field/customfield_10042/context").mock(
+        return_value=httpx.Response(200, json={"values": [{"id": "ctx-1"}], "isLast": True})
+    )
+    for opt_id in ("300", "301", "100", "110"):
+        _route(opt_id)
+    engine = _engine()
+    try:
+        await _in_ctx(
+            engine,
+            state,
+            lambda: op.remove_custom_field_option(field_alias="env", value="dev"),
+        )
+    finally:
+        await engine.close()
+    assert order == ["300", "301", "100"]
+    assert state.custom_fields["env"].options == {"prod": "110"}
+    assert state.custom_fields["env"].child_options == {}

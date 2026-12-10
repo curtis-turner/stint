@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import typing
 from types import NoneType, UnionType
 from typing import Any, cast
@@ -9,7 +10,14 @@ from typing import Any, cast
 from pydantic import BaseModel
 
 from stint.exceptions import ConfigurationError
-from stint.fields import CheckboxesField, CustomField, MultiSelectField, RadioButtonsField, SelectField
+from stint.fields import (
+    CascadingSelectField,
+    CheckboxesField,
+    CustomField,
+    MultiSelectField,
+    RadioButtonsField,
+    SelectField,
+)
 from stint.registry import registry
 from stint.schema._meta import StintMeta
 
@@ -85,6 +93,8 @@ def _extract_and_validate_custom_fields(cls: type[BaseModel]) -> dict[str, Custo
             continue
         if cf.type in _SELECT_FIELD_TYPES:
             _validate_select_annotation(cls.__name__, attr_name, field_info.annotation, cf)
+        elif cf.type is CascadingSelectField:
+            _validate_cascading_annotation(cls.__name__, attr_name, field_info.annotation, cf)
         result[attr_name] = cf
     return result
 
@@ -119,6 +129,157 @@ def _validate_select_annotation(
             f"CustomField {cf.alias!r} options. " + "; ".join(detail) + ". "
             "Keep them in sync or remove one source of truth."
         )
+
+
+def _validate_cascading_annotation(
+    class_name: str,
+    attr_name: str,
+    annotation: Any,
+    cf: CustomField,
+) -> None:
+    """Raise ConfigurationError if the annotation doesn't match the option tree.
+
+    The annotation is a union of per-parent ``tuple[Literal[...], ...]``
+    members — each member sets a parent option plus one of its child
+    options, with the child Literal scoped to that parent:
+
+        tuple[Literal["dev"], Literal["eu", "us"]]
+        | tuple[Literal["prod"], Literal["eu", "apac"]]
+        | tuple[Literal["stage"], None]      # parent-only (child optional)
+
+    Pairing is enforced structurally (Pydantic validates the exact member),
+    and the form is valid under ty/mypy — a Literal of pair tuples is not
+    (tuple values are rejected inside Literal by both).
+
+    Rules mirror the select-style exact match: the member child values must
+    together cover the declared child_options tree exactly, and parent-only
+    members must name declared parents.
+    """
+    stripped = _strip_outer_none(annotation)
+    if stripped is None:
+        raise ConfigurationError(
+            f"{class_name}.{attr_name} is linked to CascadingSelectField "
+            f"{cf.alias!r} with parents {sorted(cf.options)}, but the Pydantic "
+            f"annotation is not a union of (parent, child) tuple members. "
+            f"Wrap the type so Pydantic validates the pairs per parent: "
+            f"Annotated[tuple[Literal[{'|'.join(repr(p) for p in cf.options)}], "
+            f"Literal[<children>] | None], {attr_name}_field]"
+        )
+    members = _union_members(stripped)
+    declared_pairs = set(_declared_pairs(cf))
+    declared_parents = set(cf.options)
+    covered: set[tuple[str, str]] = set()
+    parent_only: set[str] = set()
+    detail = []
+    for member in members:
+        parsed = _parse_cascading_member(member)
+        if parsed is None:
+            detail.append(f"member {member!r} is not tuple[Literal[...], Literal[...] | None]")
+            continue
+        parents, children, allows_none = parsed
+        orphan_p = sorted(parents - declared_parents)
+        if orphan_p:
+            detail.append(f"parent Literal values not in options: {orphan_p}")
+        for p in parents & declared_parents:
+            allowed = set(cf.child_options.get(p, ()))
+            orphan_c = sorted(children - allowed)
+            if orphan_c:
+                detail.append(f"child Literal values not in child_options[{p!r}]: {orphan_c}")
+            covered |= {(p, c) for c in children & allowed}
+            if allows_none:
+                parent_only |= parents
+    unpaired = sorted(declared_pairs - covered)
+    if unpaired:
+        detail.append(f"child_options pairs not covered by any member: {unpaired}")
+    if detail:
+        raise ConfigurationError(
+            f"{class_name}.{attr_name}: the annotation does not match the "
+            f"CustomField {cf.alias!r} option tree. " + "; ".join(detail) + ". "
+            "One tuple member per parent: tuple[Literal[<parent>], "
+            "Literal[<children>] | None] — the child Literal must list exactly "
+            "that parent's child_options, and every declared pair needs coverage."
+        )
+
+
+def _strip_outer_none(annotation: Any) -> Any | None:
+    """Unwrap Annotated and drop NoneType members from a union.
+
+    Returns the annotation with ``| None`` removed so the cascading member
+    scan sees the tuple union. An annotation that is NoneType itself, or a
+    union that reduces to nothing, returns None.
+    """
+    while True:
+        origin = typing.get_origin(annotation)
+        if origin is typing.Annotated:
+            annotation = typing.get_args(annotation)[0]
+            continue
+        if origin in (typing.Union, UnionType):
+            non_none = [a for a in typing.get_args(annotation) if a is not NoneType]
+            if not non_none:
+                return None
+            annotation = non_none[0] if len(non_none) == 1 else functools.reduce(lambda a, b: a | b, non_none)
+            if typing.get_origin(annotation) not in (typing.Union, UnionType):
+                continue
+            # Multi-member union, Nones stripped: members may still be
+            # Annotated-wrapped individually, but the member parser handles
+            # that; do not loop again (a rebuilt union is a fixed point).
+            return annotation
+        return annotation
+
+
+def _union_members(annotation: Any) -> tuple[Any, ...]:
+    """Union members of an annotation (a single non-union type is a 1-member union)."""
+    origin = typing.get_origin(annotation)
+    if origin in (typing.Union, UnionType):
+        return typing.get_args(annotation)
+    return (annotation,)
+
+
+def _parse_cascading_member(
+    member: Any,
+) -> tuple[set[str], set[str], bool] | None:
+    """Parse one union member: (parent values, child values, child may be None).
+
+    Accepts tuple[Literal[...], Literal[...]], tuple[Literal[...], None], and
+    tuple[Literal[...], Literal[...] | None]. Non-tuple members parse as None.
+    """
+    if typing.get_origin(member) is not tuple:
+        return None
+    args = typing.get_args(member)
+    if len(args) != 2:
+        return None
+    parent_args = typing.get_args(args[0])
+    if typing.get_origin(args[0]) is not typing.Literal or not parent_args:
+        return None
+    if not all(isinstance(a, str) for a in parent_args):
+        return None
+    # Child side: Literal, None, or Literal[...] | None.
+    child_annotation = args[1]
+    child_origin = typing.get_origin(child_annotation)
+    child_args = typing.get_args(child_annotation)
+    allows_none = False
+    if child_annotation is None or child_annotation is NoneType:
+        allows_none = True
+        literal_args: tuple[Any, ...] = ()
+    elif child_origin in (typing.Union, UnionType):
+        parts = list(child_args)
+        allows_none = NoneType in parts
+        parts = [a for a in parts if a is not NoneType]
+        if len(parts) != 1 or typing.get_origin(parts[0]) is not typing.Literal:
+            return None
+        literal_args = typing.get_args(parts[0])
+    elif child_origin is typing.Literal:
+        literal_args = child_args
+    else:
+        return None
+    if not all(isinstance(a, str) for a in literal_args):
+        return None
+    return set(parent_args), set(literal_args), allows_none
+
+
+def _declared_pairs(cf: CustomField) -> list[tuple[str, str]]:
+    """All (parent, child) pairs implied by cf.child_options, in declaration order."""
+    return [(p, c) for p, children in cf.child_options.items() for c in children]
 
 
 def _extract_literal_values(annotation: Any) -> set[Any] | None:

@@ -22,20 +22,65 @@ tags_field = CustomField(alias="release_tags", name="Tags", type=MultiSelectFiel
 
 - `alias` is the stable name used in imports, state files, and migrations — Jira's numeric field ids change per domain.
 - `type` maps to a Jira customfield type **plus** its JQL searcher key; without the right searcher, JQL clauses over the field fail.
-- `options` may only be given to (and are required by) elective types: `SelectField`, `MultiSelectField`, `RadioButtonsField`, `CheckboxesField`.
+- `options` may only be given to (and are required by) elective types: `SelectField`, `MultiSelectField`, `RadioButtonsField`, `CheckboxesField`. `CascadingSelectField` requires `options` (the parents) plus `child_options`.
 
 ### Field types
 
-`stint.fields` provides 18 marker classes, each carrying its Jira type id and searcher key:
+`stint.fields` provides 19 marker classes, each carrying its Jira type id and searcher key:
 
 | Category | Types |
 |---|---|
 | Text | `TextField`, `TextAreaField`, `ReadOnlyField` |
 | Selection (need `options`) | `SelectField`, `MultiSelectField`, `RadioButtonsField`, `CheckboxesField` |
+| Cascading selection (need `options` + `child_options`) | `CascadingSelectField` |
 | Numbers / dates | `NumberField`, `DateField`, `DateTimeField` |
 | People | `UserField`, `MultiUserField`, `GroupField`, `MultiGroupField` |
 | Links / versions | `URLField`, `VersionField`, `MultiVersionField` |
 | Freeform | `LabelsField` |
+
+### Cascading select
+
+`CascadingSelectField` declares two option tiers: `options` (the parents)
+and `child_options` (parent value -> child values). A parent with no
+children is declared by simply leaving it out of `child_options`:
+
+```python
+env_field = CustomField(
+    alias="env",
+    name="Environment",
+    type=CascadingSelectField,
+    options=["dev", "prod", "stage"],
+    child_options={"dev": ["eu", "us"], "prod": ["eu", "us", "apac"]},
+)
+```
+
+The IssueType attribute is a union of per-parent `tuple` members — each
+member validates a parent option together with one of THAT parent's child
+options. A `None` second element selects the parent only (Jira's child is
+optional):
+
+```python
+class Deployment(IssueType):
+    __alias__ = "deployment"
+
+    env: Annotated[
+        tuple[Literal["dev"], Literal["eu", "us"]]
+        | tuple[Literal["prod"], Literal["eu", "us", "apac"]]
+        | tuple[Literal["stage"], None]
+        | None,
+        env_field,
+    ] = None
+```
+
+stint cross-checks the annotation against the option tree at class
+definition time (every declared parent/child pair must be covered, child
+Literals must only list their own parent's children). Values hydrate back
+as the same 2-tuples with `None` in the child slot when no child is set.
+Cascading option drift diffs per parent (`add_custom_field_option` /
+`remove_custom_field_option` take `parent=`); removing a parent option
+deletes its children first, which Jira requires. Team-managed (TMP)
+projects do not support cascading select — the TMP write surface rejects
+the type at plan time.
 
 ## Screens, screen schemes, field configuration
 

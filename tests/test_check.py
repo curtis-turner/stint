@@ -16,7 +16,7 @@ import respx
 from stint import StateFile
 from stint.engine import Engine
 from stint.exceptions import ConfigurationError
-from stint.fields import CustomField, SelectField
+from stint.fields import CascadingSelectField, CustomField, SelectField
 from stint.registry import registry
 from stint.schema.issuetype import IssueType
 from stint.schema.project import Project
@@ -65,6 +65,27 @@ class Bug(IssueType):
 class Platform(Project):
     __key__ = "PLAT"
     __issuetypes__ = [Bug]
+
+
+cascading_env_field = CustomField(
+    alias="deployment_env",
+    name="Environment",
+    type=CascadingSelectField,
+    options=["dev"],
+    child_options={"dev": ["eu"]},
+)
+
+
+class CascBug(IssueType):
+    __alias__ = "casc_bug"
+    __title__ = "Casc Bug"
+    summary: str
+    env: Annotated[tuple[Literal["dev"], Literal["eu"]] | None, cascading_env_field]
+
+
+class CascProject(Project):
+    __key__ = "CASC"
+    __issuetypes__ = [CascBug]
 
 
 class _StubDialect:
@@ -376,3 +397,36 @@ async def test_degraded_check_reports_custom_field_missing_from_state():
     engine, _ = _engine_reflect_403(_CREATE_FIELDS)
     report = await engine.check(Platform, state)
     assert any("not in state" in e for e in report.errors)
+
+
+@pytest.mark.asyncio
+async def test_cascading_child_options_checked_per_parent():
+    """check() verifies cascading child options per parent: an extra child
+    is a warning, not an error (GH #21)."""
+    snap = Snapshot(server_info=ServerInfoSnapshot(deployment_type="Cloud", version="1000", base_url=BASE))
+    proj = ProjectSnapshot(id="proj-2", key="CASC", name="Cascade", issuetype_scheme_id="its-2")
+    snap.projects[proj.key] = proj
+    snap.custom_fields["customfield_10099"] = CustomFieldSnapshot(
+        id="customfield_10099",
+        name="Environment",
+        type_id="customfieldtypes:cascadingselect",
+        options={"dev": "200"},
+        child_options={"dev": {"eu": "300", "us": "301"}},  # extra child "us"
+    )
+    snap.issuetypes["10011"] = IssueTypeSnapshot(id="10011", name="Casc Bug")
+    snap.issuetype_schemes["its-2"] = IssueTypeSchemeSnapshot(id="its-2", name="s", issuetype_ids=("10011",))
+
+    state = StateFile(env="dev", jira_url=BASE)
+    state.custom_fields["deployment_env"] = CustomFieldMapping(
+        id="customfield_10099",
+        options={"dev": "200"},
+        child_options={"dev": {"eu": "300", "us": "301"}},
+    )
+    state.issuetypes["casc_bug"] = SimpleMapping(id="10011")
+    state.projects["CASC"] = ProjectMapping(id="proj-2", key="CASC")
+
+    engine, _ = _engine_with(snap, {"10011": {"summary", "customfield_10099"}})
+    report = await engine.check(CascProject, state)
+    # The declared tree covers "eu"; the extra "us" is the only mismatch.
+    assert any("not declared in the schema: ['us']" in w for w in report.warnings)
+    assert all("us" not in e for e in report.errors)

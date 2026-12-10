@@ -34,6 +34,7 @@ from stint.exceptions import (
     UnsupportedTMPOpError,
 )
 from stint.fields import (
+    CascadingSelectField,
     CheckboxesField,
     CustomField,
     DateField,
@@ -138,6 +139,7 @@ __all__ = [
     "SecurityLevelSnapshot",
     "SecurityScheme",
     "SecuritySchemeSnapshot",
+    "CascadingSelectField",
     "SelectField",
     "Session",
     "ServerInfoSnapshot",

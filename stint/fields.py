@@ -82,6 +82,11 @@ class CheckboxesField(_FieldType):
     searcher_key = _CFT + "multiselectsearcher"
 
 
+class CascadingSelectField(_FieldType):
+    jira_type_id = _CFT + "cascadingselect"
+    searcher_key = _CFT + "cascadingselectsearcher"
+
+
 class LabelsField(_FieldType):
     jira_type_id = _CFT + "labels"
     searcher_key = _CFT + "labelsearcher"
@@ -151,6 +156,10 @@ class CustomField:
     type: type[_FieldType]
     description: str = ""
     options: list[str] = field(default_factory=list)
+    # Cascading select only: parent option value -> child option values.
+    # Keys must all appear in `options` (the parent list); a parent with an
+    # empty list (or absent from the dict) is a legal childless parent.
+    child_options: dict[str, list[str]] = field(default_factory=dict)
     # Declaring module for scoped autogenerate; recorded by the registry at
     # registration time (frame inspection), used to keep a field declared by
     # the --schema module in scope even when no scheme references it yet (M5).
@@ -161,12 +170,29 @@ class CustomField:
             raise ValueError("CustomField requires a non-empty alias")
         if not self.name:
             raise ValueError("CustomField requires a non-empty name")
-        if self.options and self.type not in _SELECT_TYPES:
+        if self.options and self.type not in _SELECT_TYPES and self.type is not CascadingSelectField:
             raise ValueError(
                 f"CustomField {self.alias!r}: options only valid for select-style types, got {self.type.__name__}"
             )
         if self.type in _SELECT_TYPES and not self.options:
             raise ValueError(f"CustomField {self.alias!r}: select-style fields require options")
+        if self.child_options and self.type is not CascadingSelectField:
+            raise ValueError(
+                f"CustomField {self.alias!r}: child_options only valid for CascadingSelectField, "
+                f"got {self.type.__name__}"
+            )
+        if self.type is CascadingSelectField and not self.options:
+            raise ValueError(f"CustomField {self.alias!r}: CascadingSelectField requires options (the parents)")
+        for parent, children in self.child_options.items():
+            if parent not in self.options:
+                raise ValueError(
+                    f"CustomField {self.alias!r}: child_options key {parent!r} is not in options {self.options!r}"
+                )
+            if not children:
+                raise ValueError(
+                    f"CustomField {self.alias!r}: child_options[{parent!r}] is empty; omit the key "
+                    f"to declare a childless parent"
+                )
         # Lazy import to avoid cycles at module-load time.
         from stint.registry import registry
 

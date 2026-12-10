@@ -54,13 +54,27 @@ def _required(raw: dict[str, Any], key: str, where: str) -> Any:
 class CustomFieldMapping:
     id: str
     options: dict[str, str] = field(default_factory=dict)  # option name -> option id
+    # Cascading select only: parent option name -> (child option name -> child
+    # option id). Jira's option list is flat; children are the entries whose
+    # ``optionId`` names a parent option.
+    child_options: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return _drop_empty({"id": self.id, "options": dict(self.options)})
+        return _drop_empty(
+            {
+                "id": self.id,
+                "options": dict(self.options),
+                "child_options": {p: dict(c) for p, c in self.child_options.items()},
+            }
+        )
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any], *, where: str = "<custom field mapping>") -> CustomFieldMapping:
-        return cls(id=_required(raw, "id", where), options=dict(raw.get("options", {})))
+        return cls(
+            id=_required(raw, "id", where),
+            options=dict(raw.get("options", {})),
+            child_options={p: dict(c) for p, c in (raw.get("child_options") or {}).items()},
+        )
 
 
 @dataclass

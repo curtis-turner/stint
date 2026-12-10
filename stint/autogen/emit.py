@@ -439,13 +439,18 @@ def _render_one(change: Change, allow_lockout: bool = False) -> str:
             return "\n".join(lines)
         type_repr = cls.__name__
         options_kv = f",\n        options={list(change.options)!r}" if change.options else ""
+        child_options_kv = (
+            f",\n        child_options={{{', '.join(f'{p!r}: {list(c)!r}' for p, c in change.child_options.items())}}}"
+            if change.child_options
+            else ""
+        )
         desc_kv = f",\n        description={change.description!r}" if change.description else ""
         searcher_kv = f",\n        searcher_key={change.searcher_key!r}" if change.searcher_key else ""
         return (
             f"    await op.create_custom_field(\n"
             f"        alias={change.alias!r},\n"
             f"        name={change.name!r},\n"
-            f"        type={type_repr}{desc_kv}{searcher_kv}{options_kv},\n"
+            f"        type={type_repr}{desc_kv}{searcher_kv}{options_kv}{child_options_kv},\n"
             f"    )"
         )
 
@@ -459,18 +464,20 @@ def _render_one(change: Change, allow_lockout: bool = False) -> str:
         )
 
     if isinstance(change, AddCustomFieldOption):
+        parent_kv = f",\n        parent={change.parent!r}," if change.parent is not None else ""
         return (
             f"    await op.add_custom_field_option(\n"
             f"        field_alias={change.field_alias!r},\n"
-            f"        value={change.value!r},\n"
+            f"        value={change.value!r},{parent_kv}\n"
             f"    )"
         )
 
     if isinstance(change, RemoveCustomFieldOption):
+        parent_kv = f",\n        parent={change.parent!r}," if change.parent is not None else ""
         return (
             f"    await op.remove_custom_field_option(\n"
             f"        field_alias={change.field_alias!r},\n"
-            f"        value={change.value!r},\n"
+            f"        value={change.value!r},{parent_kv}\n"
             f"    )"
         )
 

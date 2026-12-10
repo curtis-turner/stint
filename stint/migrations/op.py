@@ -29,7 +29,7 @@ from stint.lockout import (
     missing_permissions,
     restrict_rule_parameters,
 )
-from stint.migrations.context import get_context
+from stint.migrations.context import MigrationContext, get_context
 from stint.migrations.exceptions import UnsupportedDowngradeError
 from stint.schema.automation import ref_placeholder, substitute_refs, unresolved_refs
 from stint.state.file import (
@@ -51,12 +51,16 @@ async def create_custom_field(
     type: type[_FieldType],
     description: str = "",
     options: Iterable[str] | None = None,
+    child_options: Mapping[str, Iterable[str]] | None = None,
     searcher_key: str | None = None,
 ) -> str:
     """Create a Jira custom field and register its alias→ID mapping.
 
     For select-style fields, also creates each option and records the
-    option-name → option-ID mapping in the state file.
+    option-name → option-ID mapping in the state file. For
+    CascadingSelectField, ``options`` are the parents and
+    ``child_options`` maps parent value -> child values (children are
+    created against their parent's option id).
 
     Returns the new Jira field id (e.g. "customfield_10042"). Idempotent:
     re-running with an alias already present in state returns the existing id
@@ -66,15 +70,9 @@ async def create_custom_field(
     _require_alias(alias, "create_custom_field")
     existing = ctx.state.custom_fields.get(alias)
     if existing is not None:
-        # Idempotent path: fill in any missing options, return.
-        for opt_value in options or []:
-            if opt_value not in existing.options:
-                opt_id = await ctx.engine.dialect.add_custom_field_option(
-                    existing.id,
-                    opt_value,
-                )
-                existing.options[opt_value] = opt_id
-                ctx.persist()
+        # Idempotent path: fill in any missing options (parents, then each
+        # parent's missing children), return.
+        await _fill_missing_options(ctx, existing.id, existing, options, child_options)
         return existing.id
 
     field_id = await ctx.engine.dialect.create_custom_field(
@@ -98,11 +96,45 @@ async def create_custom_field(
     # endpoint now, so a freshly-created field matches the schema immediately.
     if description:
         await ctx.engine.dialect.update_custom_field(field_id, description=description)
-    for opt_value in options or []:
-        opt_id = await ctx.engine.dialect.add_custom_field_option(field_id, opt_value)
-        ctx.state.custom_fields[alias].options[opt_value] = opt_id
-        ctx.persist()
+    await _fill_missing_options(ctx, field_id, ctx.state.custom_fields[alias], options, child_options)
     return field_id
+
+
+async def _fill_missing_options(
+    ctx: MigrationContext,
+    field_id: str,
+    mapping: CustomFieldMapping,
+    options: Iterable[str] | None,
+    child_options: Mapping[str, Iterable[str]] | None,
+) -> None:
+    """Create any declared-but-unmapped parent and child options.
+
+    Shared by the fresh-create and idempotent paths so a mid-loop failure
+    always leaves the field plus already-created options on disk and a
+    re-run fills exactly the gaps.
+    """
+    for opt_value in options or []:
+        if opt_value in mapping.options:
+            continue
+        opt_id = await ctx.engine.dialect.add_custom_field_option(field_id, opt_value)
+        mapping.options[opt_value] = opt_id
+        ctx.persist()
+    for parent_value, children in (child_options or {}).items():
+        parent_id = mapping.options.get(parent_value)
+        if not parent_id:
+            raise ConfigurationError(
+                f"create_custom_field: child_options references parent {parent_value!r}, which is not in options."
+            )
+        for child_value in children:
+            if child_value in mapping.child_options.get(parent_value, {}):
+                continue
+            child_id = await ctx.engine.dialect.add_custom_field_option(
+                field_id,
+                child_value,
+                parent_id=parent_id,
+            )
+            mapping.child_options.setdefault(parent_value, {})[child_value] = child_id
+            ctx.persist()
 
 
 async def update_custom_field(
@@ -123,42 +155,95 @@ async def update_custom_field(
     )
 
 
-async def add_custom_field_option(*, field_alias: str, value: str) -> str:
+async def add_custom_field_option(
+    *,
+    field_alias: str,
+    value: str,
+    parent: str | None = None,
+) -> str:
     """Add an option to an existing select-style custom field. Records the
-    new option id under state.custom_fields[alias].options[value]."""
+    new option id under state.custom_fields[alias].options[value]. With
+    ``parent`` (CascadingSelectField), adds a child option under the named
+    parent option; the id lands in .child_options[parent][value]."""
     ctx = get_context()
     mapping = _require_existing(
         "add_custom_field_option",
         field_alias,
         ctx.state.custom_fields,
     )
-    if value in mapping.options:
+    if parent is None:
+        if value in mapping.options:
+            raise ConfigurationError(
+                f"add_custom_field_option: field {field_alias!r} already has "
+                f"option {value!r} (id={mapping.options[value]!r})."
+            )
+        opt_id = await ctx.engine.dialect.add_custom_field_option(mapping.id, value)
+        mapping.options[value] = opt_id
+        ctx.persist()
+        return opt_id
+    parent_id = mapping.options.get(parent)
+    if not parent_id:
         raise ConfigurationError(
-            f"add_custom_field_option: field {field_alias!r} already has "
-            f"option {value!r} (id={mapping.options[value]!r})."
+            f"add_custom_field_option: field {field_alias!r} has no parent "
+            f"option {parent!r} to add a child under. Known parents: {sorted(mapping.options)}"
         )
-    opt_id = await ctx.engine.dialect.add_custom_field_option(mapping.id, value)
-    mapping.options[value] = opt_id
+    if value in mapping.child_options.get(parent, {}):
+        raise ConfigurationError(
+            f"add_custom_field_option: field {field_alias!r} already has child "
+            f"option {value!r} under parent {parent!r} "
+            f"(id={mapping.child_options[parent][value]!r})."
+        )
+    opt_id = await ctx.engine.dialect.add_custom_field_option(mapping.id, value, parent_id=parent_id)
+    mapping.child_options.setdefault(parent, {})[value] = opt_id
     ctx.persist()
     return opt_id
 
 
-async def remove_custom_field_option(*, field_alias: str, value: str) -> None:
+async def remove_custom_field_option(
+    *,
+    field_alias: str,
+    value: str,
+    parent: str | None = None,
+) -> None:
     """Delete an option from a select-style custom field. Destroys all uses
     of that option on existing issues; downgrade-style guard with op.unsupported
-    in destructive downgrades."""
+    in destructive downgrades. With ``parent`` (CascadingSelectField), deletes
+    that child option; without it, deletes the parent option (its child
+    options go first — Jira refuses to delete a parent that still has
+    children)."""
     ctx = get_context()
     mapping = _require_existing(
         "remove_custom_field_option",
         field_alias,
         ctx.state.custom_fields,
     )
+    if parent is not None:
+        child_id = mapping.child_options.get(parent, {}).get(value)
+        if child_id is None:
+            raise ConfigurationError(
+                f"remove_custom_field_option: field {field_alias!r} has no child "
+                f"option {value!r} under parent {parent!r}."
+            )
+        await ctx.engine.dialect.delete_custom_field_option(mapping.id, child_id)
+        del mapping.child_options[parent][value]
+        if not mapping.child_options[parent]:
+            del mapping.child_options[parent]
+        ctx.persist()
+        return
     opt_id = mapping.options.get(value)
     if opt_id is None:
         raise ConfigurationError(
             f"remove_custom_field_option: field {field_alias!r} has no option "
             f"named {value!r}. Known: {sorted(mapping.options)}"
         )
+    # Children first: Jira rejects deleting a parent that still has cascading
+    # options. Delete only the children tracked in state; if any are missing
+    # from state they were removed out-of-band and Jira's rejection would
+    # surface then.
+    for child_id in list(mapping.child_options.get(value, {}).values()):
+        await ctx.engine.dialect.delete_custom_field_option(mapping.id, child_id)
+    if value in mapping.child_options:
+        del mapping.child_options[value]
     await ctx.engine.dialect.delete_custom_field_option(mapping.id, opt_id)
     del mapping.options[value]
     ctx.persist()

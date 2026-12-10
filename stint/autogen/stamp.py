@@ -122,7 +122,11 @@ def _stamp_custom_fields(state, snapshot, desired, report) -> None:
                 )
             continue
         options = dict(match.options)
-        state.custom_fields[alias] = CustomFieldMapping(id=match.id, options=options)
+        state.custom_fields[alias] = CustomFieldMapping(
+            id=match.id,
+            options=options,
+            child_options={p: dict(c) for p, c in match.child_options.items()},
+        )
         report.matched.append(("custom_field", alias, match.id))
 
 

@@ -8,6 +8,8 @@ import pytest
 import respx
 
 from stint import APITokenAuth, create_engine
+from stint.client.http import JiraHTTPClient
+from stint.dialects.jira.cloud import JiraCloudDialect
 from tests._stubs import stub_project_roles_and_permission_schemes as _stub_project_roles_and_permission_schemes
 from tests._stubs import stub_workflows as _stub_workflows
 
@@ -1011,3 +1013,70 @@ async def test_add_project_role_actor_tolerates_already_in_role():
     async with _cloud_engine() as eng:
         await eng.dialect.add_project_role_actor("12345", role_name="Browse", account_id="acct-1")
     assert post.called
+
+
+# ── Cascading select reflect + option create (GH #21) ─────────────────
+@pytest.mark.asyncio
+@respx.mock
+async def test_cloud_reflect_cascading_child_options():
+    """A cascading select field's flat option list is parsed into parents +
+    nested children via optionId."""
+    _stub_empty(respx.mock)
+    respx.get(f"{CLOUD_ROOT}/field/search").mock(
+        return_value=httpx.Response(
+            200,
+            json=_paginated(
+                [
+                    {
+                        "id": "customfield_10503",
+                        "name": "Environment",
+                        "schema": {"custom": "com.atlassian.jira.plugin.system.customfieldtypes:cascadingselect"},
+                    },
+                ]
+            ),
+        )
+    )
+    respx.get(f"{CLOUD_ROOT}/field/customfield_10503/context").mock(
+        return_value=httpx.Response(
+            200,
+            json=_paginated([{"id": "21000", "name": "Default", "isGlobalContext": True}]),
+        )
+    )
+    respx.get(f"{CLOUD_ROOT}/field/customfield_10503/context/21000/option").mock(
+        return_value=httpx.Response(
+            200,
+            json=_paginated(
+                [
+                    {"id": "30001", "value": "dev"},
+                    {"id": "30002", "value": "prod"},
+                    {"id": "30003", "value": "eu", "optionId": "30001"},
+                    {"id": "30004", "value": "us", "optionId": "30001"},
+                ]
+            ),
+        )
+    )
+    async with _cloud_engine() as eng:
+        snap = await eng.reflect()
+    cf = snap.custom_fields["customfield_10503"]
+    assert cf.options == {"dev": "30001", "prod": "30002"}
+    assert cf.child_options == {"dev": {"eu": "30003", "us": "30004"}}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_cloud_add_custom_field_option_child_sends_optionid():
+    """A child option create sends {value, optionId} against the parent's
+    option id (pinned live; the v3 cascading shape)."""
+    respx.get(f"{CLOUD_ROOT}/field/customfield_10503/context").mock(
+        return_value=httpx.Response(
+            200,
+            json=_paginated([{"id": "21000", "name": "Default", "isGlobalContext": True}]),
+        )
+    )
+    route = respx.post(f"{CLOUD_ROOT}/field/customfield_10503/context/21000/option").mock(
+        return_value=httpx.Response(200, json={"options": [{"id": "30005", "value": "eu", "optionId": "30001"}]})
+    )
+    dialect = JiraCloudDialect(JiraHTTPClient(BASE, auth=APITokenAuth(email="a@b.c", token="t")))
+    opt_id = await dialect.add_custom_field_option("customfield_10503", "eu", parent_id="30001")
+    assert opt_id == "30005"
+    assert route.calls.last.request.content.decode() == '{"options":[{"value":"eu","optionId":"30001"}]}'

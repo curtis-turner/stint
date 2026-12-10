@@ -732,3 +732,28 @@ def test_cli_stamp_jira_cloud_tmp_requires_tmp_project(tmp_path, monkeypatch):
                 "SEC",
             ]
         )
+
+
+def test_stamp_matches_cascading_field_with_child_options():
+    from stint.fields import CascadingSelectField, CustomField
+
+    CustomField(
+        alias="env",
+        name="Environment",
+        type=CascadingSelectField,
+        options=["dev", "prod"],
+        child_options={"dev": ["eu", "us"], "prod": ["eu"]},
+    )
+    state = StateFile(env="dev", jira_url="x")
+    snap = _empty_snapshot()
+    snap.custom_fields["customfield_10077"] = CustomFieldSnapshot(
+        id="customfield_10077",
+        name="Environment",
+        type_id=CascadingSelectField.jira_type_id,
+        options={"dev": "200", "prod": "201"},
+        child_options={"dev": {"eu": "300", "us": "301"}, "prod": {"eu": "302"}},
+    )
+    stamp(state, snap)
+    mapping = state.custom_fields["env"]
+    assert mapping.options == {"dev": "200", "prod": "201"}
+    assert mapping.child_options == {"dev": {"eu": "300", "us": "301"}, "prod": {"eu": "302"}}
