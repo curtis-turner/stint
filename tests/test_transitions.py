@@ -112,7 +112,7 @@ def test_field_keys_map_status_category_to_status_once():
 
 def test_payload_builder_skips_status_category():
     ticket = Ticket(summary="boom", status="Done", status_category="done")
-    fields = build_fields_payload(ticket, _state(), is_cloud=True)
+    fields = build_fields_payload(ticket, _state())
     assert "status_category" not in fields
 
 

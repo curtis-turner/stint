@@ -251,7 +251,6 @@ class AsyncSession:
         Raises ``PartialCommitError`` if ANY operation fails (the exception
         carries the full result list). Successful work is not rolled back.
         """
-        is_cloud = self._is_cloud()
         results: list[CommitResult] = []
 
         # 1. Inserts (in add() order)
@@ -264,7 +263,6 @@ class AsyncSession:
                 body = build_insert_payload(
                     instance,
                     self.state,
-                    is_cloud=is_cloud,
                     project_key=project_key,
                 )
                 response = await self.engine.dialect.create_issue(body)
@@ -301,7 +299,6 @@ class AsyncSession:
                 body = build_update_payload(
                     instance,
                     self.state,
-                    is_cloud=is_cloud,
                     dirty=dirty,
                 )
                 await self.engine.dialect.update_issue(key_tuple[1], body)
@@ -534,8 +531,8 @@ class AsyncSession:
                 # ("customfield_10044") — ``field`` never starts with
                 # customfield_ there, so the id lookup is the only one that
                 # fires on Cloud. ``field`` itself holds the raw id on some
-                # payloads (older Data Center), and stays the display name
-                # for system fields and unknown ids.
+                # payloads, and stays the display name for system fields
+                # and unknown ids.
                 alias = id_to_alias.get(str(item.get("fieldId") or "")) or id_to_alias.get(field_name)
                 if alias is not None:
                     field_name = alias
@@ -744,9 +741,6 @@ class AsyncSession:
             return set()
         current = instance.model_dump()
         return {attr for attr, value in current.items() if baseline.get(attr) != value and attr != "key"}
-
-    def _is_cloud(self) -> bool:
-        return self.engine.dialect.name == "jira_cloud"
 
 
 def _comment_from_payload(raw: dict[str, Any]) -> Comment:
