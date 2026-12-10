@@ -238,15 +238,25 @@ await session.commit()  # sent as {"accountId": "..."}
 
 ## Descriptions: Atlassian Document Format
 
-Jira descriptions are ADF documents, not plain text. The [`stint.query.adf`](../api/query.md) module wraps plain text going in and parses it coming back:
+Jira descriptions (and `environment`) are ADF documents on Cloud, not plain text. Plain strings are wrapped automatically on write (`"First line\nSecond line"` becomes paragraphs with `hardBreak` line breaks) and parsed back to text on read. A `str` attribute is all you need for text:
 
 ```python
-from stint.query import adf
-
-bug.description = adf.wrap_plain_text("First line\nSecond line")
-...
-text = adf.parse_text(adf)  # read back as plain text
+bug.description = "First line\n\nSecond paragraph"
 ```
+
+For rich content, type the attribute `str | dict`, build ADF nodes with the helpers in [`stint.adf`](../api/query.md), and assign the document — a dict value is sent as raw ADF untouched:
+
+```python
+from stint import adf
+
+bug.description = adf.doc(
+    adf.heading(2, "Repro"),
+    adf.bullet_list("step one", "step two"),
+    adf.paragraph("Fails on ", adf.bold("every"), adf.link(" attempt", "https://...")),
+)
+```
+
+Marks available: `adf.bold`, `adf.italic`, `adf.code`, `adf.strike`, `adf.link`; blocks: `adf.paragraph`, `adf.heading`, `adf.bullet_list`, `adf.ordered_list`, `adf.code_block`. Comments accept the same: a `str` body wraps to ADF on Cloud, a `dict` body is sent as raw ADF.
 
 A runnable ADF walkthrough lives in [`examples/adf/`](https://github.com/curtis-turner/stint/tree/main/examples/adf), including round-tripping generated ADF JSON.
 

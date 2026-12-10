@@ -4,6 +4,32 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.30.0] - 2026-12-10
+
+### Added
+
+- **ADF builder helpers** (GH #82): `stint.adf` is now public, with
+  `doc`, `paragraph`, `heading`, `bullet_list`, `ordered_list`,
+  `code_block`, `hard_break`, `text`, `bold`, `italic`, `code`,
+  `strike`, `link` for authoring structured content. Node shapes
+  live-verified (notes/adf_research.md); `codeBlock` deliberately omits
+  `attrs` when no language is given — Jira 400s on
+  `{"language": None}`.
+- `description` / `environment` (and any ADF system text field) accept
+  a raw ADF `dict` value on Cloud writes — sent as-is, like
+  TextAreaField already did. Declare the attribute
+  `str | dict[str, Any] | None`.
+
+### Fixed
+
+- **A single `\n` now renders as a line break**: `wrap_plain_text`
+  emits ADF `hardBreak` nodes for intra-paragraph newlines instead of
+  embedding `\n` in a text node (which Jira does not render as a break).
+  Live-verified: text/hardBreak/text round-trips verbatim.
+  `parse_text` maps `hardBreak` → `\n` so wrap/parse round-trips, and
+  joins adjacent text leaves without inserting spaces (mark runs like
+  `bold` no longer gain stray spaces).
+
 ## [0.29.1] - 2026-12-10
 
 ### Fixed

@@ -56,7 +56,7 @@ from stint.fields import (
     VersionField,
 )
 from stint.migrations import Migration, MigrationContext, get_context, load_migrations, op
-from stint.query import AsyncSession, CommitResult, Session, and_, not_, or_, select
+from stint.query import AsyncSession, CommitResult, Session, adf, and_, not_, or_, select
 from stint.registry import registry
 from stint.schema import FieldConfiguration, IssueType, Project, Screen, ScreenScheme
 from stint.schema.automation import AutomationRule, AutomationRuleScheme, ControlFieldGuard
@@ -82,7 +82,7 @@ from stint.state import (
 )
 from stint.validate import validate, validate_or_raise
 
-__version__ = "0.29.1"
+__version__ = "0.30.0"
 
 __all__ = [
     "APITokenAuth",
@@ -93,6 +93,7 @@ __all__ = [
     "AutomationRule",
     "AutomationRuleScheme",
     "BasicAuth",
+    "adf",
     "CheckboxesField",
     "CommitResult",
     "ConfigurationError",

@@ -171,6 +171,23 @@ def test_hydrate_environment_from_adf():
     assert bug.environment == "linux/amd64"
 
 
+def test_payload_system_text_field_dict_passthrough():
+    """A dict value for description/environment is taken as raw ADF and
+    sent as-is (builder output: stint.adf.doc(...)); a str still wraps."""
+    from stint.query import adf as adf_mod
+
+    rich = adf_mod.doc(
+        adf_mod.heading(2, "Env"),
+        adf_mod.bullet_list("linux", adf_mod.paragraph("mac ", adf_mod.bold("m1"))),
+    )
+    bug_str = p.Foo(summary="x", environment="plain")
+    bug_dict = p.Foo(summary="x", environment=rich)
+    cloud_str = build_fields_payload(bug_str, _platform_state(), is_cloud=True)
+    cloud_dict = build_fields_payload(bug_dict, _platform_state(), is_cloud=True)
+    assert cloud_str["environment"]["type"] == "doc"  # wrapped
+    assert cloud_dict["environment"] == rich  # passthrough, untouched
+
+
 def test_payload_omits_unset_optionals():
     """assignee is Optional[str] = None; description default None. Skipped
     so a PUT doesn't accidentally clear existing Jira data."""
