@@ -162,9 +162,10 @@ async def add_custom_field_option(
     parent: str | None = None,
 ) -> str:
     """Add an option to an existing select-style custom field. Records the
-    new option id under state.custom_fields[alias].options[value]. With
-    ``parent`` (CascadingSelectField), adds a child option under the named
-    parent option; the id lands in .child_options[parent][value]."""
+    new option id in the mapping's ``options`` map, keyed by the option
+    value. With ``parent`` (CascadingSelectField), adds a child option
+    under the named parent option; the id lands in the mapping's
+    ``child_options`` map under the parent, keyed by the child value."""
     ctx = get_context()
     mapping = _require_existing(
         "add_custom_field_option",
