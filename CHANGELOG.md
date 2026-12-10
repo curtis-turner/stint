@@ -4,6 +4,18 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.0] - 2026-12-10
+
+### Added
+
+- **`ProjectPickerField`** (GH #78): the one standard bundled custom field
+  type without a marker class (`customfieldtypes:project`, searcher
+  `projectsearcher`). Values are project keys (`str`); Cloud writes take
+  `{"key": KEY}` and reads hydrate from the project object back to the
+  key — both live-verified (`scripts/probe_project_picker.py`, verdicts
+  in `notes/project_picker_research.md`). TMP deliberately rejects the
+  type at plan time until the TMP probe answers (GH #83).
+
 ## [0.31.0] - 2026-12-10
 
 ### Added

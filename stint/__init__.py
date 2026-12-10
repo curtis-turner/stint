@@ -46,6 +46,7 @@ from stint.fields import (
     MultiUserField,
     MultiVersionField,
     NumberField,
+    ProjectPickerField,
     RadioButtonsField,
     ReadOnlyField,
     SelectField,
@@ -82,7 +83,7 @@ from stint.state import (
 )
 from stint.validate import validate, validate_or_raise
 
-__version__ = "0.31.0"
+__version__ = "0.32.0"
 
 __all__ = [
     "APITokenAuth",
@@ -118,6 +119,7 @@ __all__ = [
     "MultiVersionField",
     "NotFoundError",
     "NumberField",
+    "ProjectPickerField",
     "PATAuth",
     "PartialCommitError",
     "PermissionScheme",

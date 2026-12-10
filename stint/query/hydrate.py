@@ -28,6 +28,7 @@ from stint.fields import (
     MultiSelectField,
     MultiUserField,
     MultiVersionField,
+    ProjectPickerField,
     RadioButtonsField,
     SelectField,
     TextAreaField,
@@ -197,6 +198,12 @@ def _coerce_custom_field(field_type: type[_FieldType], raw: Any) -> Any:
     if field_type in (VersionField, GroupField):
         if isinstance(raw, dict):
             return raw.get("name")
+        return raw
+    if field_type is ProjectPickerField:
+        # Cloud reads answer the full project object; the attribute stores
+        # the project key (same key the write path takes).
+        if isinstance(raw, dict):
+            return raw.get("key") or raw.get("value")
         return raw
     if field_type in (MultiVersionField, MultiGroupField):
         if isinstance(raw, list):

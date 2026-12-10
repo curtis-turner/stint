@@ -26,7 +26,7 @@ tags_field = CustomField(alias="release_tags", name="Tags", type=MultiSelectFiel
 
 ### Field types
 
-`stint.fields` provides 19 marker classes, each carrying its Jira type id and searcher key:
+`stint.fields` provides 20 marker classes, each carrying its Jira type id and searcher key:
 
 | Category | Types |
 |---|---|
@@ -35,7 +35,7 @@ tags_field = CustomField(alias="release_tags", name="Tags", type=MultiSelectFiel
 | Cascading selection (need `options` + `child_options`) | `CascadingSelectField` |
 | Numbers / dates | `NumberField`, `DateField`, `DateTimeField` |
 | People | `UserField`, `MultiUserField`, `GroupField`, `MultiGroupField` |
-| Links / versions | `URLField`, `VersionField`, `MultiVersionField` |
+| Links / versions / projects | `URLField`, `VersionField`, `MultiVersionField`, `ProjectPickerField` |
 | Freeform | `LabelsField` |
 
 ### Cascading select
