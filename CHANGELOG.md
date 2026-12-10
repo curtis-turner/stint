@@ -4,6 +4,23 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.0] - 2026-12-10
+
+### Added
+
+- **System-field write/read transforms for the list-of-name fields**
+  (GH #79): `components`, `fix_versions`, `versions`,
+  `affects_versions` take and return lists of names. Writes wrap names
+  into `{"name": ...}` objects (a bare list of strings 400s,
+  live-verified); reads flatten the objects back to names; the
+  `?fields=` request and payload keys use Jira's camelCase ids.
+- **Naming convention**: Python attributes are snake_case, Jira gets
+  camelCase — `jira_system_field_id` strips spaces and underscores
+  (so `fix_versions`/`fixversions`/`fixVersions` all normalize to the
+  same reference-space id) and `jira_system_field_wire_id` restores
+  Jira's camelCase at the wire boundary. `check()` compares attrs
+  against createmeta ids case-folded.
+
 ## [0.33.0] - 2026-12-10
 
 ### Removed

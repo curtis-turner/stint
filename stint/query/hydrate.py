@@ -21,6 +21,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from stint.fields import (
+    _LIST_OF_NAME_SYSTEM_FIELDS,
     CascadingSelectField,
     CheckboxesField,
     GroupField,
@@ -35,6 +36,8 @@ from stint.fields import (
     UserField,
     VersionField,
     _FieldType,
+    jira_system_field_id,
+    jira_system_field_wire_id,
 )
 from stint.query.adf import SYSTEM_TEXT_FIELDS, parse_text
 
@@ -62,7 +65,7 @@ def field_keys_for_model(model: type[IssueType], state: StateFile) -> list[str]:
             # status_category is not a Jira field of its own: it rides on the
             # status payload (fields.status.statusCategory). Request `status`
             # once for both attributes.
-            keys.append("status" if attr_name == "status_category" else attr_name)
+            keys.append("status" if attr_name == "status_category" else jira_system_field_wire_id(attr_name))
             continue
         mapping = state.custom_fields.get(cf.alias)
         if mapping is None:
@@ -102,7 +105,7 @@ def hydrate(
                     if isinstance(category, dict) and category.get("key") is not None:
                         kwargs[attr_name] = str(category["key"])
                 continue
-            raw = fields_data.get(attr_name)
+            raw = fields_data.get(jira_system_field_wire_id(attr_name))
             if raw is None and field_info.is_required():
                 continue  # let Pydantic raise if truly required
             kwargs[attr_name] = _coerce_system_field(attr_name, raw)
@@ -133,6 +136,11 @@ def _coerce_system_field(attr_name: str, raw: Any) -> Any:
     Strings and primitives pass through unchanged."""
     if raw is None:
         return None
+    if isinstance(raw, list) and jira_system_field_id(attr_name) in _LIST_OF_NAME_SYSTEM_FIELDS:
+        # components/fixVersions/versions/affectsVersions answer as a list
+        # of objects; the attribute stores the names (the same values the
+        # write path takes).
+        return [v.get("name") if isinstance(v, dict) else v for v in raw]
     if isinstance(raw, dict):
         # description/environment are ADF documents on Cloud (see
         # adf.SYSTEM_TEXT_FIELDS)

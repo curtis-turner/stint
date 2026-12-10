@@ -148,16 +148,48 @@ _SELECT_TYPES = (SelectField, MultiSelectField, RadioButtonsField, CheckboxesFie
 
 
 def jira_system_field_id(ref: str) -> str:
-    """Normalize a field reference that is not a state alias to a Jira field id.
+    """Normalize a field reference that is not a state alias to stint's
+    lowercase reference-space id.
 
     Custom fields resolve through state by alias; system fields ("Summary",
     "Description", ...) are not in state and are addressed by their Jira
-    field id, which is the display name lowercased with spaces stripped
-    ("Summary" -> "summary"). Shared so the screen/field-configuration ops
-    (which write this form) and the autogen drift helpers (which compare
-    against it) can never disagree.
+    field id, which is the display name lowercased with spaces and
+    underscores stripped ("Summary" -> "summary", "Fix Versions" and the
+    snake_case attribute "fix_versions" both -> "fixversions"). Python
+    attributes are snake_case (project style); the camelCase wire ids are
+    restored by :func:`jira_system_field_wire_id` at the Jira boundary.
+    Shared so the screen/field-configuration ops (which write this form)
+    and the autogen drift helpers (which compare against it) can never
+    disagree.
     """
-    return ref.replace(" ", "").lower()
+    return ref.replace(" ", "").replace("_", "").lower()
+
+
+_SYSTEM_FIELD_WIRE_NAMES: dict[str, str] = {
+    "fixversions": "fixVersions",
+    "affectsversions": "affectsVersions",
+}
+
+# System fields whose values are lists of ``{"name": ...}`` objects (the
+# same shape Version/Group pickers use). Write: names wrapped into objects
+# (a bare list of strings 400s, live-verified 2026-12-10,
+# scripts/probe_system_list_fields.py); read: project objects down to names.
+# Labels deliberately NOT here: it takes/stores a bare list of strings.
+_LIST_OF_NAME_SYSTEM_FIELDS: frozenset[str] = frozenset({"components", "fixversions", "versions", "affectsversions"})
+
+
+def jira_system_field_wire_id(ref: str) -> str:
+    """Jira's field id for a system-field reference, ready for the wire.
+
+    ``jira_system_field_id`` is stint's lowercase reference space (Python
+    attributes are snake_case); Jira's actual ids for a few fields are
+    camelCase. Restores exactly those (``fix_versions`` -> ``fixVersions``);
+    single-word lowercase ids (summary, components, duedate, ...) pass
+    through unchanged. Both spellings of the attribute (``fix_versions``
+    or ``fixVersions``) normalize to the same wire name.
+    """
+    normalized = jira_system_field_id(ref)
+    return _SYSTEM_FIELD_WIRE_NAMES.get(normalized, normalized)
 
 
 @dataclass(frozen=False)

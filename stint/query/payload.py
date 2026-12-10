@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 
 from stint.exceptions import ConfigurationError
 from stint.fields import (
+    _LIST_OF_NAME_SYSTEM_FIELDS,
     CascadingSelectField,
     CheckboxesField,
     DateField,
@@ -62,6 +63,8 @@ from stint.fields import (
     UserField,
     VersionField,
     _FieldType,
+    jira_system_field_id,
+    jira_system_field_wire_id,
 )
 from stint.query.adf import SYSTEM_TEXT_FIELDS, wrap_plain_text
 from stint.registry import registry
@@ -332,26 +335,38 @@ def _emit_system_field(attr_name: str, value: Any) -> tuple[str, Any]:
         a bare string 400s "Operation value must be an Atlassian Document".
       - reporter/assignee: {"accountId":...}.
       - priority: {"name": "High"}.
+      - components/fixVersions/versions/affectsVersions: names wrapped as
+        {"name": ...} objects (fields.jira_system_field_wire_id restores
+        the camelCase ids; a bare list of strings 400s).
     """
+    wire = jira_system_field_wire_id(attr_name)
     if value is None:
-        return attr_name, None
+        return wire, None
     if attr_name == "parent":
         # Sub-task parent link: Jira takes an object with a key, never a
         # bare string. Hydrate() reads fields.parent.key back
         # (hydrate._coerce_system_field).
-        return attr_name, {"key": str(value)}
+        return wire, {"key": str(value)}
     if attr_name in SYSTEM_TEXT_FIELDS:
         # A bare string 400s ("Operation value must be an Atlassian
         # Document"); a dict is taken as raw ADF and sent as-is.
         if isinstance(value, dict):
-            return attr_name, value
-        return attr_name, wrap_plain_text(str(value))
+            return wire, value
+        return wire, wrap_plain_text(str(value))
     if attr_name in ("reporter", "assignee", "creator"):
-        return attr_name, {"accountId": str(value)}
+        return wire, {"accountId": str(value)}
     if attr_name == "priority":
-        return attr_name, {"name": str(value)}
+        return wire, {"name": str(value)}
+    if jira_system_field_id(attr_name) in _LIST_OF_NAME_SYSTEM_FIELDS:
+        # components/fixVersions/versions/affectsVersions take objects;
+        # a bare list of strings 400s (live-verified). A single string is
+        # wrapped defensively (Pydantic list attrs reject it, but this path
+        # is reachable via model_construct).
+        if isinstance(value, (list, tuple)):
+            return wire, [{"name": str(v)} for v in value]
+        return wire, [{"name": str(value)}]
     if isinstance(value, datetime):
-        return attr_name, value.isoformat()
+        return wire, value.isoformat()
     if isinstance(value, date):
-        return attr_name, value.isoformat()
-    return attr_name, value
+        return wire, value.isoformat()
+    return wire, value

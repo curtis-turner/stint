@@ -430,3 +430,41 @@ async def test_cascading_child_options_checked_per_parent():
     # The declared tree covers "eu"; the extra "us" is the only mismatch.
     assert any("not declared in the schema: ['us']" in w for w in report.warnings)
     assert all("us" not in e for e in report.errors)
+
+
+@pytest.mark.asyncio
+async def test_snake_case_camelcase_system_field_matches_createmeta():
+    """A snake_case attr (fix_versions) matches Jira's camelCase createmeta
+    id (fixVersions) — the comparison is case-folded in stint's lowercase
+    reference space (GH #79). A missing field is still an error."""
+    from stint import Project
+
+    class FixBug(IssueType):
+        __alias__ = "fix_bug"
+        __title__ = "Fix Bug"
+        summary: str
+        fix_versions: list[str] | None = None
+
+    class FixProject(Project):
+        __key__ = "FIXP"
+        __issuetypes__ = [FixBug]
+
+    snap = Snapshot(server_info=ServerInfoSnapshot(deployment_type="Cloud", version="1000", base_url=BASE))
+    proj = ProjectSnapshot(id="proj-3", key="FIXP", name="Fixes", issuetype_scheme_id="its-3")
+    snap.projects[proj.key] = proj
+    snap.issuetypes["10012"] = IssueTypeSnapshot(id="10012", name="Fix Bug")
+    snap.issuetype_schemes["its-3"] = IssueTypeSchemeSnapshot(id="its-3", name="s", issuetype_ids=("10012",))
+
+    state = StateFile(env="dev", jira_url=BASE)
+    state.issuetypes["fix_bug"] = SimpleMapping(id="10012")
+    state.projects["FIXP"] = ProjectMapping(id="proj-3", key="FIXP")
+
+    # camelCase createmeta id matches the snake_case attr: clean.
+    engine, _ = _engine_with(snap, {"10012": {"summary", "fixVersions"}})
+    report = await engine.check(FixProject, state)
+    assert all("fix_versions" not in e for e in report.errors)
+
+    # absent from createmeta: still an error
+    engine, _ = _engine_with(snap, {"10012": {"summary"}})
+    report = await engine.check(FixProject, state)
+    assert any("fix_versions" in e and "not on the create screen" in e for e in report.errors)
