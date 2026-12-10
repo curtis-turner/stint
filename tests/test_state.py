@@ -326,3 +326,32 @@ def test_snapshot_dict_fields_reject_mutation():
     fc_items = cast("dict[str, FieldConfigurationItemSnapshot]", fc.items)
     with pytest.raises(TypeError):
         fc_items["customfield_9"] = FieldConfigurationItemSnapshot(field_id="customfield_9")
+
+
+def test_custom_field_mapping_child_options_round_trip():
+    """Cascading child option ids serialize under the parent's name and
+    survive a save/load round trip (GH #21)."""
+    sf = StateFile(
+        env="dev",
+        jira_url="https://jira.example.com",
+        custom_fields={
+            "env": CustomFieldMapping(
+                id="customfield_10099",
+                options={"dev": "201", "prod": "202"},
+                child_options={"dev": {"eu": "301", "us": "302"}, "prod": {"eu": "303"}},
+            ),
+        },
+    )
+    parsed = StateFile.from_yaml(sf.to_yaml())
+    mapping = parsed.custom_fields["env"]
+    assert mapping.options == {"dev": "201", "prod": "202"}
+    assert mapping.child_options == {"dev": {"eu": "301", "us": "302"}, "prod": {"eu": "303"}}
+
+
+def test_custom_field_mapping_child_options_default_empty():
+    """State files written before cascading support load unchanged."""
+    sf = StateFile.from_yaml(
+        "schema_version: 1\nenv: dev\njira_url: https://jira.example.com\n"
+        "mappings:\n  custom_fields:\n    x: {id: customfield_10099, options: {S1: '10100'}}\n"
+    )
+    assert sf.custom_fields["x"].child_options == {}

@@ -287,15 +287,32 @@ def is_select_style(type_id: str) -> bool:
     return any(frag in type_id.lower() for frag in SELECT_TYPE_FRAGMENTS)
 
 
-def parse_field_options(payloads: list[dict[str, Any]]) -> dict[str, str]:
-    """Parse a /field/{id}/option response into a name->id map."""
-    result: dict[str, str] = {}
+def parse_field_options(payloads: list[dict[str, Any]]) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    """Parse a /field/{id}/option response into parent and child maps.
+
+    Returns (parents, child_options): ``parents`` maps option name -> option
+    id for top-level options; ``child_options`` maps parent option name ->
+    (child option name -> child option id) for the entries whose ``optionId``
+    names a parent option (the cascading-select shape). Children of a parent
+    that is not itself in the list are dropped (can't address them by name).
+    """
+    parents: dict[str, str] = {}
+    name_by_id: dict[str, str] = {}
+    child_by_parent_id: dict[str, dict[str, str]] = {}
     for opt in payloads:
         name = str(opt.get("value", "") or opt.get("name", ""))
         opt_id = str(opt.get("id", ""))
-        if name and opt_id:
-            result[name] = opt_id
-    return result
+        if not name or not opt_id:
+            continue
+        if opt.get("optionId"):
+            child_by_parent_id.setdefault(str(opt["optionId"]), {})[name] = opt_id
+        else:
+            parents[name] = opt_id
+            name_by_id[opt_id] = name
+    child_options = {
+        name_by_id[parent_id]: children for parent_id, children in child_by_parent_id.items() if parent_id in name_by_id
+    }
+    return parents, child_options
 
 
 # ── Issue types ───────────────────────────────────────────────────────

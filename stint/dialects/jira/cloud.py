@@ -374,11 +374,13 @@ class JiraCloudDialect(AutomationRuleClient):
         result: dict[str, CustomFieldSnapshot] = {}
         for cf in parsed:
             if cf.id in options_by_id:
+                parents, child_options = options_by_id[cf.id]
                 cf = CustomFieldSnapshot(
                     id=cf.id,
                     name=cf.name,
                     type_id=cf.type_id,
-                    options=options_by_id[cf.id],
+                    options=parents,
+                    child_options=child_options,
                     # The rebuilt snapshot must carry the parsed description:
                     # dropping it made every select-style field report "" and
                     # diff re-emit a description update forever (the
@@ -389,17 +391,18 @@ class JiraCloudDialect(AutomationRuleClient):
             result[cf.id] = cf
         return result
 
-    async def _reflect_field_options(self, field_id: str) -> dict[str, str]:
+    async def _reflect_field_options(self, field_id: str) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
         """Cloud: option fetch goes through the field context.
 
         Order: list contexts for the field, pick the first one (the default
         context), then list options under that context. Multi-context fields
         are reflected against the default only in 0.1; full multi-context
-        support is a known gap.
+        support is a known gap. The list is flat; cascading children are the
+        entries whose ``optionId`` names a parent option.
         """
         default_ctx_id = await self._default_context_id(field_id)
         if not default_ctx_id:
-            return {}
+            return {}, {}
         opts: list[dict[str, Any]] = []
         async for opt in common.paginate(
             self.client,
@@ -1016,15 +1019,29 @@ class JiraCloudDialect(AutomationRuleClient):
         self._all_field_ids_cache = None
         return str(result["id"])
 
-    async def add_custom_field_option(self, field_id: str, value: str) -> str:
-        """Cloud: POST options through the field context."""
+    async def add_custom_field_option(
+        self,
+        field_id: str,
+        value: str,
+        *,
+        parent_id: str | None = None,
+    ) -> str:
+        """Cloud: POST options through the field context.
+
+        ``parent_id`` creates a cascading child option under that parent
+        option id (the v3 cascading shape: a flat entry whose ``optionId``
+        names the parent).
+        """
         ctx_id = await self._default_context_id(field_id)
         if not ctx_id:
             raise ReflectionError(f"Cloud field {field_id} has no context; cannot add option {value!r}")
+        entry: dict[str, Any] = {"value": value}
+        if parent_id:
+            entry["optionId"] = parent_id
         # The Cloud option endpoint accepts an array per call.
         result = await self.client.post_json(
             f"{self.api_root}/field/{field_id}/context/{ctx_id}/option",
-            json={"options": [{"value": value}]},
+            json={"options": [entry]},
         )
         values = (result or {}).get("options") or []
         if not values or "id" not in values[0]:

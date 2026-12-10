@@ -15,6 +15,7 @@ this into a final phase-ordered list for emission.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -55,6 +56,7 @@ class CreateCustomField(Change):
     description: str
     options: tuple[str, ...]
     searcher_key: str = ""
+    child_options: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass
@@ -69,12 +71,16 @@ class UpdateCustomField(Change):
 class AddCustomFieldOption(Change):
     field_alias: str
     value: str
+    # Cascading child option: the parent option VALUE it hangs under.
+    parent: str | None = None
 
 
 @dataclass
 class RemoveCustomFieldOption(Change):
     field_alias: str
     value: str
+    # Cascading child option: the parent option VALUE it hangs under.
+    parent: str | None = None
 
 
 @dataclass
@@ -679,6 +685,7 @@ def _diff_custom_fields(
                     description=want.description,
                     options=want.options,
                     searcher_key=want.searcher_key,
+                    child_options={p: c for p, c in want.child_options.items()},
                 )
             )
             continue
@@ -711,11 +718,20 @@ def _diff_custom_fields(
                     searcher_key=searcher_change,
                 )
             )
-        # Option diff (additions / removals)
+        # Option diff (additions / removals). Parents first-class; each
+        # parent's children diffed separately. Parent removals happen at the
+        # op level (children deleted first), so a stale parent is emitted as
+        # a single RemoveCustomFieldOption regardless of its children — child
+        # diffs are skipped for parents that are themselves being removed.
         actual_opts = set(actual.options)
         want_opts = set(want.options)
+        removed_parents = actual_opts - want_opts
         for new_val in (v for v in want.options if v not in actual_opts):
             r.changes.append(AddCustomFieldOption(field_alias=alias, value=new_val))
+        for parent, children in want.child_options.items():
+            actual_children = actual.child_options.get(parent, {})
+            for child_val in (c for c in children if c not in actual_children):
+                r.changes.append(AddCustomFieldOption(field_alias=alias, value=child_val, parent=parent))
         for old_val in sorted(actual_opts - want_opts):
             if allow_delete:
                 r.changes.append(
@@ -729,6 +745,25 @@ def _diff_custom_fields(
                     f"custom_field {alias!r}: option {old_val!r} is in Jira but "
                     f"not in schema. Re-run with --allow-delete to remove."
                 )
+        for parent, children in actual.child_options.items():
+            if parent in removed_parents:
+                continue
+            declared = set(want.child_options.get(parent, ()))
+            for old_child in sorted(set(children) - declared):
+                if allow_delete:
+                    r.changes.append(
+                        RemoveCustomFieldOption(
+                            field_alias=alias,
+                            value=old_child,
+                            parent=parent,
+                        )
+                    )
+                else:
+                    r.warnings.append(
+                        f"custom_field {alias!r}: child option {old_child!r} under "
+                        f"parent {parent!r} is in Jira but not in schema. "
+                        f"Re-run with --allow-delete to remove."
+                    )
 
     if allow_delete:
         for alias in sorted(state.custom_fields):

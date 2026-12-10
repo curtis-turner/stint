@@ -6,7 +6,7 @@ The public API surface is re-exported from `stint.__init__`; import from the top
 |---|---|
 | [Engine](engine.md) | `Engine`, `TmpEngine`, `create_engine`, `create_tmp_engine`, dialect resolution |
 | [Schema plane](schema.md) | `IssueType`, `Project` base classes and the declaration dataclasses |
-| [Fields](fields.md) | `CustomField` and the 18 field-type classes |
+| [Fields](fields.md) | `CustomField` and the 19 field-type classes |
 | [Query plane](query.md) | `Session`, `AsyncSession`, `select`, `Select`, `Column`, combinators, ADF helpers |
 | [Migrations](migrations.md) | `Migration`, revision graph, the `op` namespace, `get_context`, `load_migrations` |
 | [Autogeneration](autogen.md) | Desired-state builders, diffing, migration emission, schema loading, stamping |

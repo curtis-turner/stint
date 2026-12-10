@@ -34,6 +34,7 @@ from stint.exceptions import (
     UnsupportedTMPOpError,
 )
 from stint.fields import (
+    CascadingSelectField,
     CheckboxesField,
     CustomField,
     DateField,
@@ -81,7 +82,7 @@ from stint.state import (
 )
 from stint.validate import validate, validate_or_raise
 
-__version__ = "0.28.0"
+__version__ = "0.29.0"
 
 __all__ = [
     "APITokenAuth",
@@ -138,6 +139,7 @@ __all__ = [
     "SecurityLevelSnapshot",
     "SecurityScheme",
     "SecuritySchemeSnapshot",
+    "CascadingSelectField",
     "SelectField",
     "Session",
     "ServerInfoSnapshot",

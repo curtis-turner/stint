@@ -11,6 +11,7 @@ with `default` mapped to the first issuetype's screen scheme / field config.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +37,8 @@ class DesiredCustomField:
     description: str
     options: tuple[str, ...]  # ordered
     searcher_key: str = ""
+    # Cascading select: parent option value -> child option values (ordered).
+    child_options: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -512,6 +515,7 @@ def build_desired_snapshot(
             description=cf.description,
             options=tuple(cf.options),
             searcher_key=cf.type.searcher_key,
+            child_options={p: tuple(c) for p, c in cf.child_options.items()},
         )
 
     # ── Issue types ──────────────────────────────────────────────────

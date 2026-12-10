@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from stint.exceptions import ConfigurationError
 from stint.fields import (
+    CascadingSelectField,
     CheckboxesField,
     DateField,
     DateTimeField,
@@ -268,6 +269,20 @@ def _emit_custom_field(
         # ({"value": "None"}, {"accountId": "None"}, ...).
         return None
     if field_type in (SelectField, RadioButtonsField):
+        return {"value": str(value)}
+    if field_type is CascadingSelectField:
+        if isinstance(value, tuple):
+            if len(value) != 2:
+                raise ValueError(
+                    f"CascadingSelectField value must be a (parent, child) tuple "
+                    f"with child possibly None, got {value!r}"
+                )
+            parent, child = value
+            if child is None:
+                # Parent-only: Jira's child is optional.
+                return {"value": str(parent)}
+            return {"value": str(parent), "child": {"value": str(child)}}
+        # Defensive: a bare parent string.
         return {"value": str(value)}
     if field_type in (MultiSelectField, CheckboxesField):
         if isinstance(value, (list, tuple)):

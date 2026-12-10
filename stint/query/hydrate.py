@@ -21,6 +21,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from stint.fields import (
+    CascadingSelectField,
     CheckboxesField,
     GroupField,
     MultiGroupField,
@@ -175,6 +176,9 @@ def _parse_adf_to_text(doc: dict) -> str:
 def _coerce_custom_field(field_type: type[_FieldType], raw: Any) -> Any:
     """Custom-field shapes:
     - SelectField / RadioButtonsField:      {"value": "S1", "id": "100"}
+    - CascadingSelectField:                 {"value": "P", "child": {"value": "C"}}
+      (child optional; returns a (parent, child) tuple — the child element
+      is None when no child is set)
     - MultiSelectField / CheckboxesField:   [{"value": "S1"}, {"value": "S2"}]
     - UserField:                            {"name": "..."} or {"accountId": "..."}
     - MultiUserField:                       list of the same shape
@@ -189,6 +193,12 @@ def _coerce_custom_field(field_type: type[_FieldType], raw: Any) -> Any:
     if field_type in (SelectField, RadioButtonsField):
         if isinstance(raw, dict):
             return raw.get("value")
+        return raw
+    if field_type is CascadingSelectField:
+        if isinstance(raw, dict):
+            child = raw.get("child")
+            child_val = child.get("value") if isinstance(child, dict) else None
+            return (raw.get("value"), child_val)
         return raw
     if field_type in (MultiSelectField, CheckboxesField):
         if isinstance(raw, list):

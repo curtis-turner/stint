@@ -352,3 +352,37 @@ def test_drop_page_overlap_partial_suffix_match():
     assert common._drop_page_overlap(prev, [{"id": "2"}, {"id": "3"}]) == [{"id": "3"}]
     assert common._drop_page_overlap(prev, [{"id": "3"}]) == [{"id": "3"}]
     assert common._drop_page_overlap(None, [{"id": "3"}]) == [{"id": "3"}]
+
+
+# ── Cascading select option parse (GH #21) ─────────────────────────────
+def test_parse_field_options_separates_cascading_children():
+    """The option list is flat; children are the entries carrying
+    ``optionId`` (the parent's option id). Children of a parent that is not
+    in the list are dropped (they can't be addressed by name)."""
+    parents, child_options = common.parse_field_options(
+        [
+            {"id": "101", "value": "dev"},
+            {"id": "102", "value": "prod"},
+            {"id": "103", "value": "eu", "optionId": "101"},
+            {"id": "104", "value": "us", "optionId": "101"},
+            {"id": "105", "value": "eu", "optionId": "102"},
+            # Orphan child: parent id not in the list.
+            {"id": "106", "value": "orphan", "optionId": "999"},
+        ]
+    )
+    assert parents == {"dev": "101", "prod": "102"}
+    assert child_options == {"dev": {"eu": "103", "us": "104"}, "prod": {"eu": "105"}}
+
+
+def test_parse_field_options_duplicate_child_values_across_parents():
+    """Same child value under different parents -> separate ids (pinned
+    live: the option create endpoint allows it and echoes distinct ids)."""
+    _, child_options = common.parse_field_options(
+        [
+            {"id": "101", "value": "a"},
+            {"id": "102", "value": "b"},
+            {"id": "103", "value": "same", "optionId": "101"},
+            {"id": "104", "value": "same", "optionId": "102"},
+        ]
+    )
+    assert child_options == {"a": {"same": "103"}, "b": {"same": "104"}}
