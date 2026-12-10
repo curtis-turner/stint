@@ -4,6 +4,24 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`conditional_comment` on `ControlFieldGuard`** (EXPERIMENTAL,
+  opt-in): gate the revert comment on the restore actually landing.
+  The payload chains restore -> Re-fetch issue -> compare condition
+  (`jira.comparator.condition`, field's current value vs the restore
+  source, NOT_EQUALS) -> comment, so a successful restore stops the run
+  before the comment and a skipped/failed restore lets it through. The
+  re-fetch is required: inside a rule run `{{issue.<field>}}` reflects
+  the event-time snapshot (pinned live — the gate never gated without
+  it). Shape evidence: the comparator and the re-fetch both create and
+  echo cleanly (8/8 + 3/3); the runtime gating is UNPINNED — verify per
+  tenant with `scripts/probe_conditional_comment.py` before trusting;
+  worst case the flag degrades to the ungated default (a comment on
+  every violation). The restore itself is unaffected either way.
+
 ## [0.27.0] - 2026-12-09
 
 ### Added

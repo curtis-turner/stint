@@ -467,6 +467,57 @@ def test_desired_guard_carries_visibility_ref_and_filled_project():
     assert comment["value"]["commentVisibility"] == {"type": "ROLE", "value": "{{stint.role.commentVisibility}}"}
 
 
+def test_guard_conditional_comment_comparator():
+    """conditional_comment=True inserts the compare condition between the
+    restore's Edit action and the Comment action: the field's current
+    value (the {{stint.field.*}} placeholder nested inside the smart
+    value, substituted at apply) vs the restore source, NOT_EQUALS. The
+    default (off) emits no comparator — existing guards are unchanged.
+
+    EXPERIMENTAL: accepted at create (8/8 echo passes, 2026-12-08) but
+    the runtime gating is unpinned — see the flag's docstring and the
+    probe script."""
+    severity = CustomField(alias="severity", name="Severity", type=SelectField, options=["Low", "High"])
+    guarded = ControlFieldGuard(
+        alias="g_cond",
+        fields=[severity],
+        allowed_writers=[User("svc@example.com")],
+        conditional_comment=True,
+    )
+    payload = guarded.build_payload([severity])
+    types = [c["type"] for c in payload["components"]]
+    assert "jira.comparator.condition" in types
+    edit_index = types.index("jira.issue.edit")
+    comment_index = types.index("jira.issue.comment")
+    comparator = payload["components"][types.index("jira.comparator.condition")]
+    assert (
+        edit_index < types.index("jira.issue.refresh.issue") < types.index("jira.comparator.condition") < comment_index
+    )
+    (refresh,) = [c for c in payload["components"] if c["type"] == "jira.issue.refresh.issue"]
+    assert refresh["value"] is None  # the echo canonicalizes to {"delayMs": None}
+    assert comparator["value"] == {
+        "first": "{{issue.{{stint.field.severity}}}}",
+        "second": "{{fieldChange.from}}",  # the scalar restore writes the raw previous value
+        "operator": "NOT_EQUALS",
+    }
+    # String-backed restores compare against the display text instead.
+    from stint.fields import TextField
+
+    text_field = CustomField(alias="notes", name="Notes", type=TextField, options=[])
+    text_guard = ControlFieldGuard(
+        alias="g_cond_text",
+        fields=[text_field],
+        allowed_writers=[User("svc@example.com")],
+        conditional_comment=True,
+    )
+    text_payload = text_guard.build_payload([text_field])
+    (comparator,) = [c for c in text_payload["components"] if c["type"] == "jira.comparator.condition"]
+    assert comparator["value"]["second"] == "{{fieldChange.fromString}}"
+    # Off (the default): no comparator, the historical payload shape.
+    plain = ControlFieldGuard(alias="g_plain", fields=[severity], allowed_writers=[User("svc@example.com")])
+    assert "jira.comparator.condition" not in [c["type"] for c in plain.build_payload([severity])["components"]]
+
+
 def test_guard_restore_forms_by_field_type():
     from stint.fields import DateField, MultiSelectField, TextAreaField, TextField, VersionField
 

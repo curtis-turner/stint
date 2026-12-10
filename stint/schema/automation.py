@@ -88,7 +88,9 @@ _GUARD_TRIGGER_OPERATIONS: list[str] = ["edit"]
 # constants so the generator and the tests can never disagree.
 TRIGGER_FIELD_CHANGED = "jira.issue.field.changed"
 CONDITION_USER = "jira.user.condition"
+CONDITION_COMPARE = "jira.comparator.condition"
 CONDITION_IF_BLOCK = "jira.condition.if.block"
+ACTION_REFRESH_ISSUE = "jira.issue.refresh.issue"
 CONDITION_CONTAINER_BLOCK = "jira.condition.container.block"
 ACTION_EDIT_ISSUE = "jira.issue.edit"
 ACTION_COMMENT = "jira.issue.comment"
@@ -537,6 +539,18 @@ class ControlFieldGuard:
       other refs (shape probed live 2026-12-04,
       scripts/probe_comment_visibility.py). Default None: the comment is
       visible to every viewer.
+    - ``conditional_comment``: EXPERIMENTAL — gate the revert comment on
+      the restore actually landing (a compare condition between the Edit
+      and Comment actions: the field's current value vs the restore
+      source, NOT_EQUALS). Default False: the comment always posts, even
+      when Automation's Edit action silently skipped the restore. The
+      comparator shape is accepted at create (probed 2026-12-08, 8/8
+      echo passes) but its RUNTIME semantics are unverified — the
+      2026-12-09 campaign could not observe any comment on the probe
+      tenant's build, so both the gating and the smart-value rendering
+      per field type are unpinned. Pin per tenant with
+      scripts/probe_conditional_comment.py before trusting it; the
+      restore is unaffected either way (the compare sits after it).
     - ``actor``: "Run rule as". The default (None) is Jira's
       "Automation for Jira" app account, which cannot see issues in a
       project whose security scheme stamps a default security level it is
@@ -566,6 +580,7 @@ class ControlFieldGuard:
     on_violation: list[str] = field(default_factory=lambda: ["revert", "comment"])
     comment: str | None = None  # revert-comment template; None = default wording
     comment_visibility: Any = None  # Group | ProjectRole; None = visible to all
+    conditional_comment: bool = False  # EXPERIMENTAL: comment only when the restore did not land
     actor: User | None = None  # "Run rule as"; None = Jira's A4J app actor
     enabled: bool = True
     # Declaring module for scoped autogenerate; recorded by the registry.
@@ -793,6 +808,76 @@ def _custom_field_restore(cf: CustomField) -> Any:
     if cf.type in _STRING_BACKED_FIELD_TYPES:
         return guard_restore_value("text")
     return guard_restore_value("scalar")
+
+
+def _refresh_issue_action() -> dict[str, Any]:
+    """The Re-fetch issue action (``jira.issue.refresh.issue``).
+
+    Re-reads the issue from the database into the rule's context, so
+    smart values AFTER it (the compare condition's ``{{issue.<field>}}``)
+    see the post-restore state instead of the event-time snapshot. The
+    stored value is ``{"delayMs": None}`` (the echo canonicalizes every
+    variant to it — probed 2026-12-09, create + echo with the three
+    candidate value shapes all accepted, component order preserved)."""
+    return {
+        "component": "ACTION",
+        "parentId": None,
+        "conditionParentId": None,
+        "schemaVersion": 1,
+        "type": ACTION_REFRESH_ISSUE,
+        "value": None,
+        "children": [],
+        "conditions": [],
+        "connectionId": None,
+    }
+
+
+def _comment_compare_condition(ref: str, field_obj: Any, operations: list[dict[str, Any]]) -> dict[str, Any]:
+    """The compare condition gating the revert comment (EXPERIMENTAL).
+
+    Placed between the restore's Edit action and the Comment action:
+    ``first`` reads the field's CURRENT value back off the issue,
+    ``second`` is the value the restore writes. NOT_EQUALS keeps the run
+    going only when the restore did not land, so the comment fires
+    exactly then; a successful restore stops the run at the condition.
+
+    The current-value side addresses the field by ID inside the smart
+    value (``{{issue.customfield_NNNNN}}``); for a declared custom field
+    the payload still carries the ``{{stint.field.<alias>}}`` placeholder
+    nested inside — ``substitute_refs`` replaces it literally at apply
+    time, before Jira parses the template. The restore-source side
+    mirrors the restore form: the raw previous value
+    (``{{fieldChange.from}}``) for id-backed scalar restores, the display
+    text (``{{fieldChange.fromString}}``) for string-backed and split
+    restores, and fromString for the labels advancedFields path (no
+    single restore value exists there).
+
+    Runtime semantics are UNPINNED — the shape is accepted at create
+    (2026-12-08, 8/8 echo passes) but the campaign that would have
+    verified the gating could not observe any comment on the probe
+    tenant's build (see notes/automation_api_research.md §9). Pin per
+    tenant with scripts/probe_conditional_comment.py before trusting.
+    """
+    is_custom = isinstance(field_obj, CustomField)
+    field_value = ref_placeholder("field", field_obj.alias) if is_custom else jira_system_field_id(ref)
+    restore_value: Any = operations[0]["value"] if operations else None
+    if isinstance(restore_value, dict) and restore_value.get("type") == "SMART":
+        second = str(restore_value.get("value", "{{fieldChange.fromString}}"))
+    else:
+        # String-backed restores (bare fromString), split LIST forms, and
+        # the labels advancedFields path: compare against the display text.
+        second = "{{fieldChange.fromString}}"
+    return {
+        "component": "CONDITION",
+        "parentId": None,
+        "conditionParentId": None,
+        "schemaVersion": 1,
+        "type": CONDITION_COMPARE,
+        "value": {"first": f"{{{{issue.{field_value}}}}}", "second": second, "operator": "NOT_EQUALS"},
+        "children": [],
+        "conditions": [],
+        "connectionId": None,
+    }
 
 
 def _restore_operation(ref: str, field_obj: Any) -> dict[str, Any]:
@@ -1049,6 +1134,26 @@ def build_guard_payload(
                 "connectionId": None,
             }
         )
+        if guard.conditional_comment and "comment" in guard.on_violation:
+            # The compare condition between the restore and the comment:
+            # the field's CURRENT value (read back off the issue) vs the
+            # value the restore writes. NOT_EQUALS keeps the run going
+            # only when the restore did not land, so the comment fires
+            # exactly then; a successful restore stops the run here.
+            # EXPERIMENTAL: accepted at create on build
+            # 1001.0.0-SNAPSHOT (8/8 echo passes) but runtime semantics
+            # and the per-type rendering of the current-value side are
+            # unpinned — scripts/probe_conditional_comment.py pins them.
+            #
+            # A Re-fetch issue action MUST precede the compare: inside a
+            # rule run {{issue.<field>}} reflects the EVENT-TIME snapshot
+            # (the violating value), not the post-restore state (pinned
+            # live 2026-12-09: the ladder comment rendered the violating
+            # value AFTER the restore had landed) — without the re-fetch
+            # the compare is NOT_EQUALS on every run and never gates.
+            # Shape verified: create + echo with delayMs null canonical.
+            actions.append(_refresh_issue_action())
+            actions.append(_comment_compare_condition(ref, field_obj, operations))
     if "comment" in guard.on_violation:
         visibility = None
         if guard.comment_visibility is not None:
