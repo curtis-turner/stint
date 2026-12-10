@@ -358,6 +358,10 @@ def _emit_system_field(
         # back (hydrate._coerce_system_field).
         return attr_name, {"key": str(value)}
     if is_cloud and attr_name in SYSTEM_TEXT_FIELDS:
+        # A bare string 400s on Cloud ("Operation value must be an Atlassian
+        # Document"); a dict is taken as raw ADF and sent as-is.
+        if isinstance(value, dict):
+            return attr_name, value
         return attr_name, wrap_plain_text(str(value))
     if attr_name in ("reporter", "assignee", "creator"):
         if is_cloud:
