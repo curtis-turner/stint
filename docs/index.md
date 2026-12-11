@@ -22,7 +22,7 @@ The primary target is **Jira Cloud company-managed** projects. An experimental `
 uv add stint   # or: pip install stint
 ```
 
-Requires Python 3.10–3.14.
+Requires Python 3.11+.
 
 ## Two planes at a glance
 
@@ -69,8 +69,8 @@ Requires Python 3.10–3.14.
 
     ```console
     $ stint validate --schema schemas/platform.py
-    $ stint revision --autogenerate --schema schemas.platform -m "add bug severity"
-    $ stint upgrade
+    $ stint revision --autogenerate --schema schemas.platform --env dev -m "add bug severity"
+    $ stint upgrade --env dev
     ```
 
 === "ORM for issues"
@@ -129,7 +129,8 @@ Requires Python 3.10–3.14.
     ---
 
     `validate`, `stamp`, `revision`, `upgrade`, `downgrade`, `current`,
-    `history`, `reflect` — and the experimental `apply` for team-managed.
+    `history`, `check`, `doctor`, `reflect` — and the experimental `apply`
+    for team-managed.
 
     [:octicons-arrow-right-24: CLI reference](guides/cli.md)
 

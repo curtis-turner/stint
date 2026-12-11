@@ -494,7 +494,7 @@ guard = ControlFieldGuard(
     name="TRK: revert control-field edits",
     # Explicit fields, ON the Edit screen. A multi-field guard expands to
     # one rule per field (aliases trk_control_guard.<field>).
-    fields=[severity],
+    fields=[severity_field],
     allowed_writers=[User("svc-automation@example.com"), ProjectRole("Administrators")],
     on_violation=["revert", "comment"],  # revert, then note it on the issue
 )
@@ -508,7 +508,7 @@ notify_on_close = AutomationRule(
     alias="trk_notify_on_close",
     name="TRK: notify owner on close",
     payload="automation/notify_on_close.json",  # relative to this file
-    refs={"severity": severity},  # "{{stint.field.severity}}" -> customfield_NNNNN
+    refs={"severity": severity_field},  # "{{stint.field.severity}}" -> customfield_NNNNN
     enabled=True,
 )
 

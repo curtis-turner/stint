@@ -36,7 +36,7 @@ from cyclopts import Parameter
 from stint.autogen.loader import load_schema_module
 from stint.cli.app import app
 from stint.cli.cmd_reflect import _build_auth
-from stint.cli.env_config import require_resolved_connection, resolve_connection
+from stint.cli.env_config import default_state_path, require_resolved_connection, resolve_connection
 from stint.engine import create_tmp_engine, resolve_dialect_name
 from stint.exceptions import ConfigurationError
 from stint.registry import registry
@@ -56,7 +56,7 @@ async def apply(
     *,
     schema: Annotated[str, Parameter(help="Schema module to import (dotted or file).")],
     project_key: Annotated[str, Parameter(help="Jira key of the team-managed project to reconcile.")],
-    state: Annotated[str, Parameter(help="Path to the state file (created if absent).")],
+    state: Annotated[str | None, Parameter(help="Path to the state file (created if absent).")] = None,
     env: Annotated[str, Parameter(help="Logical environment name; recorded in state.")],
     url: Annotated[
         str | None,
@@ -104,6 +104,7 @@ async def apply(
     ] = False,
 ) -> int:
     """Reflect a team-managed project, diff it against schema, and apply."""
+    state = default_state_path(state, env)
     from stint.dialects.jira.tmp.desired import build_tmp_desired
     from stint.dialects.jira.tmp.ops import TmpApplyContext
     from stint.dialects.jira.tmp.reconcile import (

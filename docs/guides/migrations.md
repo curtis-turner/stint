@@ -30,23 +30,23 @@ Autogeneration requires a **clean head** — only one head and no uncommitted ch
 
 ```console
 # diff schema vs live tenant, write a migration + update state
-$ stint revision --autogenerate --schema schemas.platform \
-    --state state/dev.yaml --migrations-dir migrations/ --env dev \
+# (--state defaults to state/dev.yaml, --migrations-dir to migrations/)
+$ stint revision --autogenerate --schema schemas.platform --env dev \
     -m "add bug severity"
 
 # run pending migrations
-$ stint upgrade --state state/dev.yaml --env dev
+$ stint upgrade --env dev
 
 # inspect
 $ stint current
 $ stint history
 
-# roll back one step, or to a revision / all the way back
-$ stint downgrade --state state/dev.yaml --env dev
-$ stint downgrade --revision base
+# roll back to a specific revision, or all the way back
+$ stint downgrade --revision <previous-revision-id> --env dev
+$ stint downgrade --revision base --env dev
 ```
 
-`upgrade --to <revision>` stops at a given revision instead of running everything.
+`upgrade --to <revision>` stops at a given revision instead of running everything. `downgrade` always takes an explicit `--revision` target (`base` unwinds everything); there is no implicit one-step default.
 
 ## The `op` namespace
 

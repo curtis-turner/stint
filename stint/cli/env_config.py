@@ -25,6 +25,9 @@ from stint.exceptions import ConfigurationError
 
 CONFIG_KEYS = ("url", "dialect", "auth", "token_env", "user_env", "verify_ssl")
 
+# Repo convention shared by the docs' snippets: migrations live in `migrations/`.
+DEFAULT_MIGRATIONS_DIR = "migrations"
+
 LiteralStr = TypeVar("LiteralStr", bound=str)
 
 # Connection enums. Defined once here; CLI modules import these so the param
@@ -34,6 +37,23 @@ DialectName = Literal["jira_cloud", "jira_cloud_tmp"]
 
 _AUTH_MODES: tuple[AuthMode, ...] = ("pat", "basic", "api-token")
 _DIALECT_NAMES: tuple[DialectName, ...] = ("jira_cloud", "jira_cloud_tmp")
+
+
+def default_state_path(state: str | None, env: str | None) -> str:
+    """Resolve the state-file path: an explicit ``--state`` wins outright.
+
+    Otherwise it defaults to ``state/<env>.yaml`` — the convention the
+    docs and examples use — when ``--env`` is known. With neither there is
+    nothing to derive the path from, so that is an error (only ``check``
+    allows calling without ``--env``).
+    """
+    if state:
+        return state
+    if env:
+        return f"state/{env}.yaml"
+    raise ConfigurationError(
+        "--state is required when --env is not given (no environment name to derive the path from)."
+    )
 
 
 def _validate_literal(value: str | None, allowed: tuple[LiteralStr, ...], field: str) -> LiteralStr | None:
