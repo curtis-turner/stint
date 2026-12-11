@@ -11,7 +11,7 @@ Each row below names the Jira mechanism and how stint expresses it.
 |---|---|---|
 | editing specific fields in the UI | restricted Edit screen in the `ScreenScheme` | supported — but see the guard warning below: a guard can only restore fields that sit ON the Edit screen |
 | editing issues at all | permission scheme `EDIT_ISSUES` | `PermissionScheme` |
-| changing status, or using a specific transition | workflow transition conditions; permission scheme `TRANSITION_ISSUES` | `TRANSITION_ISSUES` via `PermissionScheme` (workflow conditions are a future feature) |
+| changing status, or using a specific transition | workflow transition conditions; permission scheme `TRANSITION_ISSUES` | `TRANSITION_ISSUES` via `PermissionScheme`; transition restrict rules via `Workflow` (`restrict_to` — project role, group, user, or permission key; see [schema](schema.md)) |
 | seeing issues | issue security level / permission scheme `BROWSE_PROJECTS` | security schemes / `PermissionScheme` |
 | (keep the service account able to do all of it) | project role actors + lockout guards | `__roles__` + the lockout guard |
 

@@ -9,8 +9,14 @@ from cyclopts import Parameter
 
 from stint.cli.app import app
 from stint.cli.cmd_reflect import _build_auth
-from stint.cli.env_config import require_resolved_connection, resolve_connection
+from stint.cli.env_config import (
+    DEFAULT_MIGRATIONS_DIR,
+    default_state_path,
+    require_resolved_connection,
+    resolve_connection,
+)
 from stint.engine import base_url_of, create_engine
+from stint.exceptions import ConfigurationError
 from stint.migrations.loader import load_migrations
 from stint.migrations.runner import downgrade as run_downgrade
 from stint.migrations.runner import upgrade as run_upgrade
@@ -24,11 +30,11 @@ DialectName = Literal["jira_cloud", "jira_cloud_tmp"]
 @app.command
 async def upgrade(
     *,
-    migrations_dir: Annotated[str, Parameter(help="Path to the migrations directory.")],
-    state: Annotated[str, Parameter(help="Path to the state file (created if absent).")],
+    migrations_dir: Annotated[str, Parameter(help="Path to the migrations directory.")] = DEFAULT_MIGRATIONS_DIR,
+    state: Annotated[str | None, Parameter(help="Path to the state file (created if absent).")] = None,
     env: Annotated[str, Parameter(help="Logical environment name; recorded in state.")],
     url: Annotated[str | None, Parameter(help="Jira URL. Read from env config if omitted.")] = None,
-    dialect: Annotated[DialectName | None, Parameter()] = None,
+    dialect: Annotated[DialectName | None, Parameter(help="Dialect override for the URL-less case.")] = None,
     auth: Annotated[
         AuthMode | None,
         Parameter(help="Auth scheme. Read from env config if omitted."),
@@ -45,6 +51,7 @@ async def upgrade(
     to: Annotated[str | None, Parameter(help="Stop at a specific revision (default: head).")] = None,
 ) -> int:
     """Run pending migrations against an env."""
+    state = default_state_path(state, env)
     url, auth, dialect, token_env, user_env, no_verify_ssl = resolve_connection(
         env=env,
         url=url,
@@ -79,16 +86,19 @@ async def upgrade(
 @app.command
 async def downgrade(
     *,
-    migrations_dir: Annotated[str, Parameter()],
-    state: Annotated[str, Parameter(help="Path to the state file.")],
+    migrations_dir: Annotated[str, Parameter(help="Path to the migrations directory.")] = DEFAULT_MIGRATIONS_DIR,
+    state: Annotated[str | None, Parameter(help="Path to the state file.")] = None,
     env: Annotated[str, Parameter(help="Logical environment name; recorded in state.")],
     revision: Annotated[
         str,
         Parameter(name=("--revision", "-r"), help="Target revision. Use 'base' to roll back everything."),
     ],
-    url: Annotated[str | None, Parameter()] = None,
-    dialect: Annotated[DialectName | None, Parameter()] = None,
-    auth: Annotated[AuthMode | None, Parameter()] = None,
+    url: Annotated[str | None, Parameter(help="Jira URL. Read from env config if omitted.")] = None,
+    dialect: Annotated[DialectName | None, Parameter(help="Dialect override for the URL-less case.")] = None,
+    auth: Annotated[
+        AuthMode | None,
+        Parameter(help="Auth scheme. Read from env config if omitted."),
+    ] = None,
     token_env: Annotated[
         str | None,
         Parameter(help="Env var holding the secret. Read from env config if omitted."),
@@ -100,6 +110,7 @@ async def downgrade(
     no_verify_ssl: Annotated[bool, Parameter(negative=())] = False,
 ) -> int:
     """Roll back to a prior revision."""
+    state = default_state_path(state, env)
     url, auth, dialect, token_env, user_env, no_verify_ssl = resolve_connection(
         env=env,
         url=url,
@@ -137,9 +148,9 @@ async def downgrade(
 
 
 @app.command
-def current(*, state: Annotated[str, Parameter(help="Path to the state file.")]) -> int:
+def current(*, state: Annotated[str | None, Parameter(help="Path to the state file.")] = None) -> int:
     """Show the current revision recorded in the state file."""
-    state_path = Path(state)
+    state_path = _resolve_current_state(state)
     if not state_path.exists():
         print("(no state file; treat as base / before any migrations)")
         return 0
@@ -148,8 +159,32 @@ def current(*, state: Annotated[str, Parameter(help="Path to the state file.")])
     return 0
 
 
+def _resolve_current_state(state: str | None) -> Path:
+    """Pick the state file for `current`: explicit flag, else a lone `state/*.yaml`.
+
+    `current` takes no --env, so there is no `<env>` to derive a path from;
+    but the conventional layout (`state/dev.yaml`, `state/prod.yaml`) makes
+    a single state file unambiguous, and exactly-one is worth guessing.
+    Anything else is an error that names the candidates.
+    """
+    if state:
+        return Path(state)
+    candidates = sorted(Path("state").glob("*.yaml")) if Path("state").is_dir() else []
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        raise ConfigurationError(
+            "--state not given and no state/*.yaml found in the current directory. "
+            "Pass --state <path> or run from the repo root."
+        )
+    names = ", ".join(str(c) for c in candidates)
+    raise ConfigurationError(f"--state not given and multiple state files found: {names}. Pass --state <path>.")
+
+
 @app.command
-def history(*, migrations_dir: Annotated[str, Parameter(help="Path to the migrations directory.")]) -> int:
+def history(
+    *, migrations_dir: Annotated[str, Parameter(help="Path to the migrations directory.")] = DEFAULT_MIGRATIONS_DIR
+) -> int:
     """List all migrations in revision order."""
     graph = load_migrations(migrations_dir)
     for m in graph.all_ordered():

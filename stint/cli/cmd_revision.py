@@ -17,7 +17,12 @@ from cyclopts import Parameter
 from stint.autogen.emit import new_filename, new_revision_id, render_empty, render_merge
 from stint.cli.app import app
 from stint.cli.cmd_reflect import _build_auth
-from stint.cli.env_config import require_resolved_connection, resolve_connection
+from stint.cli.env_config import (
+    DEFAULT_MIGRATIONS_DIR,
+    default_state_path,
+    require_resolved_connection,
+    resolve_connection,
+)
 from stint.migrations.exceptions import MigrationGraphError
 from stint.migrations.loader import load_migrations
 
@@ -28,7 +33,7 @@ DialectName = Literal["jira_cloud", "jira_cloud_tmp"]
 @app.command
 def revision(
     *,
-    migrations_dir: Annotated[str, Parameter(help="Path to the migrations directory.")],
+    migrations_dir: Annotated[str, Parameter(help="Path to the migrations directory.")] = DEFAULT_MIGRATIONS_DIR,
     message: Annotated[str, Parameter(name=("--message", "-m"), help="Migration description.")],
     merge: Annotated[
         list[str] | None,
@@ -182,12 +187,16 @@ def _run_autogenerate(
     from stint.engine import base_url_of, create_engine
     from stint.state.file import StateFile
 
-    for name, value in (("schema", schema), ("state", state), ("env", env)):
+    for name, value in (("schema", schema), ("env", env)):
         if not value:
             print(f"ERROR: --autogenerate requires --{name}")
             return 2
     # Narrow for the type checker; the loop above already guaranteed each is set.
-    assert schema is not None and state is not None and env is not None
+    assert schema is not None and env is not None
+    # The state file defaults to the repo convention (state/<env>.yaml) when
+    # --state was not given; autogenerate both reads it (revision pinning)
+    # and rewrites it after the diff.
+    state = default_state_path(state, env)
     url, auth, dialect, token_env, user_env, no_verify_ssl = resolve_connection(
         env=env,
         url=url,

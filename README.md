@@ -36,8 +36,9 @@ CI applies that file to staging, then production, from the same source. A
 bad change rolls back to a known revision. The schema lives in your repo
 next to the code that depends on it.
 
-Status: `0.6.1`. Runs on Python 3.10 through 3.14. Live-tenant (Jira Cloud)
-validation through `0.5.0`; `0.6.x` is CI-covered only. The API may still
+Status: `0.35.0`. Requires Python 3.11+. The schema plane, migration
+engine, ORM sessions, and the CLI are live-tenant verified against Jira
+Cloud (company-managed primary, team-managed opt-in). The API may still
 change within `0.x`.
 
 **Primary target: Jira Cloud.** Company-managed (CMP) projects are the
@@ -138,7 +139,7 @@ class Bug(IssueType):
     __field_configuration__ = bug_fields
 
     summary: str
-    reporter: str
+    reporter: str | None = None  # Jira derives reporter from the caller's identity on create
     severity: Annotated[Literal["S1", "S2", "S3", "S4"], severity_field]
 
 
@@ -162,8 +163,6 @@ export STINT_USER=you@example.com   # Jira Cloud account email
 export STINT_TOKEN=...               # Jira Cloud API token
 stint revision --autogenerate \
     --schema schemas.platform \
-    --state state/dev.yaml \
-    --migrations-dir migrations/ \
     --url jira_cloud+https://you.atlassian.net \
     --auth api-token \
     --env dev \
@@ -197,10 +196,7 @@ async def downgrade():
 Apply it:
 
 ```bash
-stint upgrade \
-    --migrations-dir migrations/ \
-    --state state/dev.yaml \
-    --env dev \
+stint upgrade --env dev \
     --url jira_cloud+https://you.atlassian.net \
     --auth api-token
 ```
@@ -208,21 +204,23 @@ stint upgrade \
 Then query and write issues through the same classes:
 
 ```python
+import os
+
 from stint import Session, StateFile, APITokenAuth, create_engine, select
 from schemas.platform import Bug
 
 state = StateFile.load("state/dev.yaml")
 engine = create_engine(
     "jira_cloud+https://you.atlassian.net",
-    auth=APITokenAuth(email="you@example.com", token=token),
+    auth=APITokenAuth(email="you@example.com", token=os.environ["STINT_TOKEN"]),
 )
 
 with Session(engine, state) as session:
     # READ
     s1s = session.scalars(select(Bug).where(Bug.c.severity == "S1"))
 
-    # WRITE
-    bug = Bug(summary="boom", reporter="alice", severity="S2")
+    # WRITE (reporter is derived by Jira from the caller's identity)
+    bug = Bug(summary="boom", severity="S2")
     session.add(bug)
     session.commit()
     print(bug.key)  # populated from the response

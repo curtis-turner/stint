@@ -4,6 +4,34 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.36.0] - 2026-12-10
+
+### Changed
+
+- **CLI flag defaults** (the docs' "typical loop" is now literally true):
+  `--migrations-dir` defaults to `migrations/` on `revision`, `upgrade`,
+  `downgrade`, and `history`; `--state` defaults to `state/<env>.yaml`
+  when `--env` is given (all of `upgrade`, `downgrade`, `revision
+  --autogenerate`, `stamp`, `apply`, `check`); `stint current` accepts a
+  lone `state/*.yaml` and errors naming the candidates when several
+  exist. An explicit flag always wins.
+- `--dialect` on `upgrade`/`downgrade` gained help text.
+
+### Fixed
+
+- Quick-start/README/CLI docs ran or claimed the wrong thing: the ORM
+  snippet now imports `schemas.platform as schema` and `os`; the declared
+  schema no longer requires `reporter` (Jira derives it on create and the
+  write path strips it — previously the docs contradicted the code);
+  every CLI snippet matches the real flag surface (`downgrade --revision`
+  was presented as "roll back one step"; `upgrade` snippets omitted
+  required flags); Python floor stated as 3.11+ everywhere (was 3.10 in
+  three places); README status block no longer claims `0.6.1`; the
+  schema.md automation example no longer references an undefined
+  `severity`; locking.md no longer calls declarable workflow transition
+  restrict rules "a future feature"; cli.md no longer says state files
+  are committed to git.
+
 ## [0.35.0] - 2026-12-10
 
 ### Added

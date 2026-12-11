@@ -15,7 +15,7 @@ from stint.autogen.loader import load_schema_module
 from stint.autogen.stamp import stamp as run_stamp_alg
 from stint.cli.app import app
 from stint.cli.cmd_reflect import _build_auth
-from stint.cli.env_config import require_resolved_connection, resolve_connection
+from stint.cli.env_config import default_state_path, require_resolved_connection, resolve_connection
 from stint.engine import create_engine, create_tmp_engine, resolve_dialect_name
 from stint.registry import registry
 from stint.state.file import StateFile
@@ -29,7 +29,7 @@ DialectName = Literal["jira_cloud", "jira_cloud_tmp"]
 async def stamp(
     *,
     schema: Annotated[str, Parameter(help="Schema module to import (dotted or file).")],
-    state: Annotated[str, Parameter(help="State file to populate (created if absent).")],
+    state: Annotated[str | None, Parameter(help="State file to populate (created if absent).")] = None,
     env: Annotated[str, Parameter(help="Logical env name; recorded in state.")],
     url: Annotated[
         str | None,
@@ -56,6 +56,7 @@ async def stamp(
     ] = None,
 ) -> int:
     """Brownfield: populate state by matching schema declarations to existing Jira objects."""
+    state = default_state_path(state, env)
     url, auth, dialect, token_env, user_env, no_verify_ssl = resolve_connection(
         env=env,
         url=url,

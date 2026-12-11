@@ -6,7 +6,7 @@ declare a schema, validate it offline, autogenerate a migration, apply it to a l
 
 Prerequisites:
 
-- Python 3.10+
+- Python 3.11+
 - A [Jira Cloud API token](https://support.atlassian.com/atlassian-account/kb/using-personal-access-tokens/), with **site-admin** permission on the tenant
 - `stint` installed (`uv add stint`)
 
@@ -85,7 +85,10 @@ class Bug(IssueType):
     # Annotated[T, <CustomField instance>].
     summary: str
     description: str | None = None
-    reporter: str
+    # Leave reporter unset when inserting: Jira derives it from the API
+    # token's identity, and sending it in a create payload 400s. Hydration
+    # fills it back in when issues are read.
+    reporter: str | None = None
     assignee: str | None = None
     severity: Annotated[Literal["S1", "S2", "S3", "S4"], severity_field]
     root_cause: Annotated[str | None, root_cause_field] = None
@@ -124,8 +127,6 @@ Set credentials and diff the declared schema against the live tenant:
 $ export STINT_USER='you@example.com' STINT_TOKEN='...'
 $ stint revision --autogenerate \
     --schema schemas.platform \
-    --state state/dev.yaml \
-    --migrations-dir migrations/ \
     --url jira_cloud+https://you.atlassian.net \
     --auth api-token \
     --env dev \
@@ -148,15 +149,18 @@ async def downgrade(): ...
 ```
 
 !!! note
-    `--env` resolves shared connection settings (URL, auth style, token/user
-    env-var names) from `~/.stint/envs/dev.yaml`, so each developer and CI
-    point at their own tenant with one word. After autogeneration, commit
-    both `migrations/` and the freshly written `state/dev.yaml`.
+    `--state` defaults to `state/dev.yaml` (from `--env`) and
+    `--migrations-dir` to `migrations/`; pass the flags explicitly when
+    your layout differs. `--env` resolves shared connection settings
+    (URL, auth style, token/user env-var names) from `~/.stint/envs/dev.yaml`,
+    so each developer and CI point at their own tenant with one word.
+    After autogeneration, commit `migrations/`; keep the freshly written
+    `state/dev.yaml` out of git (see step 4).
 
 ## 4. Apply to the environment
 
 ```console
-$ stint upgrade --state state/dev.yaml --env dev
+$ stint upgrade --env dev
 ```
 
 `upgrade` executes pending migrations in revision order. Operations are
@@ -172,6 +176,9 @@ same `Bug` class:
 
 ```python
 import asyncio
+import os
+
+import schemas.platform as schema
 from stint import APITokenAuth, StateFile, create_engine
 from stint.query import AsyncSession, or_, select
 

@@ -20,7 +20,7 @@ from cyclopts import Parameter
 
 from stint.autogen.loader import load_schema_module
 from stint.cli.app import app
-from stint.cli.env_config import require_resolved_connection, resolve_connection
+from stint.cli.env_config import default_state_path, require_resolved_connection, resolve_connection
 from stint.client.auth import APITokenAuth, Auth, BasicAuth, PATAuth
 from stint.engine import create_engine
 from stint.exceptions import ConfigurationError
@@ -41,9 +41,9 @@ async def check_cmd(
         ),
     ],
     state: Annotated[
-        str,
-        Parameter(help="Path to the state file (state.yaml) for the environment being checked."),
-    ],
+        str | None,
+        Parameter(help="Path to the state file for the environment being checked."),
+    ] = None,
     env: Annotated[
         str | None,
         Parameter(help="Env config name; reads connection params from ~/.stint/envs/<env>.yaml."),
@@ -89,7 +89,7 @@ async def check_cmd(
         )
     auth_obj = _build_auth(auth_, token_env_ or "STINT_TOKEN", user_env_ or "STINT_USER")
     engine = create_engine(url_, auth=auth_obj, dialect="jira_cloud", verify_ssl=not no_verify_ssl_)
-    state_file = StateFile.load(Path(state))
+    state_file = StateFile.load(Path(default_state_path(state, env)))
 
     any_errors = False
     try:

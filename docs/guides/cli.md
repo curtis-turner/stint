@@ -27,13 +27,15 @@ $ stint --help
 | Flag | Meaning |
 |---|---|
 | `--schema` | Schema module (dotted) or file path. |
-| `--state` | Path to the state YAML (default `state/dev.yaml` per repo convention). Committed; contains no secrets. |
+| `--state` | Path to the state YAML. Default: `state/<env>.yaml` when `--env` is given; required otherwise (`stint current` also accepts a lone `state/*.yaml`). Contains no secrets, but identifies your tenant — keep it out of git. |
 | `--env` | Environment name — resolves connection details from `~/.stint/envs/<env>.yaml`. |
 | `--url` | Tenant URL, e.g. `jira_cloud+https://you.atlassian.net`. |
 | `--auth` | `api-token`, `pat`, or `basic`. |
 | `--token-env` / `--user-env` | Env-var names holding the token and username (default `STINT_TOKEN` / `STINT_USER`). |
 | `--dialect` | Dialect override for the URL-less case. |
 | `--no-verify-ssl` | Skip TLS verification (self-signed dev proxies). |
+
+The migration commands (`revision`, `upgrade`, `downgrade`, `history`) default `--migrations-dir` to `migrations/`.
 
 ## Environment files
 

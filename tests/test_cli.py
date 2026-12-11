@@ -8,6 +8,7 @@ import respx
 import yaml
 
 from stint.cli.main import main
+from stint.exceptions import ConfigurationError
 
 BASE = "https://jira.example.com"
 CLOUD_ROOT = f"{BASE}/rest/api/3"
@@ -227,3 +228,69 @@ def test_history_renders_merge_parents_without_slicing_tuples(capsys, tmp_path):
     # Parents are truncated to 8 chars, never printed as full tuple IDs.
     merge_line = next(line for line in out.splitlines() if line.startswith("m_rev"))
     assert merge_line == "m_rev_33  parent=a_rev_11, b_rev_22  m"
+
+
+def test_upgrade_flags_have_defaults(tmp_path, monkeypatch):
+    """`stint upgrade --env dev` parses (no cyclopts missing-argument error) and
+    gets past flag resolution; with no tenant configured it fails on the URL,
+    not on --migrations-dir/--state."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("STINT_TOKEN", raising=False)
+    monkeypatch.delenv("STINT_USER", raising=False)
+    with pytest.raises(SystemExit) as excinfo:
+        main(["upgrade", "--env", "dev"])
+    msg = str(excinfo.value)
+    assert "requires an argument" not in msg
+    assert "connection params" in msg
+
+
+# ── state / migrations-dir defaults ─────────────────────────────────
+def test_default_state_path_rules():
+    """Explicit --state wins; otherwise state/<env>.yaml; neither is an error."""
+    from stint.cli.env_config import default_state_path
+
+    assert default_state_path("s.yaml", None) == "s.yaml"
+    assert default_state_path(None, "dev") == "state/dev.yaml"
+    assert default_state_path("s.yaml", "dev") == "s.yaml"
+    with pytest.raises(ConfigurationError):
+        default_state_path(None, None)
+
+
+def test_history_defaults_migrations_dir(tmp_path, monkeypatch, capsys):
+    """`stint history` with no --migrations-dir reads the conventional `migrations/`."""
+    mig_dir = tmp_path / "migrations"
+    mig_dir.mkdir()
+    (mig_dir / "a.py").write_text(
+        "revision = 'a_rev_1111'\ndown_revision = None\nasync def upgrade(): pass\nasync def downgrade(): pass\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    rc = main(["history"])
+    assert rc == 0
+    assert "a_rev_11" in capsys.readouterr().out
+
+
+def test_current_derives_lone_state_file(tmp_path, monkeypatch, capsys):
+    """`stint current` with no --state uses a single state/*.yaml; several is an error."""
+    from stint import StateFile
+
+    (tmp_path / "state").mkdir()
+    StateFile(env="dev", jira_url="https://x", revision="abc12345").save(tmp_path / "state" / "dev.yaml")
+    monkeypatch.chdir(tmp_path)
+    rc = main(["current"])
+    assert rc == 0
+    assert "abc12345" in capsys.readouterr().out
+
+    # Two files is ambiguous: clean domain error naming the candidates.
+    StateFile(env="prod", jira_url="https://x").save(tmp_path / "state" / "prod.yaml")
+    rc = main(["current"])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "multiple state files" in err
+    assert "dev.yaml" in err and "prod.yaml" in err
+
+    # No state dir at all: error says to pass --state.
+    monkeypatch.chdir(tmp_path / "state")
+    rc = main(["current"])
+    assert rc == 1
+    assert "--state" in capsys.readouterr().err
