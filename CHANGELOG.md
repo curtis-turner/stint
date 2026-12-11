@@ -4,6 +4,38 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.37.0] - 2026-12-11
+
+### Fixed
+
+- **JQL compilation now emits JQL Jira accepts** (live-verified 2026-12-11
+  via `/rest/api/3/jql/parse`, `scripts/probe_jql_names.py`,
+  `notes/jql_compilation_research.md`):
+  - System attributes map to their JQL names — `fix_versions` →
+    `fixVersion`, `components` → `component`, `versions` /
+    `affects_versions` → `affectedVersion`, `duedate` → `due`,
+    `status_category` → `statusCategory`. The raw snake_case spellings
+    are invalid JQL ("Field ... does not exist"). `time_tracking` has no
+    JQL equivalent and now raises a clear `ConfigurationError` at
+    compile instead of emitting garbage.
+  - Text fields (`summary`, `description`, `environment`, and
+    Text/TextArea/ReadOnly custom fields) only accept `~` / `!~` / `IS`
+    ("The operator '=' is not supported by the 'summary' field", live):
+    `==` / `!=` rewrite to `~` / `!~`, `in_` / `not_in` become OR / AND
+    chains of the same.
+  - Cascading selects only accept `IN`/`NOT IN` with `cascadeOption()`:
+    `location == ("USA", "New York")` compiles to
+    `cf[N] in cascadeOption("USA", "New York")`, a bare string matches
+    the parent tier, `is_null()` / `is_not_null()` use
+    `cascadeOption(none)`, and unsupported comparison operators raise at
+    compile time.
+- **403/404 errors now include Jira's own error body** (`_describe_error_body`
+  was computed and dropped): 404 messages name the missing object, and 403
+  messages carry the described permission failure plus a `stint doctor`
+  pointer, instead of "404 from <url>" with no context.
+- Shared `custom_field_meta` helper (`stint.query._meta`); the three
+  identical copies in payload/hydrate/session are gone.
+
 ## [0.36.0] - 2026-12-11
 
 ### Changed

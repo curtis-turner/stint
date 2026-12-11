@@ -1,6 +1,7 @@
 """M5 data plane (reads): expression AST, JQL compile, session, identity map."""
 
 import sys
+from typing import Annotated, Literal
 
 import httpx
 import pytest
@@ -8,6 +9,7 @@ import respx
 
 from stint import (
     AsyncSession,
+    CustomField,
     PATAuth,
     StateFile,
     create_engine,
@@ -83,11 +85,14 @@ def test_compile_eq_on_custom_field_resolves_to_cf_notation():
     assert jql == 'cf[10042] = "S1"'
 
 
-def test_compile_eq_on_system_field_uses_attr_name():
+def test_compile_eq_on_text_system_field_rewrites_to_contains():
+    """summary/description/environment are text fields in JQL: `=` is
+    "not supported by the field" (live 2026-12-11), so `=` rewrites to `~`."""
     import examples.company_managed.platform_schema as p
 
     stmt = select(p.Bug).where(p.Bug.c.summary == "boom")
-    assert stmt.compile(_platform_state()) == 'summary = "boom"'
+    assert stmt.compile(_platform_state()) == 'summary ~ "boom"'
+    assert p.Bug.c.summary.contains("boom").compile(_platform_state()) == 'summary ~ "boom"'
 
 
 def test_compile_multiple_filters_and_joined():
@@ -160,6 +165,183 @@ def test_compile_unmapped_custom_field_raises():
         stmt.compile(state)
     assert "bug_severity" in str(e.value)
     assert "stint stamp" in str(e.value)
+
+
+# ── System-field JQL names (live-verified 2026-12-11, scripts/probe_jql_names.py) ──
+def _typed_model():
+    """Ad-hoc model carrying the JQL-sensitive shapes: snake_case list
+    fields, duedate, a cascading select, and text custom fields."""
+    import examples.company_managed.platform_schema as p
+    from stint.fields import (
+        CascadingSelectField,
+        ReadOnlyField,
+        TextAreaField,
+        TextField,
+    )
+
+    cascading_cf = CustomField(
+        alias="location",
+        name="Location",
+        type=CascadingSelectField,
+        options=["USA"],
+        child_options={"USA": ["New York"]},
+    )
+    text_cf = CustomField(alias="short_note", name="Short Note", type=TextField)
+    readonly_cf = CustomField(alias="external_ref", name="External Ref", type=ReadOnlyField)
+    area_cf = CustomField(alias="long_note", name="Long Note", type=TextAreaField)
+
+    class Tracker(p.IssueType):
+        __alias__ = "tracker"
+        summary: str
+        duedate: str | None = None
+        status_category: str | None = None
+        fix_versions: list[str] = []
+        components: list[str] = []
+        affects_versions: list[str] = []
+        location: Annotated[tuple[Literal["USA"], Literal["New York"] | None] | None, cascading_cf] = None
+        short_note: Annotated[str | None, text_cf] = None
+        external_ref: Annotated[str | None, readonly_cf] = None
+        long_note: Annotated[str | None, area_cf] = None
+
+    return Tracker
+
+
+def _tracker_state() -> StateFile:
+    state = _platform_state()
+    for alias, num in (
+        ("location", "10050"),
+        ("short_note", "10051"),
+        ("external_ref", "10052"),
+        ("long_note", "10053"),
+    ):
+        state.custom_fields[alias] = CustomFieldMapping(id=f"customfield_{num}")
+    return state
+
+
+def test_compile_system_field_jql_names():
+    """The snake_case attrs must compile to the JQL names Jira accepts:
+    the raw spellings are invalid JQL ("Field 'fix_versions' does not
+    exist", live); JQL is singular (fixVersion, component) and calls the
+    Affects Versions object affectedVersion; due not duedate."""
+    from stint.query import select
+
+    tracker = _typed_model()
+    state = _tracker_state()
+    assert select(tracker).where(tracker.c.fix_versions == "1.0").compile(state) == 'fixVersion = "1.0"'
+    assert (
+        select(tracker).where(tracker.c.components.in_(["api", "web"])).compile(state) == 'component in ("api", "web")'
+    )
+    assert select(tracker).where(tracker.c.affects_versions == "2.0").compile(state) == 'affectedVersion = "2.0"'
+    assert select(tracker).where(tracker.c.duedate < "2026/01/01").compile(state) == 'due < "2026/01/01"'
+    assert select(tracker).where(tracker.c.status_category == "To Do").compile(state) == 'statusCategory = "To Do"'
+
+
+def test_compile_timetracking_has_no_jql():
+    """time_tracking has no direct JQL field; compiling raises instead of
+    emitting `timetracking = ...` (which Jira answers "Field ... does not
+    exist")."""
+    import examples.company_managed.platform_schema as p
+    from stint.exceptions import ConfigurationError
+    from stint.query import select
+    from stint.schema.issuetype import TimeTracking
+
+    class Timed(p.IssueType):
+        __alias__ = "timed"
+        summary: str
+        time_tracking: TimeTracking | None = None
+
+    state = _tracker_state()
+    with pytest.raises(ConfigurationError) as e:
+        select(Timed).where(Timed.c.time_tracking.is_not_null()).compile(state)
+    assert "no direct JQL equivalent" in str(e.value)
+
+
+def test_compile_cascading_select_uses_cascade_option():
+    """Cascading selects take IN/NOT IN with cascadeOption() only (JQL
+    field reference + function reference): =/IS are rejected server-side,
+    so ==/is_null rewrite. A bare string matches the parent tier; a pair
+    matches parent+child."""
+    from stint.query import select
+
+    tracker = _typed_model()
+    state = _tracker_state()
+    assert (
+        select(tracker).where(tracker.c.location == ("USA", "New York")).compile(state)
+        == 'cf[10050] in cascadeOption("USA", "New York")'
+    )
+    assert select(tracker).where(tracker.c.location == "USA").compile(state) == 'cf[10050] in cascadeOption("USA")'
+    assert (
+        select(tracker).where(tracker.c.location != ("USA", "New York")).compile(state)
+        == 'cf[10050] not in cascadeOption("USA", "New York")'
+    )
+    assert select(tracker).where(tracker.c.location.is_null()).compile(state) == "cf[10050] in cascadeOption(none)"
+    assert (
+        select(tracker).where(tracker.c.location.is_not_null()).compile(state) == "cf[10050] not in cascadeOption(none)"
+    )
+
+
+def test_compile_cascading_in_and_notin_or_and_and():
+    """cascadeOption is single-valued: in_() OR-combines, not_in()
+    AND-combines."""
+    from stint.query import select
+
+    tracker = _typed_model()
+    state = _tracker_state()
+    assert (
+        select(tracker).where(tracker.c.location.in_(["USA", ("EU", "Berlin")])).compile(state)
+        == '(cf[10050] in cascadeOption("USA") OR cf[10050] in cascadeOption("EU", "Berlin"))'
+    )
+    assert (
+        select(tracker).where(tracker.c.location.not_in(["USA", "EU"])).compile(state)
+        == '(cf[10050] not in cascadeOption("USA") AND cf[10050] not in cascadeOption("EU"))'
+    )
+
+
+def test_compile_cascading_unsupported_operator_raises():
+    """Comparisons other than =/!=/in/not-in cannot be expressed as
+    cascadeOption; raising beats emitting JQL Jira 400s."""
+    from stint.exceptions import ConfigurationError
+    from stint.query import select
+
+    tracker = _typed_model()
+    with pytest.raises(ConfigurationError):
+        select(tracker).where(tracker.c.location < "USA").compile(_tracker_state())
+
+
+def test_compile_cascading_bad_tuple_raises():
+    from stint.exceptions import ConfigurationError
+    from stint.query import select
+
+    tracker = _typed_model()
+    stmt = select(tracker).where(tracker.c.location == ("USA", "New York", "extra"))
+    with pytest.raises(ConfigurationError):
+        stmt.compile(_tracker_state())
+
+
+def test_compile_text_custom_fields_rewrite_eq_and_in():
+    """Text custom fields (Text/TextArea/ReadOnly) take ~ / !~ / IS only;
+    `=` and in_() rewrite to contains instead of 400ing."""
+    from stint.query import select
+
+    tracker = _typed_model()
+    state = _tracker_state()
+    assert select(tracker).where(tracker.c.short_note == "crash").compile(state) == 'cf[10051] ~ "crash"'
+    assert select(tracker).where(tracker.c.short_note != "crash").compile(state) == 'cf[10051] !~ "crash"'
+    assert (
+        select(tracker).where(tracker.c.short_note.in_(["crash", "hang"])).compile(state)
+        == '(cf[10051] ~ "crash" OR cf[10051] ~ "hang")'
+    )
+    assert select(tracker).where(tracker.c.long_note.not_in(["flaky"])).compile(state) == '(cf[10053] !~ "flaky")'
+    assert select(tracker).where(tracker.c.external_ref.contains("jira")).compile(state) == 'cf[10052] ~ "jira"'
+
+
+def test_compile_select_style_custom_field_keeps_eq():
+    """Non-text, non-cascading custom fields (select etc.) keep the
+    operator the user wrote."""
+    import examples.company_managed.platform_schema as p
+    from stint.query import select
+
+    assert select(p.Bug).where(p.Bug.c.severity == "S1").compile(_platform_state()) == 'cf[10042] = "S1"'
 
 
 # ── End-to-end ────────────────────────────────────────────────────────

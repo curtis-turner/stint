@@ -66,6 +66,7 @@ from stint.fields import (
     jira_system_field_id,
     jira_system_field_wire_id,
 )
+from stint.query._meta import custom_field_meta as _custom_field_meta
 from stint.query.adf import SYSTEM_TEXT_FIELDS, wrap_plain_text
 from stint.registry import registry
 from stint.state.file import SimpleMapping
@@ -73,7 +74,6 @@ from stint.state.file import SimpleMapping
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
-    from stint.fields import CustomField
     from stint.state.file import StateFile
 
 
@@ -241,15 +241,6 @@ def build_update_payload(
 
 
 # ── Internal: per-type emission ──────────────────────────────────────
-def _custom_field_meta(field_info: Any) -> CustomField | None:
-    from stint.fields import CustomField
-
-    return next(
-        (m for m in field_info.metadata if isinstance(m, CustomField)),
-        None,
-    )
-
-
 def _emit_custom_field(field_type: type[_FieldType], value: Any) -> Any:
     if value is None:
         # Null clears the field server-side; never wrap None in a shape

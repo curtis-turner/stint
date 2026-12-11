@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import ClassVar
 
+from stint.exceptions import ConfigurationError
+
 _CFT = "com.atlassian.jira.plugin.system.customfieldtypes:"
 
 
@@ -176,6 +178,48 @@ _SYSTEM_FIELD_WIRE_NAMES: dict[str, str] = {
 # scripts/probe_system_list_fields.py); read: project objects down to names.
 # Labels deliberately NOT here: it takes/stores a bare list of strings.
 _LIST_OF_NAME_SYSTEM_FIELDS: frozenset[str] = frozenset({"components", "fixversions", "versions", "affectsversions"})
+
+# Jira's wire field id -> the name JQL actually accepts, where the two
+# differ (live-verified 2026-12-11, scripts/probe_jql_names.py against
+# POST /rest/api/3/jql/parse: the snake_case attrs and the plural wire ids
+# are all "Field ... does not exist" in JQL; JQL's names are singular for
+# component/fixVersion and "affectedVersion" for the Affects Versions
+# object). Everything else (summary, status, priority, labels, created,
+# updated, reporter, assignee, creator, parent, security) already matches.
+_JQL_FIELD_NAMES: dict[str, str] = {
+    "components": "component",
+    "fixversions": "fixVersion",
+    "versions": "affectedVersion",
+    "affectsversions": "affectedVersion",
+    "duedate": "due",
+    "statuscategory": "statusCategory",
+}
+
+# Modeled system fields with no direct JQL equivalent: comparing such an
+# attribute can never compile, so the compiler raises instead of emitting
+# garbage (time tracking splits across originalestimate/timespent fields;
+# there is no single "timetracking" field -- live-confirmed).
+_SYSTEM_FIELDS_WITHOUT_JQL: frozenset[str] = frozenset({"timetracking"})
+
+
+def jira_system_field_jql_name(ref: str) -> str:
+    """The JQL field name for a system-field reference, ready for a query.
+
+    JQL names differ from Jira's wire field ids in a few places (JQL is
+    singular for ``component``/``fixVersion`` and says ``affectedVersion``,
+    ``due``). Restores exactly those; everything else passes through the
+    same normalization as :func:`jira_system_field_id`. Raises for modeled
+    system fields JQL cannot address at all (``time_tracking`` -- steer to
+    the split originalestimate/timespent fields instead).
+    """
+    normalized = jira_system_field_id(ref)
+    if normalized in _SYSTEM_FIELDS_WITHOUT_JQL:
+        raise ConfigurationError(
+            f"system field {ref!r} has no direct JQL equivalent "
+            "(time tracking splits across the originalestimate/timespent fields); "
+            "it cannot be compared in a query."
+        )
+    return _JQL_FIELD_NAMES.get(normalized, normalized)
 
 
 def jira_system_field_wire_id(ref: str) -> str:

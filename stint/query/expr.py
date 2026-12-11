@@ -11,7 +11,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from stint.exceptions import ConfigurationError
+from stint.fields import (
+    CascadingSelectField,
+    ReadOnlyField,
+    TextAreaField,
+    TextField,
+    _FieldType,
+    jira_system_field_jql_name,
+)
+
 if TYPE_CHECKING:
+    from pydantic import BaseModel
+
     from stint.state.file import StateFile
 
 
@@ -37,6 +49,92 @@ def _quote_list(values: list[Any]) -> str:
     return "(" + ", ".join(_quote(v) for v in values) + ")"
 
 
+# ── Field-shape classification (drives operator rewriting) ───────────
+# Jira validates operators against the field's TYPE, not its name (live,
+# scripts/probe_jql_names.py + the JQL field reference):
+#   * text fields (summary/description/environment, Text/TextArea/ReadOnly
+#     custom fields) take ~ / !~ / IS only -- "=" is "not supported by the
+#     field";
+#   * cascading selects take IN/NOT IN with the cascadeOption() function
+#     only -- "=", IS, and comparison operators are all rejected.
+# Every other shape keeps the operator the user wrote.
+_JQL_TEXT_SYSTEM_FIELDS = frozenset({"summary", "description", "environment"})
+
+
+def _field_type_of(column: Column) -> type[_FieldType] | None:
+    """The declared field type of the column's attribute, or None for system fields."""
+    from stint.query._meta import custom_field_meta
+
+    field_info = column.model.model_fields.get(column.attr_name)
+    if field_info is None:
+        return None
+    cf = custom_field_meta(field_info)
+    return cf.type if cf else None
+
+
+def _is_cascading(column: Column) -> bool:
+    field_type = _field_type_of(column)
+    return field_type is not None and issubclass(field_type, CascadingSelectField)
+
+
+def _is_text(column: Column) -> bool:
+    """Text-searched: text custom fields or the text system fields.
+
+    Text custom fields use the Free Text Searcher (TextField, TextAreaField,
+    ReadOnlyField); JQL for them takes ~ / !~ / IS only. The system text
+    fields (summary, description, environment) behave the same -- live:
+    "The operator '=' is not supported by the 'summary' field", while
+    `summary ~ "x"` parses.
+    """
+    field_type = _field_type_of(column)
+    if field_type is not None and issubclass(field_type, (TextField, TextAreaField, ReadOnlyField)):
+        return True
+    return column.attr_name in _JQL_TEXT_SYSTEM_FIELDS
+
+
+def _cascade_parts(value: Any) -> tuple[str | None, str | None]:
+    """Split a cascading value into (parent, child); None means "any"/"empty".
+
+    A bare string matches the parent tier only (`cascadeOption("USA")`:
+    parent set, any or no child). A 2-tuple is parent+child
+    (`cascadeOption("USA", "New York")`). None overall is the empty match
+    (`cascadeOption(none)`).
+    """
+    if value is None:
+        return None, None
+    if isinstance(value, (list, tuple)):
+        if len(value) != 2:
+            raise ConfigurationError(
+                f"cascading select comparisons take a parent string or a (parent, child) pair, got {value!r}."
+            )
+        return str(value[0]), str(value[1]) if value[1] is not None else None
+    return str(value), None
+
+
+def _cascade_clause(field: str, op: str, value: Any) -> str:
+    """Render one cascading comparison: `{field} {in|not in} cascadeOption(...)`.
+
+    IN / NOT IN are the only supported operators for cascading selects
+    (JQL field reference; `=`, IS, and comparisons are rejected), so =/!=
+    are rewritten and everything else raises. Child "none" and empty tiers
+    use the documented `none` keyword.
+    """
+    parent, child = _cascade_parts(value)
+    if op in ("=", "in"):
+        keyword = "in"
+    elif op in ("!=", "not in"):
+        keyword = "not in"
+    else:
+        raise ConfigurationError(
+            f"cascading select comparisons support =, !=, in_() and not_in() only "
+            f"(Jira accepts IN/NOT IN with cascadeOption()); got {op!r}."
+        )
+    if parent is None:
+        return f"{field} {keyword} cascadeOption(none)"
+    args = _quote(parent) if child is None else f"{_quote(parent)}, {_quote(child)}"
+    return f"{field} {keyword} cascadeOption({args})"
+
+
 # ── Column ───────────────────────────────────────────────────────────
 @dataclass(frozen=True)
 class Column:
@@ -48,13 +146,16 @@ class Column:
     against the state file.
     """
 
-    model: type
+    model: type[BaseModel]
     attr_name: str
     cf_alias: str | None = None  # None → Jira system field name
 
     def resolve_jql_field(self, state: StateFile) -> str:
         if self.cf_alias is None:
-            return self.attr_name
+            # System field: map the snake_case attr to the JQL name Jira
+            # accepts (fix_versions -> fixVersion, components -> component,
+            # ...); raises for fields JQL cannot address (time_tracking).
+            return jira_system_field_jql_name(self.attr_name)
         mapping = state.custom_fields.get(self.cf_alias)
         if mapping is None:
             raise KeyError(
@@ -133,8 +234,21 @@ class _Cmp(Expression):
 
     def compile(self, state: StateFile) -> str:
         field = self.column.resolve_jql_field(state)
+        if _is_cascading(self.column):
+            # is/is-not map to the empty match: cascadeOption(none)
+            if self.op == "is":
+                return _cascade_clause(field, "in", None)
+            if self.op == "is not":
+                return _cascade_clause(field, "not in", None)
+            return _cascade_clause(field, self.op, self.value)
         if self.op in ("is", "is not"):
             return f"{field} {self.op} EMPTY"
+        if self.op in ("=", "!=") and _is_text(self.column):
+            # Text fields take ~ / !~ only; = is rejected server-side
+            # ("not supported by the field", live). Jira has no exact-match
+            # operator for text, so the rewrite keeps the query runnable.
+            op = "~" if self.op == "=" else "!~"
+            return f"{field} {op} {_quote(self.value)}"
         return f"{field} {self.op} {_quote(self.value)}"
 
 
@@ -145,6 +259,12 @@ class _In(Expression):
 
     def compile(self, state: StateFile) -> str:
         field = self.column.resolve_jql_field(state)
+        if _is_cascading(self.column):
+            # cascadeOption is single-valued; multiple cascading matches
+            # OR-combine into one clause per value.
+            return "(" + " OR ".join(_cascade_clause(field, "in", v) for v in self.values) + ")"
+        if _is_text(self.column):
+            return "(" + " OR ".join(f"{field} ~ {_quote(v)}" for v in self.values) + ")"
         return f"{field} in {_quote_list(self.values)}"
 
 
@@ -155,6 +275,10 @@ class _NotIn(Expression):
 
     def compile(self, state: StateFile) -> str:
         field = self.column.resolve_jql_field(state)
+        if _is_cascading(self.column):
+            return "(" + " AND ".join(_cascade_clause(field, "not in", v) for v in self.values) + ")"
+        if _is_text(self.column):
+            return "(" + " AND ".join(f"{field} !~ {_quote(v)}" for v in self.values) + ")"
         return f"{field} not in {_quote_list(self.values)}"
 
 
