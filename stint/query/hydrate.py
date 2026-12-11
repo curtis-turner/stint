@@ -39,11 +39,11 @@ from stint.fields import (
     jira_system_field_id,
     jira_system_field_wire_id,
 )
+from stint.query._meta import custom_field_meta
 from stint.query.adf import SYSTEM_TEXT_FIELDS, parse_text
 from stint.schema.issuetype import TimeTracking
 
 if TYPE_CHECKING:
-    from stint.fields import CustomField
     from stint.schema.issuetype import IssueType
     from stint.state.file import StateFile
 
@@ -61,7 +61,7 @@ def field_keys_for_model(model: type[IssueType], state: StateFile) -> list[str]:
     for attr_name, field_info in model.model_fields.items():
         if attr_name == "key":
             continue
-        cf = _custom_field_meta(field_info)
+        cf = custom_field_meta(field_info)
         if cf is None:
             # status_category is not a Jira field of its own: it rides on the
             # status payload (fields.status.statusCategory). Request `status`
@@ -95,7 +95,7 @@ def hydrate(
     for attr_name, field_info in model.model_fields.items():
         if attr_name == "key":
             continue
-        cf = _custom_field_meta(field_info)
+        cf = custom_field_meta(field_info)
         if cf is None:
             if attr_name == "status_category":
                 # Derived, read-only: fields.status.statusCategory.key
@@ -120,15 +120,6 @@ def hydrate(
             continue
         kwargs[attr_name] = _coerce_custom_field(cf.type, raw)
     return model(**kwargs)
-
-
-def _custom_field_meta(field_info: Any) -> CustomField | None:
-    from stint.fields import CustomField
-
-    return next(
-        (m for m in field_info.metadata if isinstance(m, CustomField)),
-        None,
-    )
 
 
 # ── Coercion helpers ─────────────────────────────────────────────────

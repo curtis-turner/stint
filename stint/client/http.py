@@ -338,14 +338,20 @@ class JiraHTTPClient:
             raise AuthenticationError(f"401 from {url}: {described}")
         if status == 403:
             raise PermissionError(
-                f"403 from {url}: likely insufficient permission. Check the "
-                f"permission the endpoint needs (issue operations take their "
-                f"project-permission grant — CREATE_ISSUES / EDIT_ISSUES / "
-                f"DELETE_ISSUES on the project); admin endpoints typically "
-                f"require Jira Site Admin or Org Admin."
+                f"403 from {url}"
+                + (f": {described}" if described else "")
+                + ". Likely insufficient permission. Check the "
+                "permission the endpoint needs (issue operations take their "
+                "project-permission grant — CREATE_ISSUES / EDIT_ISSUES / "
+                "DELETE_ISSUES on the project); admin endpoints typically "
+                "require Jira Site Admin or Org Admin. `stint doctor` "
+                "preflights which operations this account can perform."
             )
         if status == 404:
-            raise NotFoundError(f"404 from {url}")
+            # Jira's body often names the missing object (an id that does
+            # not exist, a deleted project, a typo'd resource path);
+            # "404 from <url>" alone leaves all three indistinguishable.
+            raise NotFoundError(f"404 from {url}" + (f": {described}" if described else ""))
         if 500 <= status < 600:
             raise TransportError(
                 f"{status} from {url}: {described}",

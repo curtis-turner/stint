@@ -44,8 +44,9 @@ from stint.exceptions import (
     TransitionError,
     TransportError,
 )
-from stint.fields import CustomField, MultiUserField, UserField
+from stint.fields import MultiUserField, UserField
 from stint.query import adf
+from stint.query._meta import custom_field_meta as _custom_field_meta
 from stint.query.hydrate import field_keys_for_model, hydrate
 from stint.query.payload import (
     build_insert_payload,
@@ -763,11 +764,6 @@ def _change_value(item: dict[str, Any], side: Literal["from", "to"]) -> str | No
         return str(readable)
     raw = item.get(side)
     return str(raw) if raw is not None else None
-
-
-def _custom_field_meta(field_info: Any) -> CustomField | None:
-    """The CustomField in a Pydantic Annotated metadata list, if any."""
-    return next((m for m in field_info.metadata if isinstance(m, CustomField)), None)
 
 
 def _attachment_from_payload(raw: dict[str, Any]) -> Attachment:

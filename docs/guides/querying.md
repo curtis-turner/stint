@@ -61,6 +61,32 @@ urgent = select(Bug).where(
 
 Use `stmt.compile(state)` to peek at the rendered JQL (`cf[10042] = "S1"`).
 
+!!! note "How attributes compile to JQL"
+    Jira validates operators against the field's **type**, and JQL field
+    names differ from Jira's field ids in a few places (live-verified
+    2026-12-11 against `/rest/api/3/jql/parse`). stint's compiler handles
+    both for you:
+
+    - System attributes map to their JQL names: `fix_versions` →
+      `fixVersion`, `components` → `component`, `versions` /
+      `affects_versions` → `affectedVersion`, `duedate` → `due`,
+      `status_category` → `statusCategory`. (`time_tracking` has no JQL
+      equivalent and raises at compile instead of emitting invalid JQL.)
+    - Text fields — `summary`, `description`, `environment`, and
+      Text/TextArea/ReadOnly custom fields — only support `~` / `!~` /
+      `IS` in JQL (`= "boom"` is "not supported by the field"). `==` and
+      `!=` rewrite to `~` / `!~` (contains), and `in_` / `not_in` become
+      OR/AND chains of the same. `contains()` is the explicit form.
+    - Cascading selects only support `IN`/`NOT IN` with the
+      `cascadeOption()` function: `location == ("USA", "New York")`
+      compiles to `cf[N] in cascadeOption("USA", "New York")`, a bare
+      string matches the parent tier (`cascadeOption("USA")` — any or no
+      child), `is_null()` / `is_not_null()` use `cascadeOption(none)`,
+      and other comparison operators raise at compile time.
+    - Everything else (selects, pickers, labels, dates, numbers, users)
+      keeps the operator you wrote.
+
+
 ## Updating and deleting
 
 ```python
