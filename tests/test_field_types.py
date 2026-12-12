@@ -183,7 +183,11 @@ def test_url_round_trip():
     assert back.link == "https://example.com"
 
 
-def test_readonly_round_trip():
+def test_readonly_write_raises():
+    """ReadOnlyField cannot be written: Jira rejects writes to Text Field
+    (read only) even with the field on the edit screen (live-verified
+    2026-12-12, scripts/probe_write_traps.py). Build-time raise beats a
+    per-issue 400 inside PartialCommitError."""
     cf = CustomField(alias="ro", name="RO", type=ReadOnlyField)
 
     class ROIT(IssueType):
@@ -192,9 +196,14 @@ def test_readonly_round_trip():
         note: Annotated[str | None, cf] = None
 
     state = _state_with("ro")
-    instance = ROIT(note="computed value")
-    fields = build_fields_payload(instance, state)
-    assert fields["customfield_10099"] == "computed value"
+    with pytest.raises(ConfigurationError) as e:
+        build_fields_payload(ROIT(note="computed value"), state)
+    assert "read-only" in str(e.value)
+    assert "hydrated on reads" in str(e.value)
+
+    # A deliberate clear on update is equally impossible.
+    with pytest.raises(ConfigurationError):
+        build_fields_payload(ROIT(), state, only={"note"})
 
 
 def test_version_round_trip():

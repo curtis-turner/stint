@@ -368,6 +368,60 @@ def test_insert_payload_strips_reporter():
     assert body["fields"]["reporter"] == {"accountId": "5b10ac8b86e24b0016d46e0f"}
 
 
+class _CreatorIT(IssueType):
+    __alias__ = "creator_it"
+    summary: str
+    creator: str | None = None
+
+
+def test_insert_payload_strips_creator():
+    """Jira Cloud derives creator from the caller's identity and rejects an
+    explicit one — same error class as reporter (live-verified 2026-12-12,
+    scripts/probe_write_traps.py: "Field 'creator' cannot be set...")."""
+    state = _platform_state()
+    instance = _CreatorIT(summary="x", creator="5b10ac8b86e24b0016d46e0f")
+    state.issuetypes["creator_it"] = SimpleMapping(id="10099")
+    body = build_insert_payload(instance, state, project_key="SEC")
+    assert "creator" not in body["fields"]
+    # The attribute survives for hydration:
+    assert instance.creator == "5b10ac8b86e24b0016d46e0f"
+
+
+def test_update_payload_strips_creator():
+    """creator is not in editmeta either (not editable via PUT), so unlike
+    reporter there is NO update path that accepts it — the strip applies to
+    both write paths."""
+    state = _platform_state()
+    state.issuetypes["creator_it"] = SimpleMapping(id="10099")
+    instance = _CreatorIT(summary="x", creator="5b10ac8b86e24b0016d46e0f")
+    body = build_update_payload(instance, state, dirty={"creator"})
+    assert "creator" not in body["fields"]
+
+
+def test_update_payload_status_raises_with_transition_hint():
+    """status is transition-only: editmeta does not list it and a PUT with
+    status 400s. A manually-assigned status attr (transition() re-baselines
+    the dirty tracker, so a dirty status is always deliberate) raises at
+    build time pointing at session.transition()."""
+    from stint.exceptions import ConfigurationError
+
+    class StatusIT(IssueType):
+        __alias__ = "status_it"
+        summary: str
+        status: str | None = None
+
+    state = _platform_state()
+    state.issuetypes["status_it"] = SimpleMapping(id="10098")
+    instance = StatusIT(summary="x", status="Done")
+    with pytest.raises(ConfigurationError) as e:
+        build_update_payload(instance, state, dirty={"status"})
+    assert "session.transition" in str(e.value)
+    # Other dirty fields still build normally.
+    instance2 = StatusIT(summary="x")
+    body = build_update_payload(instance2, state, dirty={"summary"})
+    assert body["fields"]["summary"] == "x"
+
+
 def test_update_payload_only_dirty_fields():
     import examples.company_managed.platform_schema as p
 

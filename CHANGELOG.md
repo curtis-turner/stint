@@ -4,6 +4,30 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.38.0] - 2026-12-12
+
+### Changed
+
+- **Write traps now fail early with a fix, not per-issue 400s**
+  (live-verified 2026-12-12, `scripts/probe_write_traps.py`,
+  `notes/write_traps_research.md`):
+  - `creator` is stripped from insert and update payloads like
+    `reporter`: Jira Cloud derives it from the caller's identity and
+    rejects an explicit one on create ("Field 'creator' cannot be set",
+    live), and it is not editable via PUT either (editmeta). The
+    attribute hydrates on reads.
+  - A manually assigned `status` raises a `ConfigurationError` at commit
+    build time pointing at `session.transition(issue, to_status=...)`
+    instead of PUTting a status field Jira always rejects. A dirty
+    `status` is unambiguous: `transition()` re-baselines the dirty
+    tracker.
+  - `ReadOnlyField` custom fields raise at build time when a write is
+    attempted: on Cloud, Jira rejects PUTs to *Text Field (read only)*
+    even with the field on the edit screen (live-verified with the field
+    on-screen against a throwaway issue; the "API-writable" behavior in
+    Atlassian's KB is Data Center). Declare them to reflect and hydrate;
+    values are managed out-of-band.
+
 ## [0.37.0] - 2026-12-11
 
 ### Fixed

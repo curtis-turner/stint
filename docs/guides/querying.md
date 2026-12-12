@@ -27,8 +27,8 @@ print(bug.key)  # populated after a successful insert,
 # e.g.  PLAT-1234
 ```
 
-!!! note "reporter on create"
-    Leave `reporter` unset when inserting: Jira derives it from the API token's identity, and sending it in the create payload 400s. The ORM write path takes a raw `accountId` for `reporter`/`assignee` on Cloud.
+!!! note "reporter and creator on create"
+    Leave `reporter` unset when inserting: Jira derives it from the API token's identity, and sending it in the create payload 400s. Same for `creator` — Jira derives it and never accepts it on create OR update (the write path drops both). The ORM write path takes a raw `accountId` for `reporter`/`assignee` on Cloud.
 
 ## Reading one issue
 
@@ -150,6 +150,21 @@ if bug.status_category == "done":
 ```
 
 After a successful transition, a hydrated instance's `status`/`status_category` are refreshed in place and excluded from dirty tracking, so a later `commit()` does not PUT the old status back.
+
+!!! warning "status is transition-only"
+    Assigning `issue.status = "Done"` directly and committing raises a clear
+    error instead of a per-issue 400: Jira cannot edit status via PUT. Move
+    the issue through its workflow with `session.transition(issue,
+    to_status="Done")` — which also re-baselines the dirty tracker.
+
+## ReadOnlyField: hydrate-only
+
+`ReadOnlyField` custom fields (Jira's *Text Field (read only)* type) are
+declarable so `stint check`/reflect and hydration see them, but stint never
+writes them: Jira rejects PUTs to the type even with the field on the edit
+screen (live-verified 2026-12-12). Assigning one raises at commit build time
+instead of 400ing per issue; the values are managed out-of-band (apps, CSV
+import, database tooling).
 
 ## Comments
 
