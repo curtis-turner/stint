@@ -120,6 +120,21 @@ def build_fields_payload(
                 f"build_fields_payload: custom-field alias {cf.alias!r} "
                 f"is not in state. Run `stint stamp` or `stint upgrade` first."
             )
+        if issubclass(cf.type, ReadOnlyField) and (value is not None or only is not None):
+            # Live-verified 2026-12-12 (scripts/probe_write_traps.py): Jira
+            # rejects writes to a Text Field (read only) custom field even
+            # with the field ON the edit screen ("Field 'customfield_NNN'
+            # cannot be set") -- on Cloud the type is read-only for the API
+            # too. A None on update (deliberate clear) is equally
+            # impossible; the raise covers both. Declare the field to
+            # reflect and hydrate it; its values are set out-of-band
+            # (apps, CSV import, database tooling).
+            raise ConfigurationError(
+                f"build_fields_payload: {model.__name__}.{attr_name} is a "
+                f"ReadOnlyField ({cf.alias!r}); Jira rejects writes to read-only "
+                "text fields (even with the field on the edit screen). It is "
+                "hydrated on reads; its values are managed out-of-band."
+            )
         payload[mapping.id] = _emit_custom_field(cf.type, value)
     return payload
 
@@ -182,16 +197,19 @@ def build_insert_payload(
 ) -> dict[str, Any]:
     """Build the full POST /issue body. Pulls project + issuetype ids from state.
 
-    ``reporter`` is never sent on inserts: Jira Cloud takes the reporter from
-    the caller's identity at creation and rejects an explicit one ("Field
-    'reporter' cannot be set. It is not on the appropriate screen, or
-    unknown") even when the field is on the create screen. The model keeps
-    the attribute — hydration fills it (as an accountId) when issues are
-    read back, and UPDATE payloads (PUT) accept real reporter changes.
+    ``reporter`` and ``creator`` are never sent on inserts: Jira Cloud
+    derives both from the caller's identity at creation and rejects an
+    explicit one ("Field 'reporter' cannot be set. It is not on the
+    appropriate screen, or unknown" -- live-verified for creator too,
+    scripts/probe_write_traps.py 2026-12-12). The model keeps the
+    attributes — hydration fills them (as accountIds) when issues are
+    read back, and UPDATE payloads (PUT) accept real reporter changes
+    (creator is dropped on updates as well; Jira never accepts it).
     """
     model = type(instance)
     fields = build_fields_payload(instance, state)
     fields.pop("reporter", None)
+    fields.pop("creator", None)
 
     # Sub-task guard: fail in-payload, before the request. A parentless
     # sub-task create reaches Jira and 400s there; the declared flag makes
@@ -237,7 +255,27 @@ def build_update_payload(
     dirty: set[str],
 ) -> dict[str, Any]:
     """Build a PUT /issue/{key} body with only the dirty fields."""
-    return {"fields": build_fields_payload(instance, state, only=dirty)}
+    if "status" in dirty:
+        # Jira has no status edit path: PUT with a status field 400s (the
+        # field is not in editmeta). A dirty status means the user assigned
+        # the attribute directly -- steer to the workflow verb instead of
+        # failing per-issue inside PartialCommitError. `session.transition()`
+        # re-baselines the dirty tracker after moving the issue, so a
+        # manual assignment is always deliberate.
+        raise ConfigurationError(
+            f"{type(instance).__name__}.status was assigned directly, but Jira "
+            "cannot edit status via PUT. Move the issue through its workflow "
+            "instead: session.transition(issue, to_status=...)."
+        )
+    fields = build_fields_payload(instance, state, only=dirty)
+    # creator is never settable on Cloud -- not on create screens
+    # (live-verified 2026-12-12: "Field 'creator' cannot be set", same
+    # error class as reporter) and not in editmeta either. The attribute
+    # exists for hydration; Jira derives it and nobody edits it. Unlike
+    # reporter (whose UPDATE changes ARE accepted), there is no path where
+    # sending creator is right, so it is dropped on both write paths.
+    fields.pop("creator", None)
+    return {"fields": fields}
 
 
 # ── Internal: per-type emission ──────────────────────────────────────
