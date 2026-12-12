@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from stint.exceptions import StintError
+from stint.exceptions import ControlFieldViolationError
 from stint.fields import CustomField
 from stint.registry import registry
 
@@ -87,7 +87,7 @@ class ControlFieldAuditReport:
             f"  - {w.at} {w.issue_key}: {w.field} by {w.author} ({w.from_value!r} -> {w.to_value!r})"
             for w in unreverted
         )
-        raise StintError(
+        raise ControlFieldViolationError(
             f"unreverted out-of-band writes to control fields on project {self.project!r}{suffix}:\n{details}"
         )
 

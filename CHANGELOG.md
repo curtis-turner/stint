@@ -4,6 +4,47 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.39.0] - 2026-12-12
+
+### Added
+
+- **`create_tmp_engine` and `TmpEngine` exported from `stint`** — the docs
+  advertise the team-managed dialect at the package root; the pair was only
+  reachable via `stint.engine` (ImportError at the documented import).
+- **`ControlFieldViolationError`** — a dedicated subclass for the audit's
+  alertable condition (unreverted out-of-band control-field writes), so
+  services can `except` it specifically. Exported from `stint`.
+
+### Changed
+
+- Migration-time failures in `stint.migrations.op` raise `MigrationError`
+  instead of bare `StintError` (19 sites) — graph errors vs op failures are
+  now distinguishable; `StintError` handlers keep working (subclass).
+- `Engine.audit_control_fields` carries the real contract types
+  (`ControlFieldAuditReport` / `ControlFieldGuard` / `since: str | datetime`)
+  instead of `Any`.
+- The `_pool_loop_orphaned` flag is a declared `Engine` field; the
+  `ty: ignore` + `getattr` smuggling across `stint.query.sync` is gone.
+
+### Removed
+
+- Dead helper `_refuse_existing` (`stint/migrations/op.py`) — defined,
+  never called (ops route through `_existing_id_or_none`).
+
+### Fixed
+
+- Stale module docstrings: `stint/__init__.py` no longer describes the
+  package as "M0/M1, validation only, no I/O"; `stint.client` now agrees
+  with `stint.client.auth` that API-token is the supported Cloud auth
+  (not PAT); `stint.migrations` no longer claims `--autogenerate` and
+  `downgrade` are "deferred to next slice" (both shipped); `validate.py`
+  and `registry.py` no longer read as M0 spike notes; `hydrate.py` no
+  longer claims ADF parsing is "M6 territory" (it is implemented below).
+- Error messages: a missing state file names the command to run; an
+  issuetype not in state lists the known ones; unknown `--auth` modes list
+  the valid modes; unsupported transition-restrict holders list the four
+  supported holder types.
+
 ## [0.38.0] - 2026-12-12
 
 ### Changed

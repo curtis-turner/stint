@@ -12,6 +12,19 @@ from stint.dialects.jira.cloud import JiraCloudDialect
 from stint.engine import _split_dialect_prefix, create_tmp_engine
 
 
+def test_top_level_exports_include_the_tmp_pair_and_violation_error():
+    """`docs/api/dialects.md` advertises the TMP dialect at the package root:
+    `create_tmp_engine`/`TmpEngine` used to be discoverable only by reading
+    source (ImportError at the documented import). ControlFieldViolationError
+    is the audit's alertable condition and must be catchable from `stint`."""
+    import stint
+
+    assert stint.create_tmp_engine is create_tmp_engine
+    assert stint.TmpEngine.__name__ == "TmpEngine"
+    assert issubclass(stint.ControlFieldViolationError, stint.StintError)
+    assert "create_tmp_engine" in stint.__all__ and "TmpEngine" in stint.__all__
+
+
 # ── URL parsing ───────────────────────────────────────────────────────
 def test_split_url_with_dialect_prefix():
     base, dialect = _split_dialect_prefix("jira_cloud+https://jira.example.com")

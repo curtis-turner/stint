@@ -243,7 +243,11 @@ def build_insert_payload(
     if it_mapping is None:
         it_mapping = next((state.issuetypes[k] for k in state.issuetypes if k.lower() == issuetype_alias.lower()), None)
     if it_mapping is None:
-        raise ConfigurationError(f"build_insert_payload: issuetype {issuetype_alias!r} is not in state.")
+        known = ", ".join(sorted(state.issuetypes)) or "(none)"
+        raise ConfigurationError(
+            f"build_insert_payload: issuetype {issuetype_alias!r} is not in state. "
+            f"Run `stint stamp` or `stint upgrade` first; known issue types: {known}."
+        )
     fields["issuetype"] = {"id": it_mapping.id}
     return {"fields": fields}
 

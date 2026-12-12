@@ -1,8 +1,9 @@
 """Schema-level validation. Catches inconsistencies a declarative author can miss.
 
-For M0 spike: validates the global registry. Later milestones will accept a
-specific module path (`stint validate schemas/platform.py`) and validate just
-that module's registrations.
+``validate()`` checks the whole process-global registry (every declared
+project/issuetype/field/scheme visible in the current interpreter). The CLI
+scopes this to one module: ``stint validate --schema schemas/platform.py``
+imports the module and runs the same checks against its registrations.
 """
 
 from __future__ import annotations

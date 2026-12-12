@@ -12,8 +12,9 @@ The shape of each value also varies:
   - priority: ``{"name": "High"}``
   - text fields: bare string
 
-For 0.1, hydration handles the common cases. Datetime coercion and ADF
-parsing are M6 territory.
+For 0.1, hydration handled the common cases; datetime coercion and ADF
+parsing are implemented below (see ``_coerce_system_field`` and the
+``SYSTEM_TEXT_FIELDS`` branch).
 """
 
 from __future__ import annotations

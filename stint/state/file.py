@@ -620,7 +620,10 @@ class StateFile:
     def load(cls, path: str | Path) -> StateFile:
         p = Path(path)
         if not p.exists():
-            raise StateFileCorruptError(f"state file does not exist: {p}")
+            raise StateFileCorruptError(
+                f"state file does not exist: {p}. Run `stint stamp` (brownfield) or "
+                f"`stint upgrade` (greenfield) first, or pass --state."
+            )
         return cls.from_yaml(p.read_text(encoding="utf-8"))
 
     def validate_target(self, *, env: str, jira_url: str, state_path: str | Path) -> None:

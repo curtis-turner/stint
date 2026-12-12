@@ -21,7 +21,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from stint.dialects.jira.automation import complete_rule_payload, mint_rule_uuid
-from stint.exceptions import ConfigurationError, NotFoundError, StintError
+from stint.exceptions import ConfigurationError, NotFoundError
 from stint.fields import _FieldType, jira_system_field_id
 from stint.lockout import (
     DEFAULT_ROLE_GUARD_PERMISSIONS,
@@ -30,7 +30,7 @@ from stint.lockout import (
     restrict_rule_parameters,
 )
 from stint.migrations.context import MigrationContext, get_context
-from stint.migrations.exceptions import UnsupportedDowngradeError
+from stint.migrations.exceptions import MigrationError, UnsupportedDowngradeError
 from stint.schema.automation import ref_placeholder, substitute_refs, unresolved_refs
 from stint.state.file import (
     AutomationRuleMapping,
@@ -972,7 +972,7 @@ async def _guard_role_removal(
         role_name_to_id=roles_map,
     )
     if missing:
-        raise StintError(
+        raise MigrationError(
             f"remove_project_role_actor: removing {actor_type} {actor_parameter!r} from role "
             f"{role_name!r} of project {project_id} would leave the authenticated account "
             f"without: {', '.join(missing)} (per the project's permission scheme). "
@@ -1410,22 +1410,21 @@ async def _await_security_task(dialect: Any, task: Any) -> None:
     """Poll an associate task bean to a terminal state, bounded.
 
     An immediate COMPLETE (common for small projects) never polls. A terminal
-    failure raises. Runs out of attempts → a StintError telling the operator
+    failure raises. Runs out of attempts → a MigrationError telling the operator
     where the task endpoint lives, so the run is visibly wrong rather than
     silently-green on an unbound project.
     """
-    from stint.exceptions import StintError
 
     if not isinstance(task, dict):
         return  # defensive: mock/stub responses without a task bean
     status = str(task.get("status", "COMPLETE")).upper()
     if status in _TASK_TERMINAL_FAILURE:
-        raise StintError(f"security-scheme association task failed: {str(task)[:200]}")
+        raise MigrationError(f"security-scheme association task failed: {str(task)[:200]}")
     if status not in ("ENQUEUED", "RUNNING"):
         return
     poll_path = task.get("self") or task.get("location")
     if not poll_path:
-        raise StintError(
+        raise MigrationError(
             f"security-scheme association is not complete ({status}) and the "
             f"response carries no self/location link to poll; the task status "
             f"must be checked manually: {str(task)[:200]}"
@@ -1437,10 +1436,10 @@ async def _await_security_task(dialect: Any, task: Any) -> None:
             continue
         status = str(task.get("status", "")).upper()
         if status in _TASK_TERMINAL_FAILURE:
-            raise StintError(f"security-scheme association task failed: {str(task)[:200]}")
+            raise MigrationError(f"security-scheme association task failed: {str(task)[:200]}")
         if status not in ("ENQUEUED", "RUNNING"):
             return
-    raise StintError(
+    raise MigrationError(
         f"security-scheme association task did not finish within "
         f"{_ASSOCIATE_POLL_ATTEMPTS * _ASSOCIATE_POLL_DELAY:.0f}s; check its "
         f"status at {poll_path} and re-run the migration if it failed."
@@ -1826,7 +1825,7 @@ async def _guard_grant_change(
         if missing:
             problems.append(f"project {alias!r}: {', '.join(missing)}")
     if problems:
-        raise StintError(
+        raise MigrationError(
             "this permission-scheme change would leave the authenticated account without "
             + "; ".join(problems)
             + ". Pass allow_lockout=True to force it."
@@ -1847,17 +1846,6 @@ def unsupported(reason: str) -> None:
 def _require_alias(alias: str, op_name: str) -> None:
     if not alias:
         raise ConfigurationError(f"{op_name} requires a non-empty alias")
-
-
-def _refuse_existing(
-    op_name: str,
-    alias: str,
-    table: Mapping[str, Any],
-) -> None:
-    if alias in table:
-        raise ConfigurationError(
-            f"{op_name}: alias {alias!r} already mapped to {table[alias].id!r} in state. Use update_* or delete first."
-        )
 
 
 def _existing_id_or_none(table: Mapping[str, Any], alias: str) -> str | None:
@@ -1933,18 +1921,17 @@ async def _await_workflow_task(dialect: Any, task: Any, what: str) -> dict[str, 
     immediate terminal state never polls; a terminal failure raises with
     the bean; running out of attempts points the operator at the task
     endpoint instead of going silently green."""
-    from stint.exceptions import StintError
 
     if not isinstance(task, dict):
         return {}
     status = str(task.get("status", "COMPLETE")).upper()
     if status in _TASK_TERMINAL_FAILURE:
-        raise StintError(f"{what} task failed: {str(task)[:300]}")
+        raise MigrationError(f"{what} task failed: {str(task)[:300]}")
     if status not in ("ENQUEUED", "RUNNING"):
         return task
     poll_path = task.get("self") or task.get("location")
     if not poll_path:
-        raise StintError(
+        raise MigrationError(
             f"{what} is not complete ({status}) and the response carries no "
             f"self/location link to poll; the task status must be checked "
             f"manually: {str(task)[:300]}"
@@ -1956,10 +1943,10 @@ async def _await_workflow_task(dialect: Any, task: Any, what: str) -> dict[str, 
             continue
         status = str(task.get("status", "")).upper()
         if status in _TASK_TERMINAL_FAILURE:
-            raise StintError(f"{what} task failed: {str(task)[:300]}")
+            raise MigrationError(f"{what} task failed: {str(task)[:300]}")
         if status not in ("ENQUEUED", "RUNNING"):
             return task
-    raise StintError(
+    raise MigrationError(
         f"{what} task did not finish within {_ASSOCIATE_POLL_ATTEMPTS * _ASSOCIATE_POLL_DELAY:.0f}s; "
         f"check its status at {poll_path} and re-run the migration if it failed."
     )
@@ -2211,7 +2198,7 @@ def _mapping_from_response(ctx: Any, alias: str, response: Mapping[str, Any], *,
             status_ids=status_ids or None,
         )
         return str(entry["id"])
-    raise StintError(
+    raise MigrationError(
         f"workflow create/update response did not include the workflow {name_hint!r}; "
         f"cannot record its id and version: {str(response)[:300]}"
     )
@@ -2364,9 +2351,9 @@ async def update_workflow(
     dialect = ctx.engine.dialect
     live = await dialect.read_workflow_by_name(name)
     if live is None:
-        raise StintError(f"update_workflow: no workflow named {name!r} exists in Jira (out-of-band delete?).")
+        raise MigrationError(f"update_workflow: no workflow named {name!r} exists in Jira (out-of-band delete?).")
     if not live.version_id:
-        raise StintError(f"update_workflow: Jira returned no document version for workflow {name!r}.")
+        raise MigrationError(f"update_workflow: Jira returned no document version for workflow {name!r}.")
     statuses = list(statuses)
     transitions = list(transitions)
     resolved_restrict: dict[str, dict[str, Any] | None] = {}
@@ -2394,7 +2381,7 @@ async def update_workflow(
     for preserved_name in dict.fromkeys(preserve_statuses):
         preserved = live_status_by_name.get(preserved_name)
         if preserved is None or not preserved.id:
-            raise StintError(
+            raise MigrationError(
                 f"update_workflow: preserved status {preserved_name!r} is no longer on the "
                 f"live workflow (out-of-band rename?); regenerate the migration."
             )
@@ -2504,7 +2491,7 @@ async def _guard_transition_changes(
         held_permission_keys=held_permissions,
     )
     if lost:
-        raise StintError(
+        raise MigrationError(
             f"update_workflow: the authenticated account would lose the ability to use "
             f"transition(s) {sorted(lost)} on workflow {workflow_name!r}. Pass "
             f"allow_lockout=True to force it."
@@ -2821,7 +2808,7 @@ async def _guard_project_scheme_switch(
         held_permission_keys=held,
     )
     if lost:
-        raise StintError(
+        raise MigrationError(
             f"set_project_workflow_scheme: switching the scheme of project {project_id} "
             f"would take away the authenticated account's ability to use transition(s) "
             f"{sorted(lost)}. Pass allow_lockout=True to force it."
@@ -3276,7 +3263,7 @@ async def _guard_allowed_writer_check(
     - **The declared actor is an allowed writer** (the never-fight-the-
       service invariant): the guard reverts writes its own actor makes —
       when the schema shares that actor with other automation, those
-      writes get reverted. A fresh StintError.
+      writes get reverted. A fresh MigrationError.
     - **The authenticated account** — the historical operator lockout
       check. The operator is NOT assumed to be the service: an admin
       managing rules on the service's behalf is a real setup, and an
@@ -3296,7 +3283,7 @@ async def _guard_allowed_writer_check(
     if actor:
         actor_id = await dialect.resolve_user(actor)
         if not await _guard_account_exempt(dialect, actor_id, writer_specs, scope_projects=scope_projects, state=state):
-            raise StintError(
+            raise MigrationError(
                 f"ControlFieldGuard {rule_alias!r}: the rule's actor ({actor_id}) is not "
                 f"among the guard's allowed writers {writer_specs} — the guard would "
                 f"revert writes made as its own actor. Add the actor to allowed_writers, "
@@ -3307,7 +3294,7 @@ async def _guard_allowed_writer_check(
         return
     role_names = [declared for kind, declared in writer_specs if kind == "role"]
     if role_names:
-        raise StintError(
+        raise MigrationError(
             f"ControlFieldGuard {rule_alias!r}: the authenticated account ({account_id}) is not "
             f"among the guard's allowed writers {writer_specs}. If this account also writes "
             f"the guarded fields at runtime, the guard would revert its own writes — add it "
@@ -3317,7 +3304,7 @@ async def _guard_allowed_writer_check(
             f"the account when its membership in that role on the bound project is "
             f"verifiable — no bound project id was resolvable here.)"
         )
-    raise StintError(
+    raise MigrationError(
         f"ControlFieldGuard {rule_alias!r}: the authenticated account ({account_id}) is not "
         f"among the guard's allowed writers {writer_specs}. If this account also writes "
         f"the guarded fields at runtime, the guard would revert its own writes — add it "

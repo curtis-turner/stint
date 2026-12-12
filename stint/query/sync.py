@@ -57,7 +57,7 @@ class Session:
             raise RuntimeError(
                 "Session cannot be created inside a running event loop. Use AsyncSession directly in async code."
             )
-        if getattr(engine, "_pool_loop_orphaned", False):
+        if engine._pool_loop_orphaned:
             # L12: a previous Session with close_engine=False died with the
             # engine's connection pool still bound to its (now closed) loop.
             # Any further I/O on that pool raises a raw
@@ -125,7 +125,7 @@ class Session:
                 # does not — every pooled connection is now unusable. Record
                 # that so future Sessions raise a precise error instead of
                 # ``RuntimeError: Event loop is closed`` from inside httpx2.
-                self._engine._pool_loop_orphaned = True  # ty: ignore[unresolved-attribute]
+                self._engine._pool_loop_orphaned = True
         finally:
             self._loop.close()
 

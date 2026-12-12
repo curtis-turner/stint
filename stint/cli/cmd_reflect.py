@@ -130,7 +130,7 @@ def _build_auth(auth: str, token_env: str, user_env: str) -> Any:
         if not (user and token):
             raise SystemExit(f"--auth api-token requires ${user_env} (email) and ${token_env} (token) to be set")
         return APITokenAuth(email=user, token=token)
-    raise SystemExit(f"unknown auth mode: {auth}")
+    raise SystemExit(f"unknown auth mode: {auth!r}. Valid modes: pat, basic, api-token.")
 
 
 def _to_serializable(obj: Any) -> Any:

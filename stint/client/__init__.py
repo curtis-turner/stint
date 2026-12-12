@@ -1,4 +1,8 @@
-"""HTTP transport for Jira backends. PAT primary, Basic and API-token also supported."""
+"""HTTP transport for Jira backends.
+
+``APITokenAuth`` (email + API token) is the supported Jira Cloud
+connection; ``PATAuth`` and ``BasicAuth`` are generic legacy primitives.
+"""
 
 from stint.client.auth import APITokenAuth, Auth, BasicAuth, PATAuth
 from stint.client.http import JiraHTTPClient
