@@ -42,9 +42,13 @@ from stint.exceptions import ConfigurationError
 from stint.state.snapshot import Snapshot
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
+    from stint.audit import ControlFieldAuditReport
     from stint.check import CheckReport
     from stint.dialects.jira.tmp.dialect import TmpDialect
     from stint.dialects.jira.tmp.models import TmpSnapshot
+    from stint.schema.automation import ControlFieldGuard
     from stint.schema.project import Project
     from stint.state.file import StateFile
 
@@ -56,6 +60,11 @@ class Engine:
     base_url: str
     dialect: CmpDialect
     client: JiraHTTPClient
+    # L12: set by Session.close() (close_engine=False) when the pool is left
+    # bound to a loop that is about to close; a later Session on the same
+    # engine refuses with the explanatory RuntimeError instead of letting a
+    # raw "Event loop is closed" escape at first-request time.
+    _pool_loop_orphaned: bool = False
 
     async def reflect(self) -> Snapshot:
         return await self.dialect.reflect()
@@ -80,10 +89,10 @@ class Engine:
         project: type[Project],
         state: StateFile,
         *,
-        since: Any,
+        since: str | datetime,
         allowed_writers: list[str] | tuple[str, ...] = (),
-        guard: Any = None,
-    ) -> Any:
+        guard: ControlFieldGuard | None = None,
+    ) -> ControlFieldAuditReport:
         """Scan recent changelog entries for out-of-band writes to declared
         control fields (see ``stint.audit``).
 
@@ -92,7 +101,9 @@ class Engine:
         (JRACLOUD-98054), so this audit reports every writer outside the
         allow-list that touched one since ``since``. Pass the declared
         ``ControlFieldGuard`` as ``guard`` to share its allow-list and get
-        each write classified reverted/unreverted. Read-only.
+        each write classified reverted/unreverted. Raises
+        ``ControlFieldViolationError`` when unreverted writes remain.
+        Read-only.
         """
         from stint.audit import audit_control_fields
 

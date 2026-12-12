@@ -1,25 +1,28 @@
 """stint - declarative schema-as-code and ORM for work-management systems.
 
-Define projects, issuetypes, and custom fields as Pydantic models. Apply that
-definition to a target Jira instance, mirror it across environments, then
-insert and query issues through the same models. Jira is the first dialect.
-The dialect protocol is the extension point for additional backends.
+Two planes, the same way SQLAlchemy + Alembic is two tools:
 
-M0: schema-plane declarative classes (IssueType, Project, CustomField, Screen,
-ScreenScheme, FieldConfiguration). Validation only, no I/O.
+- **Schema plane**: declare projects, issue types, and custom fields as
+  Pydantic models (``stint.schema`` + ``stint.fields``), validate them
+  offline, diff them against a live Jira Cloud tenant, and apply the diff
+  through Alembic-style migrations (``stint.migrations``). Company-managed
+  projects are the primary path; team-managed projects are the experimental
+  opt-in dialect (``jira_cloud_tmp``).
+- **Data plane**: insert, update, query, and transition issues through the
+  same model classes (``stint.query``), compiled to Jira REST and JQL.
 
-M1 first slice: dialect protocol, engine factory, HTTP client with API-token
-auth, Jira Cloud dialect with /serverInfo detection and /field reflection,
-YAML state file load/save.
+The dialect protocol (``stint.dialects.base``) is the extension point for
+additional backends.
 """
 
 from stint import migrations
 from stint.audit import ControlFieldAuditReport, ControlFieldWrite
 from stint.client.auth import APITokenAuth, BasicAuth, PATAuth
-from stint.engine import Engine, create_engine
+from stint.engine import Engine, TmpEngine, create_engine, create_tmp_engine
 from stint.exceptions import (
     AuthenticationError,
     ConfigurationError,
+    ControlFieldViolationError,
     NotFoundError,
     PartialCommitError,
     PermissionError,
@@ -85,7 +88,7 @@ from stint.state import (
 )
 from stint.validate import validate, validate_or_raise
 
-__version__ = "0.38.0"
+__version__ = "0.39.0"
 
 __all__ = [
     "APITokenAuth",
@@ -96,12 +99,13 @@ __all__ = [
     "AutomationRule",
     "AutomationRuleScheme",
     "BasicAuth",
-    "adf",
+    "CascadingSelectField",
     "CheckboxesField",
     "CommitResult",
     "ConfigurationError",
     "ControlFieldAuditReport",
     "ControlFieldGuard",
+    "ControlFieldViolationError",
     "ControlFieldWrite",
     "CustomField",
     "CustomFieldSnapshot",
@@ -121,23 +125,20 @@ __all__ = [
     "MultiVersionField",
     "NotFoundError",
     "NumberField",
-    "ProjectPickerField",
-    "TimeTracking",
-    "plugin_field_type",
     "PATAuth",
     "PartialCommitError",
-    "PermissionScheme",
-    "ProjectLead",
-    "ProjectRole",
-    "Reporter",
-    "StintError",
-    "PermissionError",
     "Permission",
+    "PermissionError",
+    "PermissionScheme",
     "Project",
+    "ProjectLead",
+    "ProjectPickerField",
+    "ProjectRole",
     "RadioButtonsField",
     "ReadOnlyField",
     "ReflectionError",
     "RegistryError",
+    "Reporter",
     "Screen",
     "ScreenScheme",
     "SecurityLevel",
@@ -146,18 +147,20 @@ __all__ = [
     "SecurityLevelSnapshot",
     "SecurityScheme",
     "SecuritySchemeSnapshot",
-    "CascadingSelectField",
     "SelectField",
-    "Session",
     "ServerInfoSnapshot",
+    "Session",
     "Snapshot",
     "StateFile",
     "StateFileCorruptError",
     "StateFileError",
     "StateFileWriteError",
     "Status",
+    "StintError",
     "TextAreaField",
     "TextField",
+    "TimeTracking",
+    "TmpEngine",
     "Transition",
     "TransitionError",
     "TransportError",
@@ -168,14 +171,17 @@ __all__ = [
     "VersionField",
     "Workflow",
     "WorkflowScheme",
+    "adf",
     "and_",
     "create_engine",
+    "create_tmp_engine",
     "get_context",
     "load_migrations",
     "migrations",
     "not_",
     "op",
     "or_",
+    "plugin_field_type",
     "registry",
     "select",
     "validate",

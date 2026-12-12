@@ -7,10 +7,10 @@ Public API:
 
 CLI surface:
   - stint upgrade --env <name>
-  - stint current --env <name>
+  - stint downgrade --env <name> -r <revision>
+  - stint current
   - stint history
-  - stint revision --autogenerate -m "..."   (deferred to next slice)
-  - stint downgrade --env <name> -r ...       (deferred to next slice)
+  - stint revision --autogenerate -m "..."
 """
 
 from stint.migrations import op

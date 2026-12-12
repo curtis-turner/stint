@@ -1,11 +1,11 @@
-"""Module-level registry of declared projects, issuetypes, custom fields, screens, and security schemes.
+"""Module-level registry of every declared schema object.
 
-Populated by class definition (metaclass for IssueType / Project) and by direct
-instantiation (CustomField, Screen, ScreenScheme, FieldConfiguration,
-SecurityScheme).
-
-For M0 this is a single process-wide singleton. Later milestones may need a
-per-engine registry once multi-tenant setups are real.
+Populated by class definition (the IssueType / Project metaclasses) and by
+direct instantiation (CustomField, Screen, ScreenScheme, FieldConfiguration,
+SecurityScheme, Workflow, PermissionScheme, AutomationRule, and the rest).
+It is one process-wide singleton by design: validation, autogeneration,
+``check``, and the audit all compare against the same declared set, and the
+test suite resets it between cases (``registry.reset()``).
 """
 
 from __future__ import annotations

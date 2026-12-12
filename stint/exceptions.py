@@ -13,6 +13,15 @@ class RegistryError(StintError):
     """A model is being registered twice or referenced before declaration."""
 
 
+class ControlFieldViolationError(StintError):
+    """Out-of-band writes to declared control fields survived the guard.
+
+    Raised by ``Engine.audit_control_fields`` when the guard did not revert
+    every non-allow-listed write it found — the alertable condition of the
+    control-field feature, so services can ``except`` it specifically.
+    """
+
+
 # ── Transport-level (HTTP) ────────────────────────────────────────────
 class TransportError(StintError):
     """5xx, connection failure, or other unmapped HTTP error.

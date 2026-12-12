@@ -699,7 +699,10 @@ def build_desired_snapshot(
             return DesiredTransitionRestrict(holder_type="user", holder_parameter=holder.value)
         if isinstance(holder, Permission):
             return DesiredTransitionRestrict(holder_type="permission", holder_parameter=holder.key)
-        raise RegistryError(f"Unsupported transition restrict holder {holder!r}")
+        raise RegistryError(
+            f"Unsupported transition restrict holder {holder!r}. Supported holders: "
+            "ProjectRole (project role), Group (group), User (account), Permission (permission key)."
+        )
 
     for alias, scheme in reg.workflow_schemes.items():
         if alias not in scope.workflow_schemes:
