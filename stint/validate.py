@@ -97,6 +97,33 @@ def validate() -> list[str]:
                 f"project hint is {ps.project!r}; expected None or {key!r}."
             )
 
+        # Every Project's __workflow_scheme__ is registered and its optional
+        # ``project=`` hint names this project (or is unset).
+        ws = getattr(project_cls, "__workflow_scheme__", None)
+        if ws is not None and getattr(ws, "alias", "") not in registry.workflow_schemes:
+            problems.append(
+                f"Project {key!r} references WorkflowScheme {getattr(ws, 'alias', None)!r} which is not registered."
+            )
+        if ws is not None and getattr(ws, "project", None) not in (None, key):
+            problems.append(
+                f"Project {key!r} references WorkflowScheme {ws.alias!r} whose "
+                f"project hint is {ws.project!r}; expected None or {key!r}."
+            )
+
+        # Every Project's __automation_rule_scheme__ is registered and its
+        # optional ``project=`` hint names this project (or is unset).
+        ars = getattr(project_cls, "__automation_rule_scheme__", None)
+        if ars is not None and getattr(ars, "alias", "") not in registry.automation_rule_schemes:
+            problems.append(
+                f"Project {key!r} references AutomationRuleScheme "
+                f"{getattr(ars, 'alias', None)!r} which is not registered."
+            )
+        if ars is not None and getattr(ars, "project", None) not in (None, key):
+            problems.append(
+                f"Project {key!r} references AutomationRuleScheme {ars.alias!r} whose "
+                f"project hint is {ars.project!r}; expected None or {key!r}."
+            )
+
         # 9. A Project's __permission_scheme__ may reference ProjectRole
         # holders by name; when the schema also declares those roles via
         # __roles__, the names must match exactly (case-insensitive), so a
@@ -126,6 +153,22 @@ def validate() -> list[str]:
         for permission in getattr(scheme, "grants", {}) or {}:
             if permission not in KNOWN_PERMISSION_KEYS:
                 problems.append(f"PermissionScheme {alias!r} grants unknown permission key {permission!r}.")
+
+    # Every Workflow referenced by a WorkflowScheme (default or mappings)
+    # exists in the registry.
+    for ws_alias, ws in registry.workflow_schemes.items():
+        default_wf = getattr(ws, "default", None)
+        if default_wf is not None and getattr(default_wf, "alias", "") not in registry.workflows:
+            problems.append(
+                f"WorkflowScheme {ws_alias!r}.default references Workflow "
+                f"{getattr(default_wf, 'alias', None)!r} which is not registered."
+            )
+        for it_alias, wf in (getattr(ws, "mappings", {}) or {}).items():
+            if getattr(wf, "alias", "") not in registry.workflows:
+                problems.append(
+                    f"WorkflowScheme {ws_alias!r}.mappings[{it_alias!r}] references Workflow "
+                    f"{getattr(wf, 'alias', None)!r} which is not registered."
+                )
 
     # 11. Workflow restrict holders: a declared ProjectRole restrict must be
     # a role the schema declares in some project's __roles__ (same

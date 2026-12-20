@@ -22,7 +22,7 @@ from typing import Any
 
 from stint.dialects.jira.automation import complete_rule_payload, mint_rule_uuid
 from stint.exceptions import ConfigurationError, NotFoundError, StintError
-from stint.fields import _FieldType, jira_system_field_id
+from stint.fields import _FieldType, jira_system_field_id, jira_system_field_wire_id
 from stint.lockout import (
     DEFAULT_ROLE_GUARD_PERMISSIONS,
     DEFAULT_SCHEME_GUARD_PERMISSIONS,
@@ -36,6 +36,7 @@ from stint.schema.automation import ref_placeholder, substitute_refs, unresolved
 from stint.state.file import (
     AutomationRuleMapping,
     CustomFieldMapping,
+    FieldConfigurationMapping,
     PermissionSchemeMapping,
     ProjectMapping,
     ScreenMapping,
@@ -524,7 +525,7 @@ async def create_field_configuration(
         name=name,
         description=description,
     )
-    ctx.state.field_configurations[alias] = SimpleMapping(id=fc_id)
+    ctx.state.field_configurations[alias] = FieldConfigurationMapping(id=fc_id)
     ctx.persist()
     return fc_id
 
@@ -556,6 +557,47 @@ async def update_field_configuration(
     )
 
 
+def _remember_field_configuration_hidden(
+    ctx: MigrationContext,
+    fc_alias: str,
+    field_alias: str,
+    *,
+    hidden: bool,
+) -> None:
+    """Record a hide stint applied, or forget it when the field is shown again.
+
+    Field schemes omit a hidden field from the listing. Without this record
+    the next revision cannot tell a dropped ``hidden`` entry from a field
+    that was never associated.
+    """
+    current = ctx.state.field_configurations[fc_alias]
+    remembered: set[str] = set(getattr(current, "hidden", ()) or ())
+    if hidden:
+        remembered.add(field_alias)
+    else:
+        remembered.discard(field_alias)
+    updated = tuple(sorted(remembered))
+    if tuple(getattr(current, "hidden", ()) or ()) == updated and isinstance(current, FieldConfigurationMapping):
+        return
+    ctx.state.field_configurations[fc_alias] = FieldConfigurationMapping(id=current.id, hidden=updated)
+    ctx.persist()
+
+
+def _field_configuration_field_id(state: Any, ref: str) -> str:
+    """Resolve a field-configuration item ref to the id Jira stores.
+
+    A state alias wins. A ``customfield_`` id is already an id: running it
+    through ``jira_system_field_id`` would strip the underscore. Anything
+    else is a system-field name, written as Jira's wire id so
+    ``Fix Versions`` and ``fixVersions`` both land on ``fixVersions``.
+    """
+    if ref in state.custom_fields:
+        return state.custom_fields[ref].id
+    if ref.startswith("customfield_"):
+        return ref
+    return jira_system_field_wire_id(ref)
+
+
 async def set_field_configuration_item(
     *,
     fc_alias: str,
@@ -570,10 +612,7 @@ async def set_field_configuration_item(
         fc_alias,
         ctx.state.field_configurations,
     )
-    if field_alias in ctx.state.custom_fields:
-        field_id = ctx.state.custom_fields[field_alias].id
-    else:
-        field_id = jira_system_field_id(field_alias)
+    field_id = _field_configuration_field_id(ctx.state, field_alias)
     await ctx.engine.dialect.set_field_configuration_item(
         fc.id,
         field_id=field_id,
@@ -581,6 +620,7 @@ async def set_field_configuration_item(
         hidden=hidden,
         description=description,
     )
+    _remember_field_configuration_hidden(ctx, fc_alias, field_alias, hidden=hidden)
 
 
 # ── Field configuration schemes ──────────────────────────────────────
@@ -1004,7 +1044,8 @@ async def _guard_role_removal(
     )
     if not touches_account:
         return  # removing someone else's membership cannot lock us out
-    surviving_roles = memberships - {role_name}
+    # The removal resolves role_name case-insensitively, so simulate it the same way.
+    surviving_roles = {name for name in memberships if name.casefold() != role_name.casefold()}
     scheme_id = await dialect.get_project_permission_scheme_id(project_id)
     if scheme_id is None:
         return

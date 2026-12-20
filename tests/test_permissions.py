@@ -614,6 +614,19 @@ def test_missing_permissions_holder_matching():
     assert missing == ["TRANSITION_ISSUES", "CREATE_ISSUES"]
 
 
+def test_missing_permissions_matches_role_names_case_insensitively():
+    missing = missing_permissions(
+        ("BROWSE_PROJECTS",),
+        {"BROWSE_PROJECTS": [("projectRole", "10360")]},
+        account_id="acct-svc",
+        account_role_names=["viewers"],
+        account_groups=[],
+        project_lead_id=None,
+        role_name_to_id={"Viewers": "10360"},
+    )
+    assert missing == []
+
+
 def test_missing_permissions_application_role_and_anyone_always_hold():
     grants = {
         "BROWSE_PROJECTS": [("applicationRole", "")],
@@ -792,6 +805,39 @@ async def test_remove_project_role_actor_guard_refuses_lockout():
                 ),
             )
     # Nothing was removed on the wire.
+    assert not any(c.request.method == "DELETE" for c in mock.calls)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_remove_project_role_actor_guard_refuses_lockout_with_differently_cased_role():
+    """The removal resolves the role case-insensitively, so the guard must
+    simulate it the same way — 'administrators' removes 'Administrators'."""
+    mock = respx.mock
+    _stub_guard_facts(
+        mock,
+        role_actors={
+            "Administrators": (RoleActorSnapshot(id="a1", type="user", parameter="acct-svc"),),
+            "Viewers": (RoleActorSnapshot(id="a2", type="user", parameter="acct-other"),),
+        },
+    )
+    engine = _engine()
+    state = _state_with_project()
+    from stint.exceptions import StintError
+
+    async with engine:
+        with pytest.raises(StintError, match="allow_lockout"):
+            await _run_in_ctx(
+                engine,
+                state,
+                lambda: op.remove_project_role_actor(
+                    project_alias="TRK",
+                    role_name="administrators",
+                    actor_type="user",
+                    actor_parameter="acct-svc",
+                    required_permissions=["ADMINISTER_PROJECTS"],
+                ),
+            )
     assert not any(c.request.method == "DELETE" for c in mock.calls)
 
 

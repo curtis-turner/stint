@@ -166,6 +166,10 @@ bug_field_config = FieldConfiguration(
 )
 ```
 
+`required` and `hidden` are the full set, not a list of additions. On an existing configuration the next revision sets a flag the lists name and clears a flag they drop. Item descriptions are left alone. A custom field that is required or hidden in Jira but not in state is reported and not cleared: the migration has no portable alias for it.
+
+On field schemes a hidden field is absent from the listing. Reflection records every field the scheme did not associate as hidden, so a hide made in the UI is visible to `check` and to the next revision. A flag the schema does not list is cleared, which re-associates the field. A custom field that is not in state is reported and left alone: the migration has no portable alias for it. The first revision against a sparse field scheme therefore associates every other field the schema does not hide. Classic configurations already list every field, so the same clear comes from the listing itself. `stint doctor` prints which API the tenant answers.
+
 ## Issue types
 
 `IssueType` subclasses play a **dual role**: Jira-side schema metadata (`__alias__`, `__screen_scheme__`, `__field_configuration__`, ...) and a Pydantic model for the [data plane](querying.md).
