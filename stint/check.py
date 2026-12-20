@@ -22,11 +22,8 @@ CLI (`stint check`) exits non-zero on the same condition.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-from stint.autogen.desired import declared_field_configuration_items
-from stint.autogen.diff import field_configuration_item_changes
 from stint.exceptions import ConfigurationError, PermissionError, StintError
 from stint.fields import (
     CascadingSelectField,
@@ -43,7 +40,6 @@ if TYPE_CHECKING:
     from stint.schema.issuetype import IssueType
     from stint.schema.project import Project
     from stint.state.file import StateFile
-    from stint.state.snapshot import Snapshot
 
 _SELECT_STYLES = (SelectField, MultiSelectField, RadioButtonsField, CheckboxesField)
 
@@ -118,7 +114,6 @@ async def check_project(engine: Engine, project_cls: type[Project], state: State
     issuetypes: list[type[IssueType]] = list(getattr(project_cls, "__issuetypes__", ()) or ())
     for it in issuetypes:
         _check_issuetype(it, state, snapshot, report, scheme_members, create_fields)
-    _check_field_configurations(project_cls, state, snapshot, report)
     await _check_roles(dialect, project_cls, state, snapshot, report)
     await _check_permission_scheme(dialect, project_cls, state, snapshot, report)
     await _check_security_scheme(dialect, project_cls, state, snapshot, report)
@@ -198,52 +193,6 @@ async def _check_createmeta_only(
         f"membership, screens, schemes, roles, guard health and workflow lockout are "
         f"NOT verified with this token."
     )
-
-
-def _check_field_configurations(
-    project_cls: type[Project],
-    state: StateFile,
-    snapshot: Snapshot,
-    report: CheckReport,
-) -> None:
-    """Required and hidden flags are the full desired set.
-
-    A declared flag Jira does not have is an error: the schema's contract
-    is not what the tenant enforces. A live required or hidden flag the
-    schema dropped is also an error: an insert the model allows can 400
-    until the next revision clears it. A custom field that cannot be named
-    by alias stays a warning. The revision cannot clear it portably.
-    """
-    seen: set[str] = set()
-    issuetypes: list[type[IssueType]] = list(getattr(project_cls, "__issuetypes__", ()) or ())
-    for it in issuetypes:
-        fc = getattr(it, "__field_configuration__", None)
-        if fc is None or fc.alias in seen:
-            continue
-        seen.add(fc.alias)
-        mapping = state.field_configurations.get(fc.alias)
-        if mapping is None:
-            continue
-        actual = snapshot.field_configurations.get(mapping.id)
-        if actual is None:
-            report.errors.append(
-                f"field_configuration {fc.alias!r}: state references id {mapping.id!r} but it is not in Jira"
-            )
-            continue
-        want = SimpleNamespace(items=declared_field_configuration_items(fc))
-        changes, warnings = field_configuration_item_changes(fc.alias, want, actual, state)
-        report.warnings.extend(warnings)
-        for change in changes:
-            if change.required or change.hidden:
-                report.errors.append(
-                    f"field_configuration {fc.alias!r}: {change.field_alias!r} should be "
-                    f"required={change.required}, hidden={change.hidden}"
-                )
-            else:
-                report.errors.append(
-                    f"field_configuration {fc.alias!r}: {change.field_alias!r} is required or hidden "
-                    "in Jira but not in the schema"
-                )
 
 
 async def _check_roles(

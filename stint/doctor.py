@@ -219,15 +219,6 @@ class DoctorReport:
         return [v for v in self.verdicts if v.status == "denied"]
 
 
-async def _field_config_api_line(dialect: JiraCloudDialect) -> str:
-    observed = await dialect.observe_field_config_api()
-    if observed == "v2":
-        return "field configuration API: Field Schemes"
-    if observed == "v1":
-        return "field configuration API: classic field configurations"
-    return "field configuration API: could not tell (need Administer Jira)"
-
-
 async def run_doctor(
     dialect: JiraCloudDialect,
     *,
@@ -248,7 +239,6 @@ async def run_doctor(
         account_id = await dialect.my_account_id()
         report.identity_lines.append(f"server: {info.base_url} ({info.deployment_type} v{info.version})")
         report.identity_lines.append(f"authenticated as accountId {account_id}")
-        report.identity_lines.append(await _field_config_api_line(dialect))
     except StintError as e:
         # No identity, no verdicts: every row would be "unknown".
         report.identity_lines.append(f"identity check failed: {e}")

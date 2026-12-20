@@ -240,31 +240,6 @@ class JiraCloudDialect(AutomationRuleClient):
     async def _field_config_api_is_v2(self) -> bool:
         return await self.field_config_api() == self.FIELD_CONFIG_API_V2
 
-    async def observe_field_config_api(self) -> str:
-        """Which field-configuration API this tenant answers, without guessing.
-
-        ``v2`` is Field Schemes. ``v1`` is classic, and only when the server
-        says the new API is absent (404 or 400). A 403 or a transport
-        failure is ``unknown``: those are not evidence of the classic API.
-        This probe does not cache. The write path keeps its own cache.
-        """
-        try:
-            await self.client.get_json(
-                f"{self.api_root}/{self.FIELD_SCHEMES_SEGMENT}",
-                params={"startAt": 0, "maxResults": 1},
-            )
-        except NotFoundError:
-            return self.FIELD_CONFIG_API_V1
-        except TransportError as exc:
-            if exc.status_code == 400:
-                return self.FIELD_CONFIG_API_V1
-            return "unknown"
-        except PermissionError:
-            return "unknown"
-        except Exception:  # noqa: BLE001 - a preflight probe must not raise
-            return "unknown"
-        return self.FIELD_CONFIG_API_V2
-
     def _use_field_schemes(self) -> None:
         self._field_config_api_cache = self.FIELD_CONFIG_API_V2
 
@@ -982,24 +957,15 @@ class JiraCloudDialect(AutomationRuleClient):
         The higher layers (diff, autogen, state) still speak in terms of
         ``FieldConfiguration`` aliases. A v2 field scheme is the direct
         replacement for one classic field configuration, so the shape maps
-        one-to-one. A field the scheme did not associate is recorded as
-        hidden, which is how v2 expresses the classic ``isHidden`` flag.
+        one-to-one; fields absent from the scheme simply do not appear in
+        ``items`` (the v2 equivalent of hidden/default-config entries).
         """
         headers: list[Any] = []
         async for entry in self._iter_field_scheme_payloads():
             headers.append(common.parse_field_configuration_header(entry))
         items_list = await asyncio.gather(*(self._reflect_field_configuration_items(header.id) for header in headers))
-        # A field scheme hides by omission. The classic model this snapshot
-        # feeds treats every field as present unless flagged hidden, so the
-        # fields the scheme did not associate are recorded as hidden. Without
-        # that, a hide made in the UI is invisible and a dropped ``hidden``
-        # entry cannot be re-associated. An empty registry means the lookup
-        # failed; inventing a complement from nothing would hide every field.
-        all_ids = await self._all_field_ids()
         result: dict[str, FieldConfigurationSnapshot] = {}
         for header, items in zip(headers, items_list, strict=True):
-            if all_ids:
-                items = _unassociated_fields_as_hidden(items, all_ids)
             result[header.id] = FieldConfigurationSnapshot(
                 id=header.id,
                 name=header.name,
@@ -3845,25 +3811,6 @@ class JiraCloudDialect(AutomationRuleClient):
             body["defaultWorkflowId"] = default_workflow_id
         payload = await self.client.post_json(f"{self.api_root}/workflowscheme/update/mappings", json=body)
         return payload if isinstance(payload, dict) else {}
-
-
-def _unassociated_fields_as_hidden(
-    associated: dict[str, FieldConfigurationItemSnapshot],
-    all_ids: frozenset[str],
-) -> dict[str, FieldConfigurationItemSnapshot]:
-    """Record every field the scheme did not associate as hidden.
-
-    Field schemes have no ``isHidden`` flag. Absence is the hide. The
-    diff already clears a hidden flag the schema does not declare, so
-    this is what lets a UI hide, or a dropped ``hidden`` entry, become
-    an associate call.
-    """
-    items = dict(associated)
-    for field_id in all_ids:
-        if field_id in items:
-            continue
-        items[field_id] = FieldConfigurationItemSnapshot(field_id=field_id, hidden=True)
-    return items
 
 
 def _expect_id(result: Any, where: str) -> str:

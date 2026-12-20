@@ -80,22 +80,6 @@ class DesiredFieldConfigurationItem:
     hidden: bool = False
 
 
-def declared_field_configuration_items(fc: Any) -> tuple[DesiredFieldConfigurationItem, ...]:
-    """The required and hidden lists, as items.
-
-    A field named in both lists is emitted twice. The diff collapses that
-    pair and treats hidden as the winner, matching the dialect.
-    """
-    items: list[DesiredFieldConfigurationItem] = []
-    for ref in fc.required:
-        field_alias = ref.alias if isinstance(ref, CustomField) else str(ref)
-        items.append(DesiredFieldConfigurationItem(field_alias=field_alias, required=True, hidden=False))
-    for ref in fc.hidden:
-        field_alias = ref.alias if isinstance(ref, CustomField) else str(ref)
-        items.append(DesiredFieldConfigurationItem(field_alias=field_alias, required=False, hidden=True))
-    return tuple(items)
-
-
 @dataclass(frozen=True)
 class DesiredFieldConfiguration:
     alias: str
@@ -604,11 +588,30 @@ def build_desired_snapshot(
     for alias, fc in reg.field_configurations.items():
         if alias not in scope.field_configurations:
             continue
+        items: list[DesiredFieldConfigurationItem] = []
+        for ref in fc.required:
+            field_alias = ref.alias if isinstance(ref, CustomField) else str(ref)
+            items.append(
+                DesiredFieldConfigurationItem(
+                    field_alias=field_alias,
+                    required=True,
+                    hidden=False,
+                )
+            )
+        for ref in fc.hidden:
+            field_alias = ref.alias if isinstance(ref, CustomField) else str(ref)
+            items.append(
+                DesiredFieldConfigurationItem(
+                    field_alias=field_alias,
+                    required=False,
+                    hidden=True,
+                )
+            )
         desired.field_configurations[alias] = DesiredFieldConfiguration(
             alias=alias,
             name=fc.name,
             description=fc.description,
-            items=declared_field_configuration_items(fc),
+            items=tuple(items),
         )
 
     # ── Projects + derived IssueTypeScheme / ITSS / FCS / security ───

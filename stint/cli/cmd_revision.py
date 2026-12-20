@@ -426,8 +426,7 @@ async def _enforce_lockout_guard(
                 change.actor_type == "group" and change.actor_parameter in account_groups
             )
             if removes_account:
-                removed = change.role_name.casefold()
-                account_roles = {name for name in account_roles if name.casefold() != removed}
+                account_roles.discard(change.role_name)
         # Grant removals for this project: the scheme(s) it is bound to (live
         # id → managed alias) plus the scheme the schema rebinds it to.
         applicable_scheme_aliases: set[str] = set()
