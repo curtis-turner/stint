@@ -21,7 +21,6 @@ from stint.migrations.context import MigrationContext, reset_context, set_contex
 from stint.migrations.exceptions import MigrationError
 from stint.state.file import (
     CustomFieldMapping,
-    FieldConfigurationMapping,
     ProjectMapping,
     ScreenMapping,
     SimpleMapping,
@@ -427,7 +426,7 @@ async def test_set_field_configuration_item_resolves_aliases():
         },
     ).mock(return_value=httpx.Response(204))
     state = StateFile(env="dev", jira_url=BASE)
-    state.field_configurations["bug_fc"] = FieldConfigurationMapping(id="fc-1")
+    state.field_configurations["bug_fc"] = SimpleMapping(id="fc-1")
     state.custom_fields["bug_severity"] = CustomFieldMapping(id="customfield_10042")
     engine = _cloud_engine()
     try:
@@ -447,64 +446,10 @@ async def test_set_field_configuration_item_resolves_aliases():
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_set_field_configuration_item_records_and_forgets_a_hide():
-    respx.put(f"{CLOUD_ROOT}/fieldconfiguration/fc-1/fields").mock(return_value=httpx.Response(204))
-    state = StateFile(env="dev", jira_url=BASE)
-    state.field_configurations["bug_fc"] = FieldConfigurationMapping(id="fc-1")
-    engine = _cloud_engine()
-    try:
-        await _run_in_ctx(
-            engine,
-            state,
-            lambda: op.set_field_configuration_item(fc_alias="bug_fc", field_alias="Environment", hidden=True),
-        )
-        assert state.field_configurations["bug_fc"].hidden == ("Environment",)
-        await _run_in_ctx(
-            engine,
-            state,
-            lambda: op.set_field_configuration_item(fc_alias="bug_fc", field_alias="Environment", hidden=False),
-        )
-    finally:
-        await engine.close()
-    assert state.field_configurations["bug_fc"].hidden == ()
-
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_set_field_configuration_item_uses_wire_id_and_keeps_customfield_id():
-    """System names are written as Jira's wire id. A customfield_ id is
-    already an id: normalizing it would strip the underscore."""
-    route = respx.put(f"{CLOUD_ROOT}/fieldconfiguration/fc-1/fields").mock(return_value=httpx.Response(204))
-    state = StateFile(env="dev", jira_url=BASE)
-    state.field_configurations["bug_fc"] = FieldConfigurationMapping(id="fc-1")
-    engine = _cloud_engine()
-    try:
-        await _run_in_ctx(
-            engine,
-            state,
-            lambda: op.set_field_configuration_item(fc_alias="bug_fc", field_alias="Fix Versions", hidden=True),
-        )
-        await _run_in_ctx(
-            engine,
-            state,
-            lambda: op.set_field_configuration_item(
-                fc_alias="bug_fc",
-                field_alias="customfield_10099",
-                required=False,
-            ),
-        )
-    finally:
-        await engine.close()
-    sent = [_sent_json(call)["fieldConfigurationItems"][0]["id"] for call in route.calls]
-    assert sent == ["fixVersions", "customfield_10099"]
-
-
-@pytest.mark.asyncio
-@respx.mock
 async def test_delete_field_configuration():
     respx.delete(f"{CLOUD_ROOT}/fieldconfiguration/fc-1").mock(return_value=httpx.Response(204))
     state = StateFile(env="dev", jira_url=BASE)
-    state.field_configurations["bug_fc"] = FieldConfigurationMapping(id="fc-1")
+    state.field_configurations["bug_fc"] = SimpleMapping(id="fc-1")
     engine = _cloud_engine()
     try:
         await _run_in_ctx(
@@ -539,7 +484,7 @@ async def test_create_field_configuration_scheme_creates_and_sets_mappings():
         },
     ).mock(return_value=httpx.Response(204))
     state = StateFile(env="dev", jira_url=BASE)
-    state.field_configurations["default_fc"] = FieldConfigurationMapping(id="fc-1")
+    state.field_configurations["default_fc"] = SimpleMapping(id="fc-1")
     engine = _cloud_engine()
     try:
         await _run_in_ctx(
@@ -1697,7 +1642,7 @@ async def test_create_field_configuration_scheme_resume_reapplies_mappings():
     field scheme without its merged associations (finding 5). The PUT is
     idempotent, so re-apply it."""
     state = StateFile(env="dev", jira_url=BASE)
-    state.field_configurations["default_fc"] = FieldConfigurationMapping(id="fc-1")
+    state.field_configurations["default_fc"] = SimpleMapping(id="fc-1")
     state.field_configuration_schemes["bug_fcs"] = SimpleMapping(id="fcs-1")
     mapping_put = respx.put(
         f"{CLOUD_ROOT}/fieldconfigurationscheme/fcs-1/mapping",

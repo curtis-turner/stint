@@ -74,10 +74,7 @@ def _dialect() -> JiraCloudDialect:
     return JiraCloudDialect(client)
 
 
-def _stub_identity(*, field_schemes: int = 404) -> None:
-    respx.get(f"{CLOUD_ROOT}/config/fieldschemes").mock(
-        return_value=httpx.Response(field_schemes, json={"values": [], "isLast": True, "startAt": 0})
-    )
+def _stub_identity() -> None:
     respx.get(f"{CLOUD_ROOT}/serverInfo").mock(
         return_value=httpx.Response(
             200,
@@ -121,21 +118,10 @@ async def test_full_admin_token_gets_ok_on_every_operation():
     report = await run_doctor(_dialect(), project_keys=["VULN"])
     verdicts = _verdicts(report)
     assert report.identity_lines[0].startswith("server:")
-    assert "classic field configurations" in report.identity_lines[-1]
     assert all(verdict.status == "ok" for verdict in verdicts.values()), {
         name: verdict.ask for name, verdict in verdicts.items() if verdict.status != "ok"
     }
     assert not report.denied()
-
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_doctor_reports_field_schemes_when_the_probe_answers():
-    _stub_identity(field_schemes=200)
-    _stub_permissions({GLOBAL_ADMIN: True, GLOBAL_USER_PICKER: True}, {PROJECT_BROWSE: True})
-    _stub_automation(ok=True)
-    report = await run_doctor(_dialect(), project_keys=["VULN"])
-    assert "Field Schemes" in report.identity_lines[-1]
 
 
 @pytest.mark.asyncio

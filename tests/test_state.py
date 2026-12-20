@@ -8,7 +8,7 @@ import pytest
 
 from stint import StateFile, StateFileCorruptError, StateFileWriteError
 from stint.exceptions import ConfigurationError
-from stint.state.file import CustomFieldMapping, FieldConfigurationMapping, ProjectMapping, ScreenMapping, SimpleMapping
+from stint.state.file import CustomFieldMapping, ProjectMapping, ScreenMapping, SimpleMapping
 
 
 def test_state_file_roundtrip_yaml():
@@ -158,7 +158,7 @@ def test_full_state_file_roundtrip():
         },
         screen_schemes={"bug_screens": SimpleMapping(id="10200")},
         issuetype_screen_schemes={"bug_itss": SimpleMapping(id="10300")},
-        field_configurations={"bug_fields": FieldConfigurationMapping(id="10400")},
+        field_configurations={"bug_fields": SimpleMapping(id="10400")},
         field_configuration_schemes={"bug_fcs": SimpleMapping(id="10500")},
     )
     parsed = StateFile.from_yaml(sf.to_yaml())
@@ -171,21 +171,7 @@ def test_full_state_file_roundtrip():
     assert parsed.screen_schemes["bug_screens"].id == "10200"
     assert parsed.issuetype_screen_schemes["bug_itss"].id == "10300"
     assert parsed.field_configurations["bug_fields"].id == "10400"
-    assert parsed.field_configurations["bug_fields"].hidden == ()
     assert parsed.field_configuration_schemes["bug_fcs"].id == "10500"
-
-
-def test_field_configuration_hidden_aliases_roundtrip():
-    sf = StateFile(
-        env="dev",
-        jira_url="https://dev.example.com",
-        field_configurations={
-            "bug_fields": FieldConfigurationMapping(id="10400", hidden=("Environment", "bug_severity"))
-        },
-    )
-    parsed = StateFile.from_yaml(sf.to_yaml())
-    assert parsed.field_configurations["bug_fields"].hidden == ("Environment", "bug_severity")
-    assert "hidden:" in sf.to_yaml()
 
 
 def test_empty_mapping_sections_omitted_from_yaml():
