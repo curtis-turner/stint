@@ -116,6 +116,7 @@ async def check_project(engine: Engine, project_cls: type[Project], state: State
         _check_issuetype(it, state, snapshot, report, scheme_members, create_fields)
     await _check_roles(dialect, project_cls, state, snapshot, report)
     await _check_permission_scheme(dialect, project_cls, state, snapshot, report)
+    await _check_security_scheme(dialect, project_cls, state, snapshot, report)
     await _check_screen_lock_coverage(dialect, project_cls, state, snapshot, report)
     await _check_guards(dialect, project_cls, state, snapshot, report)
     await _check_workflows(dialect, project_cls, state, snapshot, report)
@@ -843,6 +844,124 @@ async def _check_permission_scheme(
                 f"permission scheme {scheme.alias!r}: grant {permission} to {holder_type} "
                 f"{holder_parameter!r} is inherited/unmanaged (copy_from={scheme.copy_from!r})"
             )
+
+
+async def _check_security_scheme(
+    dialect: Any,
+    project_cls: type[Project],
+    state: Any,
+    snapshot: Any,
+    report: CheckReport,
+) -> None:
+    """Compare the declared ``__security_scheme__`` against the snapshot.
+
+    Missing declared levels and members are errors (the repo says they
+    exist and Jira does not). Extra live levels and managed members are
+    warnings: ``stint check`` used to compare additively, so a level the
+    schema dropped still looked fine and kept guarding issues. Holder
+    types the schema cannot declare are warnings and are not treated as
+    removable drift.
+    """
+    from stint.schema.security import canonical_security_member_type
+
+    scheme = getattr(project_cls, "__security_scheme__", None)
+    if scheme is None:
+        return
+    proj_snap = snapshot.projects.get(project_cls.__key__)
+    if proj_snap is None:
+        return
+    mapping = state.security_schemes.get(scheme.alias)
+    if mapping is None:
+        report.errors.append(
+            f"security scheme {scheme.alias!r} is not in state; run `stint stamp` or `stint upgrade` first."
+        )
+        return
+    if proj_snap.issue_security_scheme_id and proj_snap.issue_security_scheme_id != mapping.id:
+        report.errors.append(
+            f"project {report.project} is bound to issue security scheme "
+            f"{proj_snap.issue_security_scheme_id!r} but the schema binds "
+            f"{scheme.alias!r} ({mapping.id!r})"
+        )
+    scheme_snap = snapshot.security_schemes.get(mapping.id)
+    if scheme_snap is None:
+        report.errors.append(
+            f"security scheme {scheme.alias!r}: state references id {mapping.id!r} but it is not in Jira"
+        )
+        return
+    if scheme_snap.name != (scheme.name or scheme.alias):
+        report.warnings.append(
+            f"security scheme {scheme.alias!r}: live name {scheme_snap.name!r} "
+            f"does not match declared {(scheme.name or scheme.alias)!r}"
+        )
+    live_by_id = {level.id: level for level in scheme_snap.levels}
+    live_by_name = {level.name: level for level in scheme_snap.levels}
+    matched: set[str] = set()
+    for level in scheme.levels:
+        found = live_by_id.get(mapping.level_ids.get(level.id or level.name, ""))
+        if found is None:
+            found = live_by_name.get(level.name)
+        designation = level.id or level.name
+        if found is None:
+            report.errors.append(
+                f"security scheme {scheme.alias!r}: level {level.name!r} ({designation}) is not in the live scheme"
+            )
+            continue
+        matched.add(found.id)
+        if found.description != (level.description or ""):
+            report.warnings.append(
+                f"security scheme {scheme.alias!r}: level {level.name!r} description differs "
+                f"(live {found.description!r}, declared {level.description!r})"
+            )
+        declared_keys: set[tuple[str, str]] = set()
+        live_keys = {
+            ((canonical_security_member_type(live.type) or live.type).lower(), live.parameter or "")
+            for live in found.members
+        }
+        for member in level.members:
+            canonical = canonical_security_member_type(member.type) or member.type
+            try:
+                resolved = await dialect.resolve_security_level_member(
+                    member_type=canonical,
+                    member_value=member.name,
+                )
+            except ConfigurationError as exc:
+                report.warnings.append(
+                    f"security scheme {scheme.alias!r}: cannot resolve {canonical} member {member.name!r}: {exc}"
+                )
+                continue
+            key = (canonical.lower(), resolved or "")
+            declared_keys.add(key)
+            # The raw declared value also counts: a group name and an
+            # already-resolved accountId both appear as the live parameter.
+            if key not in live_keys and (canonical.lower(), member.name) not in live_keys:
+                report.errors.append(
+                    f"security scheme {scheme.alias!r}: level {level.name!r} member "
+                    f"{canonical} {member.name or canonical!r} is not in the live level"
+                )
+        for live in found.members:
+            canonical = canonical_security_member_type(live.type)
+            shown = live.parameter or (canonical or live.type)
+            if canonical is None:
+                report.warnings.append(
+                    f"security scheme {scheme.alias!r}: level {level.name!r} member type "
+                    f"{live.type!r} ({live.parameter!r}) is not declarable and is left in place"
+                )
+                continue
+            if (canonical.lower(), live.parameter or "") in declared_keys:
+                continue
+            report.warnings.append(
+                f"security scheme {scheme.alias!r}: level {level.name!r} member "
+                f"{canonical} {shown!r} is in Jira but not declared. "
+                f"Re-run revision with --allow-delete to remove it."
+            )
+    for live in scheme_snap.levels:
+        if live.id in matched:
+            continue
+        report.warnings.append(
+            f"security scheme {scheme.alias!r}: level {live.name!r} ({live.id}) is in Jira "
+            f"but not in the schema. It still guards issues. Re-run revision with "
+            f"--allow-delete, and set level_replacements[{live.name!r}] if issues use it."
+        )
 
 
 def _check_issuetype(

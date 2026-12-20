@@ -95,6 +95,9 @@ class Registry:
         # on the declaration's is_guard flag).
         self.automation_rules: dict[str, Any] = {}
         self.automation_rule_schemes: dict[str, Any] = {}
+        # Tenant-global project roles stint creates or adopts. Distinct from
+        # the ProjectRole holder used inside grants.
+        self.roles: dict[str, Any] = {}
 
     def register_issuetype(self, cls: type[IssueType]) -> None:
         alias = getattr(cls, "__alias__", None)
@@ -232,6 +235,27 @@ class Registry:
         self.workflow_schemes[alias] = scheme
         scheme._declared_module = module  # ty: ignore[unresolved-attribute]
 
+    def register_role(self, role: Any) -> None:
+        """Register a ``Role`` declaration. Names are unique on the tenant."""
+        alias = getattr(role, "alias", "")
+        if not alias:
+            raise RegistryError("Role declaration requires a non-empty alias")
+        module = _declaring_module()
+        known = self.roles.get(alias)
+        if known is not None and known is not role:
+            _check_replace_on_reload(kind="Role", alias=alias, known=known, incoming_module=module)
+        name = str(getattr(role, "name", "")).casefold()
+        for other_alias, other in self.roles.items():
+            if other is role or other_alias == alias:
+                continue
+            if str(getattr(other, "name", "")).casefold() == name:
+                raise RegistryError(
+                    f"Role {alias!r} reuses name {role.name!r}, already declared as {other_alias!r}. "
+                    "Project role names are unique on the tenant."
+                )
+        self.roles[alias] = role
+        role._declared_module = module
+
     def reset(self) -> None:
         """Used by tests to isolate state."""
         self.issuetypes.clear()
@@ -246,6 +270,7 @@ class Registry:
         self.workflow_schemes.clear()
         self.automation_rules.clear()
         self.automation_rule_schemes.clear()
+        self.roles.clear()
 
 
 registry = Registry()

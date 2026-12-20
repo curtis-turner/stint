@@ -468,3 +468,66 @@ async def test_snake_case_camelcase_system_field_matches_createmeta():
     engine, _ = _engine_with(snap, {"10012": {"summary"}})
     report = await engine.check(FixProject, state)
     assert any("fix_versions" in e and "not on the create screen" in e for e in report.errors)
+
+
+@pytest.mark.asyncio
+async def test_check_reports_security_level_the_schema_dropped():
+    """stint check used to compare security levels additively, so a level
+    removed from the schema still looked fine and kept guarding issues."""
+    from stint.check import CheckReport, _check_security_scheme
+    from stint.schema.security import SecurityLevel, SecurityLevelMember, SecurityScheme
+    from stint.state.file import SecuritySchemeMapping
+    from stint.state.snapshot import SecurityLevelMemberSnapshot, SecurityLevelSnapshot, SecuritySchemeSnapshot
+
+    scheme = SecurityScheme(
+        alias="sec",
+        name="Sec",
+        levels=[
+            SecurityLevel(
+                id="pub",
+                name="Public",
+                members=[SecurityLevelMember(type="group", name="jira-admins")],
+            )
+        ],
+    )
+
+    class SecProject(Project):
+        __key__ = "PLAT"
+        __issuetypes__ = [Bug]
+        __security_scheme__ = scheme
+
+    class _Dialect:
+        async def resolve_security_level_member(self, *, member_type: str, member_value: str) -> str:
+            return member_value
+
+    state = _state()
+    state.security_schemes["sec"] = SecuritySchemeMapping(
+        id="sc-1",
+        level_ids={"pub": "lv-1"},
+    )
+    snap = _snapshot()
+    snap.projects["PLAT"] = ProjectSnapshot(
+        id="proj-1",
+        key="PLAT",
+        name="Platform",
+        issuetype_scheme_id="its-1",
+        issue_security_scheme_id="sc-1",
+    )
+    snap.security_schemes["sc-1"] = SecuritySchemeSnapshot(
+        id="sc-1",
+        name="Sec",
+        levels=[
+            SecurityLevelSnapshot(
+                id="lv-1",
+                name="Public",
+                members=(
+                    SecurityLevelMemberSnapshot(id="m-1", type="group", name="jira-admins", parameter="jira-admins"),
+                ),
+            ),
+            SecurityLevelSnapshot(id="lv-9", name="Legacy"),
+        ],
+    )
+    report = CheckReport(project="PLAT")
+    await _check_security_scheme(_Dialect(), SecProject, state, snap, report)
+    assert any("Legacy" in warning and "level_replacements" in warning for warning in report.warnings)
+    assert not any("Legacy" in error for error in report.errors)

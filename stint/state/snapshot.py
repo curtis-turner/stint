@@ -422,3 +422,7 @@ class Snapshot:
     # compare permission-scheme grants whose holder is a projectRole: Jira's
     # holder parameter is the role id, declarations name the role.
     project_roles: dict[str, str] = field(default_factory=dict)
+    # Same keys as ``project_roles``. Empty string means the payload omitted
+    # a description. A declared Role with an empty description does not
+    # treat that as drift.
+    project_role_descriptions: dict[str, str] = field(default_factory=dict)

@@ -21,11 +21,12 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from stint.dialects.jira.automation import complete_rule_payload, mint_rule_uuid
-from stint.exceptions import ConfigurationError, NotFoundError
+from stint.exceptions import ConfigurationError, NotFoundError, StintError
 from stint.fields import _FieldType, jira_system_field_id
 from stint.lockout import (
     DEFAULT_ROLE_GUARD_PERMISSIONS,
     DEFAULT_SCHEME_GUARD_PERMISSIONS,
+    account_sees_security_level,
     missing_permissions,
     restrict_rule_parameters,
 )
@@ -845,6 +846,58 @@ async def _add_lead_to_role(ctx: Any, project_id: str, role_name: str, account_i
     )
 
 
+# ── Project roles (the object) ───────────────────────────────────────
+async def create_project_role(*, alias: str, name: str, description: str = "") -> str:
+    """Create a tenant-global role with no default actors.
+
+    Idempotent. If the alias is already in state, return that id. If the
+    name already exists (seeded roles, or a 409 from a race), adopt it
+    instead of failing. Membership is not set here.
+    """
+    ctx = get_context()
+    _require_alias(alias, "create_project_role")
+    existing = _existing_id_or_none(ctx.state.project_roles, alias)
+    if existing is not None:
+        return existing
+    role_id = await ctx.engine.dialect.create_project_role(name=name, description=description)
+    ctx.state.project_roles[alias] = SimpleMapping(id=role_id)
+    ctx.persist()
+    return role_id
+
+
+async def adopt_project_role(*, alias: str, name: str, role_id: str) -> str:
+    """Record an existing role's id. Does not create and does not add actors."""
+    ctx = get_context()
+    _require_alias(alias, "adopt_project_role")
+    existing = ctx.state.project_roles.get(alias)
+    if existing is not None:
+        if existing.id != role_id:
+            raise ConfigurationError(
+                f"adopt_project_role: alias {alias!r} is already mapped to {existing.id!r}, not {role_id!r}"
+            )
+        return existing.id
+    ctx.state.project_roles[alias] = SimpleMapping(id=role_id)
+    ctx.persist()
+    return role_id
+
+
+async def update_project_role(
+    *,
+    alias: str,
+    name: str | None = None,
+    description: str | None = None,
+) -> None:
+    """Rename or redescribe a tracked role. The PUT requires both fields,
+    so the omitted one is read back and sent unchanged."""
+    ctx = get_context()
+    mapping = _require_existing("update_project_role", alias, ctx.state.project_roles)
+    if name is None or description is None:
+        live_name, live_description = await ctx.engine.dialect.get_project_role(mapping.id)
+        name = live_name if name is None else name
+        description = live_description if description is None else description
+    await ctx.engine.dialect.update_project_role(mapping.id, name=name, description=description)
+
+
 # ── Project role actors (__roles__) ──────────────────────────────────
 async def add_project_role_actor(
     *,
@@ -1335,15 +1388,334 @@ async def add_issue_security_level_member(
     )
     if parameter in members:
         return parameter  # idempotent re-run with the declared value
+    if not parameter and member_type in members:
+        return parameter  # parameterless holder already recorded under its type
     await ctx.engine.dialect.add_issue_security_level_member(
         scheme_id=mapping.id,
         level_id=level_id,
         member_type=member_type,
         member_id_or_name=parameter,
     )
-    members.append(parameter)
+    members.append(parameter or member_type)
     ctx.persist()
     return parameter
+
+
+async def update_issue_security_level(
+    *,
+    scheme_alias: str,
+    level_alias: str,
+    name: str | None = None,
+    description: str | None = None,
+) -> None:
+    """Rename or redescribe a tracked level. The state key is the alias, so
+    a rename does not move the level_ids entry."""
+    ctx = get_context()
+    mapping = _require_existing("update_issue_security_level", scheme_alias, ctx.state.security_schemes)
+    level_id = mapping.level_ids.get(level_alias)
+    if level_id is None:
+        raise ConfigurationError(
+            f"update_issue_security_level: scheme {scheme_alias!r} has no "
+            f"tracked level {level_alias!r}. Known levels: {sorted(mapping.level_ids)}"
+        )
+    await ctx.engine.dialect.update_issue_security_level(
+        mapping.id,
+        level_id,
+        name=name,
+        description=description,
+    )
+
+
+async def remove_issue_security_level_member(
+    *,
+    scheme_alias: str,
+    level_alias: str,
+    member_type: str,
+    member_value: str,
+    member_id: str = "",
+    allow_lockout: bool = False,
+) -> None:
+    """Remove one member from a level.
+
+    ``member_value`` is the resolved holder parameter from reflection.
+    ``member_id`` is Jira's member id; a missing or synthetic id is
+    re-resolved against the live level. Lockout guard: refuses when the
+    authenticated account would lose visibility of this level, unless
+    ``allow_lockout`` is passed. A 404 is a no-op.
+    """
+    ctx = get_context()
+    mapping = _require_existing("remove_issue_security_level_member", scheme_alias, ctx.state.security_schemes)
+    level_id = mapping.level_ids.get(level_alias)
+    if level_id is None:
+        raise ConfigurationError(
+            f"remove_issue_security_level_member: scheme {scheme_alias!r} has no "
+            f"tracked level {level_alias!r}. Known levels: {sorted(mapping.level_ids)}"
+        )
+    if not member_id or member_id.startswith("idx-"):
+        member_id = await _resolve_security_member_id(
+            ctx.engine.dialect,
+            scheme_id=mapping.id,
+            level_id=level_id,
+            member_type=member_type,
+            member_value=member_value,
+        )
+    if not member_id:
+        _drop_security_member_value(mapping, level_alias, member_type, member_value)
+        ctx.persist()
+        return
+    if not allow_lockout:
+        await _guard_security_member_removal(
+            ctx,
+            mapping,
+            level_id=level_id,
+            member_type=member_type,
+            member_value=member_value,
+        )
+    try:
+        await ctx.engine.dialect.remove_issue_security_level_member(
+            scheme_id=mapping.id,
+            level_id=level_id,
+            member_id=member_id,
+        )
+    except NotFoundError:
+        pass
+    _drop_security_member_value(mapping, level_alias, member_type, member_value)
+    ctx.persist()
+
+
+async def remove_issue_security_level(
+    *,
+    scheme_alias: str,
+    level_alias: str,
+    level_id: str = "",
+    level_name: str = "",
+    replace_with: str = "",
+    project_keys: tuple[str, ...] | list[str] = (),
+) -> None:
+    """Delete a level.
+
+    ``replace_with`` is a remaining level's designation (alias or name).
+    When set, issues on the deleted level move there (Jira's
+    ``replaceWith``). When unset, the op searches for issues using the
+    level and refuses if any exist — a delete with no move target either
+    fails in Jira or clears the level, and both are the wrong default for
+    a scheme that exists to hide issues.
+
+    Idempotent: a level already absent from Jira is dropped from state.
+    If the level is still the scheme default, the default moves to
+    ``replace_with`` when one was given, otherwise it is cleared, so the
+    delete is not rejected for pointing at a level that is about to go.
+    """
+    ctx = get_context()
+    mapping = _require_existing("remove_issue_security_level", scheme_alias, ctx.state.security_schemes)
+    resolved_id = level_id or mapping.level_ids.get(level_alias, "")
+    if not resolved_id:
+        return
+    name = level_name or level_alias
+    replace_id = ""
+    if replace_with:
+        replace_id = mapping.level_ids.get(replace_with, "")
+        if not replace_id:
+            live_levels = await ctx.engine.dialect.get_issue_security_levels(mapping.id)
+            match = next((lv for lv in live_levels if lv.name == replace_with or lv.id == replace_with), None)
+            if match is None:
+                raise ConfigurationError(
+                    f"remove_issue_security_level: scheme {scheme_alias!r} has no level "
+                    f"{replace_with!r} to move issues to. Known levels: {sorted(mapping.level_ids)}"
+                )
+            replace_id = match.id
+        if replace_id == resolved_id:
+            raise ConfigurationError(f"remove_issue_security_level: level {name!r} cannot replace itself")
+    if mapping.default_level_id == resolved_id:
+        await ctx.engine.dialect.set_default_issue_security_levels({mapping.id: replace_id or None})
+        mapping.default_level_id = replace_id or None
+        ctx.persist()
+    if not replace_id:
+        try:
+            in_use = await ctx.engine.dialect.security_level_has_issues(
+                level_name=name,
+                project_keys=tuple(project_keys),
+            )
+        except StintError as exc:
+            raise MigrationError(
+                f"remove_issue_security_level: refused to delete level {name!r} "
+                f"because a search for issues using it failed ({exc}). Declare "
+                f"level_replacements so the delete can move them, or retry."
+            ) from exc
+        if in_use:
+            raise MigrationError(
+                f"remove_issue_security_level: level {name!r} is still on one or more "
+                f"issues and no replacement was declared. Set "
+                f"SecurityScheme.level_replacements[{name!r}] to a remaining level "
+                f"so those issues move, then re-run with --allow-delete."
+            )
+    task = await ctx.engine.dialect.delete_issue_security_level(
+        mapping.id,
+        resolved_id,
+        replace_with=replace_id or None,
+    )
+    await _await_security_task(ctx.engine.dialect, task)
+    _drop_security_level(mapping, level_alias, resolved_id)
+    ctx.persist()
+
+
+def _drop_security_member_value(mapping: Any, level_alias: str, member_type: str, member_value: str) -> None:
+    values = mapping.member_values.get(level_alias)
+    if not values:
+        return
+    drop = {member_value, member_type}
+    if member_value:
+        drop.add(member_value)
+    mapping.member_values[level_alias] = [value for value in values if value not in drop]
+
+
+def _drop_security_level(mapping: Any, level_alias: str, level_id: str) -> None:
+    aliases = [alias for alias, stored in mapping.level_ids.items() if stored == level_id or alias == level_alias]
+    if level_alias not in aliases:
+        aliases.append(level_alias)
+    for alias in aliases:
+        mapping.level_ids.pop(alias, None)
+        mapping.member_values.pop(alias, None)
+    if mapping.default_level_id == level_id:
+        mapping.default_level_id = None
+
+
+async def _resolve_security_member_id(
+    dialect: Any,
+    *,
+    scheme_id: str,
+    level_id: str,
+    member_type: str,
+    member_value: str,
+) -> str:
+    members = await dialect.get_issue_security_level_members(scheme_id, level_id)
+    want = member_type.lower()
+    for member in members:
+        if member.type.lower() != want:
+            continue
+        if (member.parameter or "") != (member_value or ""):
+            continue
+        if member.id and not str(member.id).startswith("idx-"):
+            return str(member.id)
+    return ""
+
+
+async def _bound_projects(
+    ctx: Any,
+    list_bound: Any,
+    scheme_id: str,
+) -> list[tuple[str, str, str | None]]:
+    """Projects a scheme change actually applies to.
+
+    Returns ``(project_id, label, state_alias or None)``. The listing is
+    every classic project Jira has bound to the scheme, not the projects
+    in state. A state project the search missed is confirmed with a
+    direct binding read so a managed project is never skipped. The label
+    names an unmanaged project as such, so the refusal says which project
+    the schema does not own.
+    """
+    dialect = ctx.engine.dialect
+    try:
+        listed = await list_bound(scheme_id)
+    except StintError as exc:
+        raise MigrationError(
+            "lockout guard could not list projects bound to this scheme, so the "
+            f"change was refused rather than applied blind ({exc}). Retry, or pass "
+            "allow_lockout=True if you accept the risk."
+        ) from exc
+    state_by_id = {
+        project.id: alias
+        for alias, project in ctx.state.projects.items()
+        if getattr(project, "style", "company-managed") != "team-managed"
+    }
+    out: list[tuple[str, str, str | None]] = []
+    seen: set[str] = set()
+    for project_id, key in listed:
+        seen.add(project_id)
+        alias = state_by_id.get(project_id)
+        if alias is not None:
+            out.append((project_id, alias, alias))
+        else:
+            out.append((project_id, f"{key} (not in this schema)", None))
+    for project_id, alias in state_by_id.items():
+        if project_id in seen:
+            continue
+        if list_bound is dialect.projects_using_permission_scheme:
+            live = await dialect.get_project_permission_scheme_id(project_id)
+        else:
+            live = (await dialect.project_security_scheme_bindings([project_id])).get(project_id)
+        if live == scheme_id:
+            out.append((project_id, alias, alias))
+    return out
+
+
+async def _guard_security_member_removal(
+    ctx: Any,
+    mapping: Any,
+    *,
+    level_id: str,
+    member_type: str,
+    member_value: str,
+) -> None:
+    """Refuse a member removal that would hide this level from the account.
+
+    Evaluated for every classic project bound to the scheme, including
+    projects the schema does not manage. A shared scheme's member list is
+    tenant-wide: dropping the account's only membership hides the level
+    on those projects too. With no bound project at all, the check still
+    runs against the account's groups and user id so a direct self-removal
+    is not skipped.
+    """
+    dialect = ctx.engine.dialect
+    account_id = await dialect.my_account_id()
+    groups = await dialect.user_groups(account_id)
+    live_members = await dialect.get_issue_security_level_members(mapping.id, level_id)
+    current = [(member.type, member.parameter) for member in live_members]
+    surviving = [
+        (member_type_, parameter)
+        for member_type_, parameter in current
+        if not (member_type_.lower() == member_type.lower() and (parameter or "") == (member_value or ""))
+    ]
+    bound = await _bound_projects(ctx, dialect.projects_using_security_scheme, mapping.id)
+    role_map: dict[str, str] = {}
+    problems: list[str] = []
+
+    async def _sees(role_names: set[str], lead_id: str | None) -> tuple[bool, bool]:
+        before = account_sees_security_level(
+            current,
+            account_id=account_id,
+            account_role_names=role_names,
+            account_groups=groups,
+            project_lead_id=lead_id,
+            role_name_to_id=role_map,
+        )
+        after = account_sees_security_level(
+            surviving,
+            account_id=account_id,
+            account_role_names=role_names,
+            account_groups=groups,
+            project_lead_id=lead_id,
+            role_name_to_id=role_map,
+        )
+        return before, after
+
+    if not bound:
+        before, after = await _sees(set(), None)
+        if before and not after:
+            problems.append("no project is bound; the account would lose this level")
+    for project_id, label, _alias in bound:
+        memberships = await dialect.project_role_memberships(project_id, account_id)
+        role_map.update(await dialect.get_project_roles(project_id))
+        lead_id = await dialect.get_project_lead_account_id(project_id)
+        before, after = await _sees(memberships, lead_id)
+        if before and not after:
+            problems.append(f"project {label!r}")
+    if problems:
+        raise MigrationError(
+            "this security-level member removal would hide the level from the authenticated account ("
+            + "; ".join(problems)
+            + "). Pass allow_lockout=True to force it."
+        )
 
 
 async def set_default_issue_security_level(*, scheme_alias: str, level_alias: str) -> None:
@@ -1782,10 +2154,10 @@ async def _guard_grant_change(
 ) -> None:
     """Op-time lockout guard for permission-scheme grant removals.
 
-    Evaluates, for every project stint manages that could be bound to this
-    scheme, whether the account would still hold the required permissions
-    after the removal. A scheme may serve projects stint does not manage;
-    those are not evaluated (documented limitation).
+    Evaluated for every classic project bound to the scheme, including
+    projects the schema does not manage. A grant removal applies to all
+    of them. Skipping the unmanaged ones is how a shared scheme locks
+    the account out of a project the repo never mentions.
     """
     dialect = ctx.engine.dialect
     scheme = await dialect.get_permission_scheme(mapping.id)
@@ -1802,28 +2174,23 @@ async def _guard_grant_change(
     roles_map: dict[str, str] = {}
     lead_cache: dict[str, str | None] = {}
     problems: list[str] = []
-    for alias, project in ctx.state.projects.items():
-        if getattr(project, "style", "company-managed") == "team-managed":
-            continue
-        bound = await dialect.get_project_permission_scheme_id(project.id)
-        if bound != mapping.id:
-            continue
-        memberships = await dialect.project_role_memberships(project.id, account_id)
-        if project.id not in roles_map:
-            roles_map.update(await dialect.get_project_roles(project.id))
-        if project.id not in lead_cache:
-            lead_cache[project.id] = await dialect.get_project_lead_account_id(project.id)
+    for project_id, label, _alias in await _bound_projects(ctx, dialect.projects_using_permission_scheme, mapping.id):
+        memberships = await dialect.project_role_memberships(project_id, account_id)
+        if project_id not in roles_map:
+            roles_map.update(await dialect.get_project_roles(project_id))
+        if project_id not in lead_cache:
+            lead_cache[project_id] = await dialect.get_project_lead_account_id(project_id)
         missing = missing_permissions(
             required,
             grant_map,
             account_id=account_id,
             account_role_names=memberships,
             account_groups=groups,
-            project_lead_id=lead_cache[project.id],
+            project_lead_id=lead_cache[project_id],
             role_name_to_id=roles_map,
         )
         if missing:
-            problems.append(f"project {alias!r}: {', '.join(missing)}")
+            problems.append(f"project {label!r}: {', '.join(missing)}")
     if problems:
         raise MigrationError(
             "this permission-scheme change would leave the authenticated account without "

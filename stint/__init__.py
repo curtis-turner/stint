@@ -74,7 +74,7 @@ from stint.schema.permissions import (
     ProjectRole,
     Reporter,
 )
-from stint.schema.roles import Group, User
+from stint.schema.roles import Group, Role, User
 from stint.schema.security import SecurityLevel, SecurityLevelMember, SecurityScheme
 from stint.schema.workflows import Permission, Status, Transition, Workflow, WorkflowScheme
 from stint.state import (
@@ -88,7 +88,7 @@ from stint.state import (
 )
 from stint.validate import validate, validate_or_raise
 
-__version__ = "0.39.0"
+__version__ = "0.40.0"
 
 __all__ = [
     "APITokenAuth",
@@ -135,6 +135,7 @@ __all__ = [
     "ProjectPickerField",
     "ProjectRole",
     "RadioButtonsField",
+    "Role",
     "ReadOnlyField",
     "ReflectionError",
     "RegistryError",

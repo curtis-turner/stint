@@ -24,6 +24,8 @@ from stint.autogen.diff import (
     DeleteIssueTypeScheme,
     DeleteProject,
     RemoveCustomFieldOption,
+    RemoveSecurityLevel,
+    RemoveSecurityLevelMember,
     SetDefaultSecurityLevel,
     SetProjectIssueSecurityScheme,
     SetProjectIssueTypeScheme,
@@ -31,6 +33,7 @@ from stint.autogen.diff import (
     UpdateCustomField,
     UpdateFieldConfiguration,
     UpdateIssueSecurityScheme,
+    UpdateSecurityLevel,
     diff,
 )
 from stint.autogen.emit import (
@@ -1288,7 +1291,12 @@ def test_diff_security_scheme_in_sync_is_quiet():
         description="",
         default_security_level_id="lv-1",
         levels=[
-            SecurityLevelSnapshot(id="lv-1", name="Public", is_default=True),
+            SecurityLevelSnapshot(
+                id="lv-1",
+                name="Public",
+                description="Anyone can see these issues",
+                is_default=True,
+            ),
             SecurityLevelSnapshot(
                 id="lv-2",
                 name="Internal",
@@ -1312,6 +1320,9 @@ def test_diff_security_scheme_in_sync_is_quiet():
                 SetDefaultSecurityLevel,
                 SetProjectIssueSecurityScheme,
                 DeleteIssueSecurityScheme,
+                UpdateSecurityLevel,
+                RemoveSecurityLevel,
+                RemoveSecurityLevelMember,
             ),
         )
     ]
@@ -1482,6 +1493,228 @@ def test_diff_security_level_member_masking_is_type_aware():
     result = diff(desired=desired, snapshot=snapshot, state=state, allow_delete=False)
     member_adds = [c for c in result.changes if isinstance(c, AddSecurityLevelMember)]
     assert [(c.member_type, c.member_value) for c in member_adds] == [("user", "5b10differently-owned")]
+    assert not any(isinstance(c, RemoveSecurityLevelMember) for c in result.changes)
+
+
+def test_diff_security_extra_member_warns_until_allow_delete():
+    """A managed holder the schema dropped is drift, not silence. Removal
+    waits for --allow-delete, same as permission grants."""
+    alias = _declare_security_schema()
+    desired = build_desired_snapshot()
+    state = StateFile(env="dev", jira_url="x")
+    from stint.state.file import ProjectMapping, SecuritySchemeMapping
+
+    state.projects["SEC"] = ProjectMapping(id="p-100", key="SEC")
+    state.security_schemes[alias] = SecuritySchemeMapping(
+        id="sc-1",
+        default_level_id="lv-1",
+        level_ids={"level-public": "lv-1", "level-internal": "lv-2"},
+        member_values={"level-internal": ["jira-admins", "security-ops"]},
+    )
+    snapshot = _empty_snapshot()
+    snapshot.projects["SEC"] = ProjectSnapshot(id="p-100", key="SEC", name="Sec", lead="", project_type_key="software")
+    snapshot.security_schemes["sc-1"] = SecuritySchemeSnapshot(
+        id="sc-1",
+        name="Bug Security Scheme",
+        levels=[
+            SecurityLevelSnapshot(
+                id="lv-1",
+                name="Public",
+                description="Anyone can see these issues",
+                is_default=True,
+            ),
+            SecurityLevelSnapshot(
+                id="lv-2",
+                name="Internal",
+                members=(
+                    SecurityLevelMemberSnapshot(id="m-1", type="group", name="jira-admins", parameter="jira-admins"),
+                    SecurityLevelMemberSnapshot(id="m-2", type="group", name="security-ops", parameter="security-ops"),
+                ),
+            ),
+        ],
+    )
+    warned = diff(desired=desired, snapshot=snapshot, state=state, allow_delete=False)
+    assert not any(isinstance(c, RemoveSecurityLevelMember) for c in warned.changes)
+    assert any("security-ops" in warning and "--allow-delete" in warning for warning in warned.warnings)
+    removed = diff(desired=desired, snapshot=snapshot, state=state, allow_delete=True)
+    drops = [c for c in removed.changes if isinstance(c, RemoveSecurityLevelMember)]
+    assert [(c.level_alias, c.member_type, c.member_value, c.member_id) for c in drops] == [
+        ("level-internal", "group", "security-ops", "m-2")
+    ]
+
+
+def test_diff_security_undeclarable_member_is_left_in_place():
+    """groupCustomField cannot be re-declared. Shrink must not strip it."""
+    alias = _declare_security_schema()
+    desired = build_desired_snapshot()
+    state = StateFile(env="dev", jira_url="x")
+    from stint.state.file import ProjectMapping, SecuritySchemeMapping
+
+    state.projects["SEC"] = ProjectMapping(id="p-100", key="SEC")
+    state.security_schemes[alias] = SecuritySchemeMapping(
+        id="sc-1",
+        default_level_id="lv-1",
+        level_ids={"level-public": "lv-1", "level-internal": "lv-2"},
+        member_values={"level-internal": ["jira-admins"]},
+    )
+    snapshot = _empty_snapshot()
+    snapshot.projects["SEC"] = ProjectSnapshot(id="p-100", key="SEC", name="Sec", lead="", project_type_key="software")
+    snapshot.security_schemes["sc-1"] = SecuritySchemeSnapshot(
+        id="sc-1",
+        name="Bug Security Scheme",
+        levels=[
+            SecurityLevelSnapshot(id="lv-1", name="Public", description="Anyone can see these issues", is_default=True),
+            SecurityLevelSnapshot(
+                id="lv-2",
+                name="Internal",
+                members=(
+                    SecurityLevelMemberSnapshot(id="m-1", type="group", name="jira-admins", parameter="jira-admins"),
+                    SecurityLevelMemberSnapshot(
+                        id="m-cf", type="groupCustomField", name="Approver groups", parameter="customfield_10200"
+                    ),
+                ),
+            ),
+        ],
+    )
+    result = diff(desired=desired, snapshot=snapshot, state=state, allow_delete=True)
+    assert not any(isinstance(c, RemoveSecurityLevelMember) for c in result.changes)
+    assert any("not declarable" in warning and "groupCustomField" in warning for warning in result.warnings)
+
+
+def test_diff_security_extra_level_removes_with_replacement():
+    """A dropped level is warned, then deleted. level_replacements becomes replace_with."""
+    alias = _declare_security_schema()
+    registry.security_schemes[alias].level_replacements = {"Legacy": "level-public"}
+    # Re-run post_init validation by constructing a replacement scheme is
+    # unnecessary: the field is read at desired-build time. Rebuild after
+    # the assignment so the desired snapshot sees it.
+    desired = build_desired_snapshot()
+    assert desired.security_schemes[alias].level_replacements["Legacy"] == "level-public"
+    state = StateFile(env="dev", jira_url="x")
+    from stint.state.file import ProjectMapping, SecuritySchemeMapping
+
+    state.projects["SEC"] = ProjectMapping(id="p-100", key="SEC")
+    state.security_schemes[alias] = SecuritySchemeMapping(
+        id="sc-1",
+        default_level_id="lv-1",
+        level_ids={"level-public": "lv-1", "level-internal": "lv-2", "level-legacy": "lv-9"},
+    )
+    snapshot = _empty_snapshot()
+    snapshot.projects["SEC"] = ProjectSnapshot(
+        id="p-100",
+        key="SEC",
+        name="Sec",
+        lead="",
+        project_type_key="software",
+        issue_security_scheme_id="sc-1",
+    )
+    snapshot.security_schemes["sc-1"] = SecuritySchemeSnapshot(
+        id="sc-1",
+        name="Bug Security Scheme",
+        default_security_level_id="lv-1",
+        levels=[
+            SecurityLevelSnapshot(id="lv-1", name="Public", description="Anyone can see these issues", is_default=True),
+            SecurityLevelSnapshot(
+                id="lv-2",
+                name="Internal",
+                members=(
+                    SecurityLevelMemberSnapshot(id="m-1", type="group", name="jira-admins", parameter="jira-admins"),
+                ),
+            ),
+            SecurityLevelSnapshot(id="lv-9", name="Legacy"),
+        ],
+    )
+    warned = diff(desired=desired, snapshot=snapshot, state=state, allow_delete=False)
+    assert not any(isinstance(c, RemoveSecurityLevel) for c in warned.changes)
+    assert any("Legacy" in warning and "level_replacements" in warning for warning in warned.warnings)
+    removed = diff(desired=desired, snapshot=snapshot, state=state, allow_delete=True)
+    drops = [c for c in removed.changes if isinstance(c, RemoveSecurityLevel)]
+    assert len(drops) == 1
+    assert drops[0].level_id == "lv-9"
+    assert drops[0].level_alias == "level-legacy"
+    assert drops[0].replace_with == "level-public"
+    assert drops[0].project_keys == ("SEC",)
+    rendered = render_autogenerated("drop legacy", parents=None, revision="r", changes=cast("list[Change]", drops))
+    assert "op.remove_issue_security_level(" in rendered
+    assert "replace_with='level-public'" in rendered
+    assert "project_keys=('SEC',)" in rendered
+
+
+def test_diff_role_creates_when_missing_and_adopts_when_present():
+    from stint import Role
+    from stint.autogen.diff import AdoptProjectRole, CreateProjectRole, UpdateProjectRole
+
+    Role(alias="service_desk", name="Service Desk", description="Agents")
+    Role(alias="admins", name="Administrators")
+    desired = build_desired_snapshot()
+    state = StateFile(env="dev", jira_url="x")
+    snapshot = _empty_snapshot()
+    snapshot.project_roles = {"Administrators": "10002"}
+    snapshot.project_role_descriptions = {"Administrators": "Seeded"}
+    result = diff(desired=desired, snapshot=snapshot, state=state)
+    creates = [c for c in result.changes if isinstance(c, CreateProjectRole)]
+    adopts = [c for c in result.changes if isinstance(c, AdoptProjectRole)]
+    updates = [c for c in result.changes if isinstance(c, UpdateProjectRole)]
+    assert [(c.alias, c.name) for c in creates] == [("service_desk", "Service Desk")]
+    assert [(c.alias, c.role_id) for c in adopts] == [("admins", "10002")]
+    assert updates == []
+    rendered = render_autogenerated("roles", parents=None, revision="r", changes=result.changes)
+    assert "op.create_project_role(" in rendered
+    assert "op.adopt_project_role(" in rendered
+    assert "op.delete_project_role" not in rendered
+
+
+def test_diff_role_does_not_delete_and_renames_by_alias():
+    from stint import Role
+    from stint.autogen.diff import UpdateProjectRole
+    from stint.state.file import SimpleMapping
+
+    Role(alias="agents", name="Agents", description="Customer facing")
+    desired = build_desired_snapshot()
+    state = StateFile(env="dev", jira_url="x")
+    state.project_roles["agents"] = SimpleMapping(id="10099")
+    state.project_roles["orphan"] = SimpleMapping(id="10001")
+    snapshot = _empty_snapshot()
+    snapshot.project_roles = {"Old Agents": "10099", "Administrators": "10002"}
+    snapshot.project_role_descriptions = {"Old Agents": ""}
+    result = diff(desired=desired, snapshot=snapshot, state=state, allow_delete=True)
+    updates = [c for c in result.changes if isinstance(c, UpdateProjectRole)]
+    assert [(c.alias, c.name, c.description) for c in updates] == [("agents", "Agents", "Customer facing")]
+    assert any("orphan" in warning and "not auto-managed" in warning for warning in result.warnings)
+
+
+def test_role_name_must_be_unique():
+    from stint import Role
+    from stint.exceptions import RegistryError
+
+    Role(alias="a", name="Same")
+    with pytest.raises(RegistryError, match="unique"):
+        Role(alias="b", name="same")
+
+
+def test_security_member_types_and_replacements_validate():
+    from stint import SecurityLevel, SecurityLevelMember, SecurityScheme
+    from stint.exceptions import RegistryError
+
+    SecurityLevelMember(type="projectrole", name="Developers")
+    SecurityLevelMember(type="reporter")
+    with pytest.raises(RegistryError, match="unknown type"):
+        SecurityLevelMember(type="groupCustomField", name="customfield_1")
+    with pytest.raises(RegistryError, match="requires a name"):
+        SecurityLevelMember(type="projectRole", name="")
+    kept = SecurityLevel(id="keep", name="Keep")
+    with pytest.raises(RegistryError, match="matches no remaining"):
+        SecurityScheme(
+            alias="bad-repl",
+            levels=[kept],
+            level_replacements={"Gone": "Missing"},
+        )
+    with pytest.raises(RegistryError, match="still in the scheme"):
+        SecurityScheme(
+            alias="bad-repl-kept",
+            levels=[kept],
+            level_replacements={"keep": "keep"},
+        )
 
 
 def test_diff_security_scheme_level_missing_from_jira():

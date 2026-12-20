@@ -70,7 +70,32 @@ def stamp(
     _stamp_itss(state, snapshot_to_use, desired, report)
     _stamp_fcs(state, snapshot_to_use, desired, report)
     _stamp_projects(state, snapshot_to_use, desired, report)
+    _stamp_project_roles(state, snapshot_to_use, desired, report)
     return report
+
+
+def _stamp_project_roles(state, snapshot, desired, report) -> None:
+    """Adopt declared roles whose names already exist. Does not create."""
+    by_fold = {name.casefold(): (name, role_id) for name, role_id in (snapshot.project_roles or {}).items()}
+    for alias, want in desired.project_roles.items():
+        match = by_fold.get(want.name.casefold())
+        if match is None:
+            report.unmatched.append(("project_role", alias))
+            continue
+        _name, role_id = match
+        if alias in state.project_roles:
+            existing = state.project_roles[alias]
+            if existing.id != role_id:
+                report.skipped.append(
+                    (
+                        "project_role",
+                        alias,
+                        f"state already maps to {existing.id!r}, Jira has {role_id!r}",
+                    )
+                )
+            continue
+        state.project_roles[alias] = SimpleMapping(id=role_id)
+        report.matched.append(("project_role", alias, role_id))
 
 
 def _index_by_name(entries: Iterable[Any]) -> dict[str, list[Any]]:

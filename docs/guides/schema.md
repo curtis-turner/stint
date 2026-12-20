@@ -221,31 +221,79 @@ class Platform(Project):
 
 ## Security schemes
 
-Issue-security schemes are declared as dataclasses; emails in members are resolved to account ids at apply time:
+Issue-security schemes are declared as dataclasses. Member emails and project
+role names resolve at apply time (accountId and role id). A level only grants
+visibility to its members.
 
 ```python
 from stint import SecurityLevel, SecurityLevelMember, SecurityScheme
 
 internal_level = SecurityLevel(
     name="Internal Only",
-    members=[SecurityLevelMember(type="group", name="platform-team")],
+    members=[
+        SecurityLevelMember(type="group", name="platform-team"),
+        SecurityLevelMember(type="projectRole", name="Developers"),
+    ],
 )
-public_level = SecurityLevel(
-    name="Public",
-    members=[SecurityLevelMember(type="user", name="cturner@example.com")],
+reporter_level = SecurityLevel(
+    name="Reporter Only",
+    members=[SecurityLevelMember(type="reporter")],
 )
 
 bug_security = SecurityScheme(
     alias="bug_security",
     name="Bug Security",
-    levels=[internal_level, public_level],
+    levels=[internal_level, reporter_level],
     default_level=internal_level,
 )
 ```
 
-Wire it to a project through `op.set_project_issue_security_scheme` in a migration.
+Holders the schema round-trips: `user`, `group`, `projectRole`,
+`applicationRole`, `reporter`, `assignee`, `projectLead`. Custom-field holders
+(`groupCustomField`, `userCustomField`) are not declarable. `stint check` and
+`revision` report them and leave them in place. Removing one would strip a
+holder the next revision could not put back.
 
-## Project roles (`__roles__`)
+Removals are destructive. A level or member the schema drops is a warning
+until you pass `--allow-delete`. Deleting a level that issues still use
+requires a move target, because a delete with nowhere to send those issues
+either fails or clears their security:
+
+```python
+bug_security = SecurityScheme(
+    alias="bug_security",
+    name="Bug Security",
+    levels=[internal_level],
+    default_level=internal_level,
+    level_replacements={"Reporter Only": "Internal Only"},
+)
+```
+
+The key is the removed level's alias or name. The value is a level that
+remains. Apply sends that id as Jira's `replaceWith`. With no replacement,
+apply deletes the level only after a search proves no issue uses it.
+
+Wire the scheme to a project with `Project.__security_scheme__` (autogenerate
+emits the associate) or `op.set_project_issue_security_scheme` in a migration.
+
+## Project roles
+
+A role is tenant-global. Mentioning `ProjectRole("Name")` in a grant, a
+security level, or `__roles__` does not create it. Declare the role when
+stint should create it or adopt one that already exists:
+
+```python
+from stint import Role
+
+Role(alias="service_desk", name="Service Desk", description="Customer-facing agents")
+```
+
+Apply creates the role with no default actors. If the name already exists
+(Jira seeds `Administrators`), apply adopts that id. An empty description
+is left alone, so adopting a seeded role does not clear its text. Deletion
+is not emitted. A role the schema drops stays in Jira.
+
+## Project role actors (`__roles__`)
 
 Permission schemes and workflow conditions grant access to *roles*, so role
 membership is the lever that ties the security model together. Declare who is

@@ -447,6 +447,9 @@ class StateFile:
     workflows: dict[str, WorkflowMapping] = field(default_factory=dict)
     workflow_schemes: dict[str, WorkflowSchemeMapping] = field(default_factory=dict)
     automation_rules: dict[str, AutomationRuleMapping] = field(default_factory=dict)
+    # Tenant-global project roles stint created or adopted. Alias -> id.
+    # Actor membership stays on ProjectMapping.role_actors.
+    project_roles: dict[str, SimpleMapping] = field(default_factory=dict)
     tmp_projects: dict[str, TmpProjectState] = field(default_factory=dict)  # project alias -> TMP state
 
     def to_yaml(self) -> str:
@@ -469,6 +472,7 @@ class StateFile:
                 "workflows": {a: m.to_dict() for a, m in self.workflows.items()},
                 "workflow_schemes": {a: m.to_dict() for a, m in self.workflow_schemes.items()},
                 "automation_rules": {a: m.to_dict() for a, m in self.automation_rules.items()},
+                "project_roles": {a: m.to_dict() for a, m in self.project_roles.items()},
                 "tmp_projects": {a: m.to_dict() for a, m in self.tmp_projects.items()},
             }
         )
@@ -560,6 +564,10 @@ class StateFile:
             automation_rules={
                 a: AutomationRuleMapping.from_dict(d, where=f"mappings.automation_rules[{a!r}]")
                 for a, d in (m.get("automation_rules") or {}).items()
+            },
+            project_roles={
+                a: SimpleMapping.from_dict(d, where=f"mappings.project_roles[{a!r}]")
+                for a, d in (m.get("project_roles") or {}).items()
             },
             tmp_projects={
                 a: TmpProjectState.from_dict(d, where=f"mappings.tmp_projects[{a!r}]")

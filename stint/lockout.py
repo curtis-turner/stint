@@ -73,6 +73,36 @@ def holder_grants_permission(
     return False
 
 
+def account_sees_security_level(
+    members: Iterable[tuple[str, str]],
+    *,
+    account_id: str,
+    account_role_names: Iterable[str],
+    account_groups: Iterable[str],
+    project_lead_id: str | None,
+    role_name_to_id: Mapping[str, str],
+) -> bool:
+    """Whether the account can see issues at a level with these members.
+
+    A member matches the same way a permission-grant holder does. An empty
+    member list hides the level from everyone. ``reporter`` / ``assignee``
+    never count: they are per-issue, and assuming they retain access is how
+    a shrink locks the operator out of issues they did not report.
+    """
+    return any(
+        holder_grants_permission(
+            member_type,
+            parameter,
+            account_id=account_id,
+            account_role_names=account_role_names,
+            account_groups=account_groups,
+            project_lead_id=project_lead_id,
+            role_name_to_id=role_name_to_id,
+        )
+        for member_type, parameter in members
+    )
+
+
 # ── Transition restrict guard ─────────────────────────────────────────
 
 

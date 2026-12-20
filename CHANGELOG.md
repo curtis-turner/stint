@@ -4,6 +4,34 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.0] - 2026-12-20
+
+### Added
+
+- Lockout checks for permission-grant and security-member removals cover
+  every classic project bound to the scheme, including projects the schema
+  does not manage. A shared scheme can no longer lock the account out of
+  an unmanaged project unnoticed.
+- `Role` declarations create or adopt tenant-global project roles. A name
+  that already exists is adopted. Create adds no default actors. Membership
+  stays on `__roles__`. Role deletion is not emitted.
+- Issue security schemes now shrink. A level or member the schema drops is
+  reported by `stint check` and by `revision`, and removed with
+  `--allow-delete`. Level deletion moves issues when `level_replacements`
+  names the destination (`replaceWith`); with no destination, apply refuses
+  if any issue still uses the level.
+- Security level members accept the same holders permission grants do:
+  `user`, `group`, `projectRole`, `applicationRole`, `reporter`,
+  `assignee`, `projectLead`. Custom-field holders stay unmanaged and are
+  never auto-removed.
+- Removing a security-level member that would hide that level from the
+  authenticated account is refused unless `--allow-lockout`.
+
+### Fixed
+
+- Level name and description drift is applied (`update_issue_security_level`)
+  instead of being ignored once the level id was in state.
+
 ## [0.39.0] - 2026-12-12
 
 ### Added

@@ -200,6 +200,29 @@ class JiraHTTPClient:
             expect_json=False,
         )
 
+    async def delete_for_task(self, path: str, **kwargs: Any) -> Any:
+        """DELETE an endpoint that may signal an async task with 303 See Other.
+
+        Issue-security level removal answers 303 with a ``Location`` header
+        pointing at the task-progress bean. A 303 that embeds the bean and
+        omits Location is returned as-is (the associate path's mocks do this).
+        Synchronous 200/204 fall through to the normal unwrap.
+        """
+        response = await self._send_with_retry("DELETE", path, **kwargs)
+        if response.status_code == 303:
+            location = response.headers.get("Location", "")
+            if location:
+                return await self.get_json(location)
+            if response.content:
+                return self._unwrap(response)
+            raise TransportError(
+                f"303 from {self._display_url(response.request.url)} without a Location header or body",
+                status_code=303,
+                body=response.text,
+            )
+        unwrapped = self._unwrap(response, expect_json=bool(response.content))
+        return unwrapped if isinstance(unwrapped, dict) else {}
+
     async def delete_json(self, path: str, **kwargs: Any) -> Any:
         """DELETE whose 2xx response body is returned.
 

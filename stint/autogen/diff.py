@@ -504,6 +504,38 @@ class RemoveProjectRoleActor(Change):
     actor_parameter: str  # resolved accountId/group name (from reflection)
 
 
+@dataclass
+class CreateProjectRole(Change):
+    """Create a tenant-global role. No default actors."""
+
+    alias: str
+    name: str
+    description: str = ""
+
+
+@dataclass
+class AdoptProjectRole(Change):
+    """Record an existing role's id. Does not create, and does not delete."""
+
+    alias: str
+    name: str
+    role_id: str
+
+
+@dataclass
+class UpdateProjectRole(Change):
+    """Rename or redescribe a role stint already tracks.
+
+    ``description`` is None when the declaration left it empty (do not
+    manage). A name change is a schema-driven rename of a role we own
+    by alias, not a delete-and-recreate.
+    """
+
+    alias: str
+    name: str | None = None
+    description: str | None = None
+
+
 # Permission schemes
 @dataclass
 class CreatePermissionScheme(Change):
@@ -572,8 +604,53 @@ class AddSecurityLevel(Change):
 class AddSecurityLevelMember(Change):
     scheme_alias: str
     level_alias: str
-    member_type: str  # "user" or "group"
-    member_value: str  # group name, user email, or raw accountId
+    member_type: str  # canonical holder type
+    member_value: str  # declared parameter (role name, email, group name, or "")
+
+
+@dataclass
+class UpdateSecurityLevel(Change):
+    """Rename or redescribe a level already tracked in state."""
+
+    scheme_alias: str
+    level_alias: str
+    name: str | None = None
+    description: str | None = None
+
+
+@dataclass
+class RemoveSecurityLevelMember(Change):
+    """Drop one live member that the schema no longer declares.
+
+    ``member_value`` is the resolved holder parameter from reflection (role
+    id, accountId, group name, or "" for parameterless holders). ``member_id``
+    is Jira's member id, which the delete endpoint requires. Emitted only
+    with ``allow_delete``, and only for holder types the schema can declare.
+    """
+
+    scheme_alias: str
+    level_alias: str
+    member_type: str
+    member_value: str
+    member_id: str
+
+
+@dataclass
+class RemoveSecurityLevel(Change):
+    """Delete a live level the schema no longer declares.
+
+    ``replace_with`` is the remaining level's designation when
+    ``SecurityScheme.level_replacements`` names one. Empty means the apply
+    op deletes the level only after a search proves no issue uses it.
+    ``project_keys`` scopes that search to projects bound to the scheme.
+    """
+
+    scheme_alias: str
+    level_alias: str
+    level_id: str
+    level_name: str
+    replace_with: str = ""
+    project_keys: tuple[str, ...] = ()
 
 
 @dataclass
@@ -654,6 +731,7 @@ def diff(
     _diff_projects(r, desired, snapshot, state, allow_delete)
     _diff_security_schemes(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_permission_schemes(r, desired, snapshot, state, allow_delete, member_params=member_params)
+    _diff_role_objects(r, desired, snapshot, state)
     _diff_project_roles(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_workflows(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_workflow_schemes(r, desired, snapshot, state, allow_delete)
@@ -1428,10 +1506,13 @@ def _diff_security_schemes(
         desc_change = want.description if actual.description != want.description else None
         if name_change is not None or desc_change is not None:
             r.changes.append(UpdateIssueSecurityScheme(alias=alias, name=name_change, description=desc_change))
-        # Level diff (adds only; level/member removal is destructive and is
-        # hand-written in a migration).
+        # Level diff. Adds are always emitted. Removals (a level the schema
+        # dropped, a member the schema dropped) are destructive and follow
+        # the permission-grant rule: warn unless allow_delete, then emit.
+        # Holder types the schema cannot declare are never removed.
         actual_by_id = {lv.id: lv for lv in actual.levels}
         actual_by_name = {lv.name: lv for lv in actual.levels}
+        matched_ids: set[str] = set()
         for level in want.levels:
             want_id = mapping.level_ids.get(level.alias)
             found = actual_by_id.get(want_id) if want_id else None
@@ -1450,34 +1531,67 @@ def _diff_security_schemes(
                     )
                 )
                 continue
-            # Member adds against an existing level. Recorded member_values
-            # are the resolved parameters the op already sent (idempotency
-            # anchor for email→accountId resolution); reflection supplies
-            # holder.parameter for everything else.
-            recorded = set(mapping.member_values.get(level.alias, []))
-            # Compare on the (parameter, type) pair Jira's "already exists"
-            # dedupe actually keys on — a parameter-only match lets a
-            # projectRoles member mask a declared user/group member.
-            actual_members = {(m.parameter, m.type) for m in found.members if m.parameter}
-            for member in level.members:
-                # The canonical form is what both state and reflection carry:
-                # a user declared as an email (the schema convention) arrives
-                # here as an accountId everywhere else. Comparing the raw
-                # declared value against it never matches, so the diff used
-                # to re-emit the member add on every revision and the upgrade
-                # then failed with Jira's "already exists" 400.
-                canonical = (member_params or {}).get(member.value, member.value)
-                if member.value in recorded or canonical in recorded:
-                    continue
-                if (canonical, member.type) in actual_members or (member.value, member.type) in actual_members:
-                    continue
+            matched_ids.add(found.id)
+            name_change = level.name if found.name != level.name else None
+            desc_change = level.description if found.description != level.description else None
+            if name_change is not None or desc_change is not None:
                 r.changes.append(
-                    AddSecurityLevelMember(
+                    UpdateSecurityLevel(
                         scheme_alias=alias,
                         level_alias=level.alias,
-                        member_type=member.type,
-                        member_value=member.value,
+                        name=name_change,
+                        description=desc_change,
                     )
+                )
+            _diff_security_level_members(
+                r,
+                scheme_alias=alias,
+                level_alias=level.alias,
+                level_name=found.name,
+                declared=level.members,
+                live=found.members,
+                recorded=set(mapping.member_values.get(level.alias, [])),
+                allow_delete=allow_delete,
+                member_params=member_params,
+                snapshot=snapshot,
+            )
+        project_keys = tuple(
+            sorted(
+                proj.key
+                for proj in snapshot.projects.values()
+                if proj.issue_security_scheme_id == mapping.id and proj.key
+            )
+        )
+        alias_by_level_id = {level_id: level_alias for level_alias, level_id in mapping.level_ids.items()}
+        for live in actual.levels:
+            if live.id in matched_ids:
+                continue
+            state_alias = alias_by_level_id.get(live.id)
+            replace_with = _security_level_replacement(want.level_replacements, live, state_alias)
+            if allow_delete:
+                r.changes.append(
+                    RemoveSecurityLevel(
+                        scheme_alias=alias,
+                        level_alias=state_alias or live.name,
+                        level_id=live.id,
+                        level_name=live.name,
+                        replace_with=replace_with,
+                        project_keys=project_keys,
+                    )
+                )
+                if not replace_with:
+                    r.warnings.append(
+                        f"security_scheme {alias!r}: removing level {live.name!r} ({live.id}) "
+                        f"with no level_replacements entry. Apply deletes it only when no issue "
+                        f"uses it; otherwise the migration fails. Set "
+                        f"level_replacements[{live.name!r}] to a remaining level so issues move."
+                    )
+            else:
+                r.warnings.append(
+                    f"security_scheme {alias!r}: level {live.name!r} ({live.id}) is in Jira but "
+                    f"not in the schema. Re-run with --allow-delete to remove it. If issues use "
+                    f"it, set level_replacements[{live.name!r}] to a remaining level so they move "
+                    f"instead of blocking the delete."
                 )
         # Default-level drift on an existing scheme.
         _diff_security_default_level(r, want, actual, mapping)
@@ -1488,6 +1602,136 @@ def _diff_security_schemes(
                 r.changes.append(DeleteIssueSecurityScheme(alias=alias))
     else:
         _warn_orphans(r, "security_scheme", state.security_schemes, desired.security_schemes)
+
+
+def _security_level_replacement(replacements: Mapping[str, str], live: Any, state_alias: str | None) -> str:
+    """Remaining-level designation for a live level the schema dropped."""
+    if not replacements:
+        return ""
+    lowered = {key.lower(): value for key, value in replacements.items()}
+    for key in (state_alias, getattr(live, "name", ""), getattr(live, "id", "")):
+        if not key:
+            continue
+        if key in replacements:
+            return replacements[key]
+        found = lowered.get(key.lower())
+        if found:
+            return found
+    return ""
+
+
+def _resolve_declared_security_member(
+    member: Any,
+    member_params: dict[str, str] | None,
+    snapshot: Snapshot,
+) -> tuple[str, str, bool]:
+    """Return ``(canonical type, resolved parameter, resolved)``.
+
+    ``resolved`` is False when a user email or project-role name could not
+    be turned into the form reflection carries. Shrink must not remove live
+    members of that type in that case: the declared holder might be the
+    live one, and a wrong remove strips access the schema meant to keep.
+    """
+    from stint.schema.security import canonical_security_member_type
+
+    canonical = canonical_security_member_type(member.type) or member.type
+    value = member.value
+    if canonical == "user" and "@" in value:
+        resolved = (member_params or {}).get(value)
+        if not resolved:
+            return canonical, value, False
+        return canonical, resolved, True
+    if canonical == "projectRole" and value:
+        role_id = snapshot.project_roles.get(value) if snapshot.project_roles else None
+        if not role_id:
+            return canonical, value, False
+        return canonical, role_id, True
+    return canonical, value, True
+
+
+def _diff_security_level_members(
+    r: DiffResult,
+    *,
+    scheme_alias: str,
+    level_alias: str,
+    level_name: str,
+    declared: Any,
+    live: Any,
+    recorded: set[str],
+    allow_delete: bool,
+    member_params: dict[str, str] | None,
+    snapshot: Snapshot,
+) -> None:
+    """Add missing declared members; remove extra managed members.
+
+    Comparison is on ``(type, parameter)``, the pair Jira's "already exists"
+    dedupe keys on. A parameter-only match lets a ``projectRoles`` member
+    mask a declared user. Recorded ``member_values`` skip re-adds of a
+    member the op already sent (email → accountId), even when reflection
+    has not caught up.
+    """
+    from stint.schema.security import canonical_security_member_type
+
+    declared_keys: set[tuple[str, str]] = set()
+    unresolved_types: set[str] = set()
+    for member in declared:
+        canonical, parameter, resolved = _resolve_declared_security_member(member, member_params, snapshot)
+        if not resolved:
+            unresolved_types.add(canonical)
+            r.warnings.append(
+                f"security_scheme {scheme_alias!r}: level {level_name!r} member "
+                f"{canonical} {member.value!r} could not be resolved, so live {canonical} "
+                f"members are not removed (a wrong remove would strip the wrong holder)."
+            )
+        else:
+            declared_keys.add((canonical.lower(), parameter))
+        # Idempotency anchor: state stores the resolved parameter (or the
+        # canonical type name for parameterless holders).
+        recorded_token = parameter or canonical
+        if member.value in recorded or parameter in recorded or recorded_token in recorded:
+            continue
+        live_keys = {(m.parameter, (canonical_security_member_type(m.type) or m.type).lower()) for m in live}
+        if (parameter, canonical.lower()) in live_keys or (member.value, canonical.lower()) in live_keys:
+            continue
+        r.changes.append(
+            AddSecurityLevelMember(
+                scheme_alias=scheme_alias,
+                level_alias=level_alias,
+                member_type=canonical,
+                member_value=member.value,
+            )
+        )
+
+    for member in live:
+        canonical = canonical_security_member_type(member.type)
+        if canonical is None:
+            r.warnings.append(
+                f"security_scheme {scheme_alias!r}: level {level_name!r} member type "
+                f"{member.type!r} ({member.parameter!r}) is not declarable "
+                f"(custom-field holders and unknown types stay). Left in place."
+            )
+            continue
+        if (canonical.lower(), member.parameter) in declared_keys:
+            continue
+        if canonical in unresolved_types:
+            continue
+        if allow_delete:
+            r.changes.append(
+                RemoveSecurityLevelMember(
+                    scheme_alias=scheme_alias,
+                    level_alias=level_alias,
+                    member_type=canonical,
+                    member_value=member.parameter,
+                    member_id=member.id,
+                )
+            )
+        else:
+            shown = member.parameter or canonical
+            r.warnings.append(
+                f"security_scheme {scheme_alias!r}: level {level_name!r} member "
+                f"{canonical} {shown!r} is in Jira but not in the schema. "
+                f"Re-run with --allow-delete to remove it."
+            )
 
 
 def _diff_security_default_level(
@@ -1651,6 +1895,57 @@ def _resolve_grant_parameter(
 
 
 # ── Project role actors ──────────────────────────────────────────────
+def _live_role_by_name(snapshot: Snapshot) -> dict[str, tuple[str, str, str]]:
+    """casefold(name) -> (live name, id, description)."""
+    out: dict[str, tuple[str, str, str]] = {}
+    descriptions = getattr(snapshot, "project_role_descriptions", None) or {}
+    for name, role_id in (snapshot.project_roles or {}).items():
+        out[name.casefold()] = (name, role_id, descriptions.get(name, ""))
+    return out
+
+
+def _diff_role_objects(r: DiffResult, desired: DesiredSnapshot, snapshot: Snapshot, state: StateFile) -> None:
+    """Create or adopt declared roles. Never delete.
+
+    A role the schema drops stays in Jira. Deleting a role id that
+    permission grants, security members, and transition restricts still
+    store is a separate, more dangerous change.
+    """
+    live = _live_role_by_name(snapshot)
+    id_to_name = {role_id: name for name, role_id in (snapshot.project_roles or {}).items()}
+    descriptions = getattr(snapshot, "project_role_descriptions", None) or {}
+    for alias, want in desired.project_roles.items():
+        match = live.get(want.name.casefold())
+        if alias not in state.project_roles:
+            if match is None:
+                r.changes.append(CreateProjectRole(alias=alias, name=want.name, description=want.description))
+            else:
+                live_name, role_id, live_description = match
+                r.changes.append(AdoptProjectRole(alias=alias, name=live_name, role_id=role_id))
+                if want.description and want.description != live_description:
+                    r.changes.append(UpdateProjectRole(alias=alias, description=want.description))
+            continue
+        stored_id = state.project_roles[alias].id
+        live_name = id_to_name.get(stored_id)
+        if live_name is None:
+            r.warnings.append(
+                f"project_role {alias!r}: state references id {stored_id!r} but it is not in Jira "
+                "(out-of-band delete?). Role deletion is not auto-managed."
+            )
+            continue
+        name_change = want.name if live_name.casefold() != want.name.casefold() else None
+        live_description = descriptions.get(live_name, "")
+        desc_change = want.description if want.description and want.description != live_description else None
+        if name_change is not None or desc_change is not None:
+            r.changes.append(UpdateProjectRole(alias=alias, name=name_change, description=desc_change))
+    for alias in sorted(state.project_roles):
+        if alias not in desired.project_roles:
+            r.warnings.append(
+                f"project_role {alias!r} is in state but not in the schema. "
+                "Left in place: role deletion is not auto-managed."
+            )
+
+
 def _diff_project_roles(
     r: DiffResult,
     desired: DesiredSnapshot,

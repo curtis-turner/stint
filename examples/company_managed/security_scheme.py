@@ -87,9 +87,11 @@ test_text_field_cf = CustomField(
 
 # ── Security level members ──────────────────────────────────────────────
 # ``type="user"`` takes an email or raw accountId; emails are resolved at
-# apply time. ``type="group"`` takes a group name. The project lead is the
-# one account guaranteed to exist on this tenant, so the example uses it;
-# a real scheme would use groups or project roles for the intended audience.
+# apply time. ``type="group"`` takes a group name. ``type="projectRole"``
+# takes a role name. ``reporter`` / ``assignee`` / ``projectLead`` take no
+# name. The project lead is the one account guaranteed to exist on this
+# tenant, so the example uses it; a real scheme would use groups or project
+# roles for the intended audience.
 lead_member = SecurityLevelMember(
     id="user-project-lead",
     type="user",
@@ -114,7 +116,7 @@ reporter_level = SecurityLevel(
     id="level-reporter",
     name="Reporter Only",
     description="Only the reporter and internal staff can see this issue",
-    members=[lead_member],
+    members=[lead_member, SecurityLevelMember(type="reporter")],
 )
 
 # ── Security scheme ─────────────────────────────────────────────────────

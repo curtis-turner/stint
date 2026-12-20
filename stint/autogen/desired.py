@@ -120,8 +120,8 @@ class DesiredFieldConfigurationScheme:
 
 @dataclass(frozen=True)
 class DesiredSecurityLevelMember:
-    type: str  # "user" or "group"
-    value: str  # group name, user email, or raw accountId (holder.parameter)
+    type: str  # canonical holder type (user, group, projectRole, ...)
+    value: str  # declared parameter; "" for reporter/assignee/projectLead
 
 
 @dataclass(frozen=True)
@@ -141,6 +141,17 @@ class DesiredSecurityScheme:
     levels: tuple[DesiredSecurityLevel, ...]  # declaration order
     default_level: str | None  # level alias, or None
     project: str | None  # project key (alias) hint from Project.__security_scheme__
+    # removed level alias/name -> remaining level designation
+    level_replacements: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class DesiredRole:
+    """A declared ``Role``: the object, not the per-project actors."""
+
+    alias: str
+    name: str
+    description: str
 
 
 @dataclass(frozen=True)
@@ -305,6 +316,7 @@ class DesiredSnapshot:
         default_factory=dict,
     )
     security_schemes: dict[str, DesiredSecurityScheme] = field(default_factory=dict)
+    project_roles: dict[str, DesiredRole] = field(default_factory=dict)
     permission_schemes: dict[str, DesiredPermissionScheme] = field(default_factory=dict)
     workflows: dict[str, DesiredWorkflow] = field(default_factory=dict)
     workflow_schemes: dict[str, DesiredWorkflowScheme] = field(default_factory=dict)
@@ -348,6 +360,7 @@ class _Scope:
     workflow_schemes: frozenset[str]  # aliases
     automation_rules: frozenset[str]  # aliases
     automation_rule_schemes: frozenset[str]  # aliases
+    project_roles: frozenset[str]  # Role aliases
 
 
 def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
@@ -381,6 +394,7 @@ def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
             workflow_schemes=frozenset(reg.workflow_schemes),
             automation_rules=frozenset(reg.automation_rules),
             automation_rule_schemes=frozenset(reg.automation_rule_schemes),
+            project_roles=frozenset(reg.roles),
         )
     projects = {k: cls for k, cls in reg.projects.items() if cls.__module__ == project_module}
     it_classes = [it for cls in projects.values() for it in getattr(cls, "__issuetypes__", [])]
@@ -472,6 +486,10 @@ def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
     for alias in automation_rule_schemes:
         automation_rules.update(rule.alias for rule in reg.automation_rule_schemes[alias].rules)
     automation_rules |= {alias for alias, rule in reg.automation_rules.items() if _declared_in_module(rule)}
+    # Roles are tenant-global. A declaration in the schema module is in
+    # scope even when no project references the name yet (M5). A grant that
+    # merely mentions ProjectRole does not create a Role.
+    project_roles = {alias for alias, role in reg.roles.items() if _declared_in_module(role)}
     return _Scope(
         projects=projects,
         issuetypes=frozenset(getattr(it, "__alias__", "") for it in it_classes),
@@ -485,6 +503,7 @@ def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
         workflow_schemes=frozenset(workflow_schemes),
         automation_rules=frozenset(automation_rules),
         automation_rule_schemes=frozenset(automation_rule_schemes),
+        project_roles=frozenset(project_roles),
     )
 
 
@@ -632,6 +651,16 @@ def build_desired_snapshot(
             lead_role=getattr(proj_cls, "__lead_role__", None),
             roles=_desired_roles(getattr(proj_cls, "__roles__", None)),
         )
+    # ── Project roles (the object, not the actors) ───────────────────
+    for alias, role in reg.roles.items():
+        if alias not in scope.project_roles:
+            continue
+        desired.project_roles[alias] = DesiredRole(
+            alias=alias,
+            name=role.name,
+            description=role.description,
+        )
+
     # ── Security schemes ─────────────────────────────────────────────
     for alias, scheme in reg.security_schemes.items():
         if alias not in scope.security_schemes:
@@ -659,6 +688,7 @@ def build_desired_snapshot(
             ),
             default_level=scheme.default_level_designation,
             project=bound_project or scheme.project,
+            level_replacements=dict(scheme.level_replacements),
         )
 
     # ── Permission schemes ───────────────────────────────────────────

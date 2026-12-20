@@ -286,6 +286,59 @@ def _state_with_project(project_id="10010", key="TRK"):
 
 
 # ── Diff: project roles ──────────────────────────────────────────────
+def test_plan_time_grant_lockout_includes_unmanaged_project():
+    from stint.autogen.diff import RemovePermissionGrant
+    from stint.cli.cmd_revision import _unmanaged_grant_lockout_problems
+    from stint.lockout import missing_permissions
+    from stint.state.snapshot import (
+        PermissionGrantSnapshot,
+        PermissionSchemeSnapshot,
+        ProjectSnapshot,
+        RoleActorSnapshot,
+        ServerInfoSnapshot,
+        Snapshot,
+    )
+
+    snapshot = Snapshot(server_info=ServerInfoSnapshot(deployment_type="Cloud", version="1", base_url="https://x"))
+    snapshot.permission_schemes["20000"] = PermissionSchemeSnapshot(
+        id="20000",
+        name="Perm",
+        grants=(
+            PermissionGrantSnapshot(
+                id="g2",
+                permission="BROWSE_PROJECTS",
+                holder_type="user",
+                holder_parameter="acct-svc",
+            ),
+        ),
+    )
+    snapshot.projects["OTHER"] = ProjectSnapshot(
+        id="999",
+        key="OTHER",
+        name="Other",
+        permission_scheme_id="20000",
+        roles={"Viewers": (RoleActorSnapshot(id="a1", type="user", parameter="someone-else"),)},
+    )
+    problems = _unmanaged_grant_lockout_problems(
+        [
+            RemovePermissionGrant(
+                scheme_alias="perm",
+                permission="BROWSE_PROJECTS",
+                holder_type="user",
+                holder_parameter="acct-svc",
+            )
+        ],
+        snapshot=snapshot,
+        scheme_alias_by_id={"20000": "perm"},
+        evaluated_project_ids=set(),
+        account_id="acct-svc",
+        account_groups=(),
+        required=["BROWSE_PROJECTS"],
+        missing_permissions=missing_permissions,
+    )
+    assert problems == ["'OTHER' (not in this schema): would lose BROWSE_PROJECTS"]
+
+
 def test_role_diff_emits_adds_for_new_project():
     desired = _desired_with_roles(roles=(DesiredRoleActors("Administrators", (("user", "svc@example.com"),)),))
     state = StateFile(env="dev", jira_url=BASE)
@@ -647,6 +700,16 @@ def _stub_guard_facts(mock: respx.MockRouter, *, role_actors: dict[str, Sequence
         )
     mock.get(f"{CLOUD_ROOT}/project/10010/permissionscheme").mock(
         return_value=httpx.Response(200, json={"id": "20000", "name": "Perm"})
+    )
+    mock.get(f"{CLOUD_ROOT}/project/search").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "values": [{"id": "10010", "key": "TRK", "style": "classic"}],
+                "isLast": True,
+                "startAt": 0,
+            },
+        )
     )
     mock.get(f"{CLOUD_ROOT}/permissionscheme/20000").mock(
         return_value=httpx.Response(
@@ -1059,6 +1122,68 @@ async def test_remove_permission_grant_guard_refuses_lockout():
     assert not any(
         g["permission"] == "BROWSE_PROJECTS" and g["type"] == "user" for g in state.permission_schemes["perm"].grants
     )
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_remove_permission_grant_guard_refuses_unmanaged_project():
+    """A scheme bound to a project the schema does not manage is still a lockout.
+
+    State has no projects. The search finds OTHER on the same scheme, and
+    the account's only BROWSE grant is the one being removed.
+    """
+    mock = respx.mock
+    mock.get(f"{CLOUD_ROOT}/myself").mock(return_value=httpx.Response(200, json={"accountId": "acct-svc"}))
+    mock.get(f"{CLOUD_ROOT}/user").mock(return_value=httpx.Response(200, json={"groups": {"size": 0, "items": []}}))
+    mock.get(f"{CLOUD_ROOT}/project/search").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "values": [{"id": "999", "key": "OTHER", "style": "classic"}],
+                "isLast": True,
+                "startAt": 0,
+            },
+        )
+    )
+    mock.get(f"{CLOUD_ROOT}/project/999/permissionscheme").mock(
+        return_value=httpx.Response(200, json={"id": "20000", "name": "Perm"})
+    )
+    mock.get(f"{CLOUD_ROOT}/project/999").mock(
+        return_value=httpx.Response(200, json={"id": "999", "lead": {"accountId": "someone-else"}})
+    )
+    mock.get(f"{CLOUD_ROOT}/project/999/role").mock(return_value=httpx.Response(200, json={}))
+    mock.get(f"{CLOUD_ROOT}/permissionscheme/20000").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "20000",
+                "name": "Perm",
+                "permissions": [
+                    {"id": "g2", "permission": "BROWSE_PROJECTS", "holder": {"type": "user", "parameter": "acct-svc"}},
+                ],
+            },
+        )
+    )
+    delete = mock.delete(url__regex=r"/permissionscheme/20000/permission/g2").mock(return_value=httpx.Response(204))
+    engine = _engine()
+    state = StateFile(env="dev", jira_url=BASE)
+    state.permission_schemes["perm"] = PermissionSchemeMapping(id="20000")
+    from stint.exceptions import StintError
+
+    async with engine:
+        with pytest.raises(StintError, match="OTHER"):
+            await _run_in_ctx(
+                engine,
+                state,
+                lambda: op.remove_permission_grant(
+                    scheme_alias="perm",
+                    permission="BROWSE_PROJECTS",
+                    holder_type="user",
+                    holder_parameter="acct-svc",
+                    required_permissions=["BROWSE_PROJECTS"],
+                ),
+            )
+    assert len(delete.calls) == 0
 
 
 @pytest.mark.asyncio

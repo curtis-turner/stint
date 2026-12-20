@@ -365,25 +365,30 @@ async def _enforce_lockout_guard(
     Read-only: two cheap HTTP calls (myself, user groups) — everything else
     comes from the snapshot the diff already reflected.
     """
-    from stint.autogen.diff import RemovePermissionGrant, RemoveProjectRoleActor
+    from stint.autogen.diff import RemovePermissionGrant, RemoveProjectRoleActor, RemoveSecurityLevelMember
     from stint.cli.cmd_reflect import _build_auth
     from stint.engine import create_engine
     from stint.lockout import (
         DEFAULT_ROLE_GUARD_PERMISSIONS,
         DEFAULT_SCHEME_GUARD_PERMISSIONS,
+        account_sees_security_level,
         missing_permissions,
     )
+    from stint.schema.security import canonical_security_member_type
 
     removal_role_changes = [c for c in changes if isinstance(c, RemoveProjectRoleActor)]
     removal_grant_changes = [c for c in changes if isinstance(c, RemovePermissionGrant)]
-    if not removal_role_changes and not removal_grant_changes:
+    removal_member_changes = [c for c in changes if isinstance(c, RemoveSecurityLevelMember)]
+    if not removal_role_changes and not removal_grant_changes and not removal_member_changes:
         return 0
     if required_override:
         required = [p.strip() for p in required_override.split(",") if p.strip()]
     elif removal_grant_changes:
         required = list(DEFAULT_SCHEME_GUARD_PERMISSIONS)
-    else:
+    elif removal_role_changes:
         required = list(DEFAULT_ROLE_GUARD_PERMISSIONS)
+    else:
+        required = []
 
     auth_obj = _build_auth(auth, token_env, user_env)
     engine = create_engine(url, auth=auth_obj, dialect=dialect, verify_ssl=not no_verify_ssl)
@@ -397,12 +402,14 @@ async def _enforce_lockout_guard(
     # managed scheme alias a RemovePermissionGrant names.
     scheme_alias_by_id = {m.id: alias for alias, m in state_file.permission_schemes.items()}
     problems: list[str] = []
+    evaluated_project_ids: set[str] = set()
     project_aliases = sorted(set(state_file.projects) | {c.project_alias for c in removal_role_changes})
     for alias in project_aliases:
         project_key = state_file.projects[alias].key if alias in state_file.projects else alias
         proj_snap = snapshot.projects.get(project_key or alias)
         if proj_snap is None:
             continue
+        evaluated_project_ids.add(proj_snap.id)
         # Account's current role memberships in the project (names).
         account_roles = {
             role_name
@@ -457,13 +464,183 @@ async def _enforce_lockout_guard(
         )
         if missing:
             problems.append(f"{alias!r}: would lose {', '.join(missing)}")
+    if removal_grant_changes and required:
+        problems.extend(
+            _unmanaged_grant_lockout_problems(
+                removal_grant_changes,
+                snapshot=snapshot,
+                scheme_alias_by_id=scheme_alias_by_id,
+                evaluated_project_ids=evaluated_project_ids,
+                account_id=account_id,
+                account_groups=account_groups,
+                required=required,
+                missing_permissions=missing_permissions,
+            )
+        )
+    problems.extend(
+        _security_member_lockout_problems(
+            removal_member_changes,
+            snapshot=snapshot,
+            state_file=state_file,
+            account_id=account_id,
+            account_groups=account_groups,
+            account_sees_security_level=account_sees_security_level,
+            canonical_security_member_type=canonical_security_member_type,
+        )
+    )
     if problems:
-        print("ERROR: this plan would lock the authenticated account out of a project it manages:")
+        print("ERROR: this plan would lock the authenticated account out of a project:")
         for problem in problems:
             print(f"  - project {problem}")
         print("Re-run with --allow-lockout to force it.")
         return 1
     return 0
+
+
+def _unmanaged_grant_lockout_problems(
+    changes: list[Any],
+    *,
+    snapshot: Any,
+    scheme_alias_by_id: dict[str, str],
+    evaluated_project_ids: set[str],
+    account_id: str,
+    account_groups: Any,
+    required: list[str],
+    missing_permissions: Any,
+) -> list[str]:
+    """Permission-grant removals against projects the schema does not manage.
+
+    The snapshot already lists every reflected project and the scheme it
+    is bound to. A shared scheme's grant removal applies there too. The
+    managed-project loop has already evaluated ``evaluated_project_ids``.
+    """
+    affected_ids = {
+        scheme_id
+        for scheme_id, alias in scheme_alias_by_id.items()
+        if any(change.scheme_alias == alias for change in changes)
+    }
+    if not affected_ids:
+        return []
+    problems: list[str] = []
+    role_name_to_id = getattr(snapshot, "project_roles", None) or {}
+    for proj in snapshot.projects.values():
+        if proj.id in evaluated_project_ids:
+            continue
+        if not proj.permission_scheme_id or proj.permission_scheme_id not in affected_ids:
+            continue
+        scheme_alias = scheme_alias_by_id.get(proj.permission_scheme_id)
+        if scheme_alias is None:
+            continue
+        scheme_snap = snapshot.permission_schemes.get(proj.permission_scheme_id)
+        if scheme_snap is None:
+            continue
+        grant_map: dict[str, list[tuple[str, str]]] = {}
+        for grant in scheme_snap.grants:
+            grant_map.setdefault(grant.permission, []).append((grant.holder_type, grant.holder_parameter))
+        for change in changes:
+            if change.scheme_alias != scheme_alias:
+                continue
+            holders = grant_map.get(change.permission, [])
+            grant_map[change.permission] = [
+                (holder_type, parameter)
+                for holder_type, parameter in holders
+                if (holder_type, parameter) != (change.holder_type, change.holder_parameter)
+            ]
+        account_roles = {
+            role_name
+            for role_name, actors in (proj.roles or {}).items()
+            if any(actor.type == "user" and actor.parameter == account_id for actor in actors)
+        }
+        missing = missing_permissions(
+            required,
+            grant_map,
+            account_id=account_id,
+            account_role_names=account_roles,
+            account_groups=account_groups,
+            project_lead_id=None,
+            role_name_to_id=role_name_to_id,
+        )
+        if missing:
+            problems.append(f"{proj.key!r} (not in this schema): would lose {', '.join(missing)}")
+    return problems
+
+
+def _security_member_lockout_problems(
+    changes: list[Any],
+    *,
+    snapshot: Any,
+    state_file: Any,
+    account_id: str,
+    account_groups: Any,
+    account_sees_security_level: Any,
+    canonical_security_member_type: Any,
+) -> list[str]:
+    """Plan-time: a member removal must not hide a level from the account.
+
+    Uses the snapshot the diff already reflected. Project lead is not on
+    the snapshot as an accountId, so a level whose only remaining match is
+    ``projectLead`` does not count as retention here. That false refusal is
+    the conservative direction; ``--allow-lockout`` is the escape, and the
+    op-time guard re-checks with the lead's accountId.
+    """
+    if not changes:
+        return []
+    by_level: dict[tuple[str, str], list[Any]] = {}
+    for change in changes:
+        by_level.setdefault((change.scheme_alias, change.level_id or change.level_alias), []).append(change)
+    problems: list[str] = []
+    role_name_to_id = getattr(snapshot, "project_roles", None) or {}
+    for (scheme_alias, _level_key), grouped in by_level.items():
+        mapping = state_file.security_schemes.get(scheme_alias)
+        scheme_snap = snapshot.security_schemes.get(mapping.id) if mapping is not None else None
+        if scheme_snap is None:
+            continue
+        level = next(
+            (lv for lv in scheme_snap.levels if lv.id == grouped[0].level_id or lv.name == grouped[0].level_alias),
+            None,
+        )
+        if level is None:
+            continue
+        removed = {
+            (
+                (canonical_security_member_type(change.member_type) or change.member_type).lower(),
+                change.member_value or "",
+            )
+            for change in grouped
+        }
+        current = [(member.type, member.parameter or "") for member in level.members]
+        surviving = [
+            pair
+            for pair in current
+            if ((canonical_security_member_type(pair[0]) or pair[0]).lower(), pair[1]) not in removed
+        ]
+        bound = [proj for proj in snapshot.projects.values() if proj.issue_security_scheme_id == scheme_snap.id]
+        contexts: list[tuple[str, set[str]]] = []
+        if bound:
+            for proj in bound:
+                roles = {
+                    role_name
+                    for role_name, actors in (proj.roles or {}).items()
+                    if any(actor.type == "user" and actor.parameter == account_id for actor in actors)
+                }
+                contexts.append((proj.key or proj.id, roles))
+        else:
+            contexts.append(("(unbound)", set()))
+        for label, roles in contexts:
+            facts = dict(
+                account_id=account_id,
+                account_role_names=roles,
+                account_groups=account_groups,
+                project_lead_id=None,
+                role_name_to_id=role_name_to_id,
+            )
+            before = account_sees_security_level(current, **facts)
+            after = account_sees_security_level(surviving, **facts)
+            if before and not after:
+                problems.append(
+                    f"{label}: would lose visibility of security level {level.name!r} on scheme {scheme_alias!r}"
+                )
+    return problems
 
 
 def _pending_migrations(mig_dir: Path, applied_revision: str | None) -> list:

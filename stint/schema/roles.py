@@ -19,7 +19,10 @@ data-plane user fields use; group names pass through unchanged.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from stint.exceptions import RegistryError
+from stint.registry import registry
 
 
 @dataclass(frozen=True)
@@ -54,3 +57,36 @@ class Group:
 
 
 Actor = User | Group
+
+
+@dataclass
+class Role:
+    """A tenant-global project role stint creates or adopts.
+
+    This is not ``ProjectRole``. A grant, a security-level member, or a
+    ``__roles__`` entry that names a role does not create it. A typo in a
+    grant must not stand up a role every project on the site can use.
+
+    Declare the role explicitly. If a role with that name already exists
+    (Jira seeds ``Administrators``), apply adopts it and records the id.
+    Create adds no default actors. Membership stays on ``__roles__``, per
+    project. Deletion is not emitted.
+
+    An empty ``description`` means "do not manage the description", so
+    adopting a seeded role does not clear the text Jira already has.
+    """
+
+    alias: str
+    name: str = ""
+    description: str = ""
+    _declared_module: str = field(default="", repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not self.alias or not self.alias.strip():
+            raise RegistryError("Role declaration requires a non-empty alias")
+        self.alias = self.alias.strip()
+        self.name = (self.name or self.alias).strip()
+        if not self.name:
+            raise RegistryError(f"Role {self.alias!r} requires a non-empty name")
+        self.description = self.description.strip()
+        registry.register_role(self)

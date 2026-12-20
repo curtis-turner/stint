@@ -18,6 +18,7 @@ from stint import PATAuth, StateFile, create_engine, op
 from stint.engine import Engine
 from stint.exceptions import ConfigurationError
 from stint.migrations.context import MigrationContext, reset_context, set_context
+from stint.migrations.exceptions import MigrationError
 from stint.state.file import (
     CustomFieldMapping,
     ProjectMapping,
@@ -1334,6 +1335,215 @@ async def test_add_issue_security_level_member_email_rerun_is_idempotent():
     assert returned == "5b10ac8b86e24b0016d46e0f"
     assert len(user_search.calls) == 1  # resolved, then recognized in state
     assert len(put.calls) == 0  # no duplicate add sent
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_remove_issue_security_level_moves_issues_and_polls():
+    """replace_with is Jira's replaceWith. The delete is async (303 + task)."""
+    delete = respx.delete(url__regex=r".*/issuesecurityschemes/sc-9/level/10022.*").mock(
+        return_value=httpx.Response(
+            303,
+            headers={"Location": f"{CLOUD_ROOT}/task/77"},
+            json={"status": "ENQUEUED"},
+        )
+    )
+    respx.get(f"{CLOUD_ROOT}/task/77").mock(return_value=httpx.Response(200, json={"status": "COMPLETE"}))
+    state = StateFile(env="dev", jira_url=BASE)
+    from stint.state.file import SecuritySchemeMapping
+
+    state.security_schemes["bug_security"] = SecuritySchemeMapping(
+        id="sc-9",
+        level_ids={"level-public": "10021", "level-legacy": "10022"},
+        default_level_id="10021",
+        member_values={"level-legacy": ["jira-admins"]},
+    )
+    engine = _cloud_engine()
+    try:
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.remove_issue_security_level(
+                scheme_alias="bug_security",
+                level_alias="level-legacy",
+                level_id="10022",
+                level_name="Legacy",
+                replace_with="level-public",
+            ),
+        )
+    finally:
+        await engine.close()
+    assert "replaceWith=10021" in str(delete.calls[0].request.url)
+    mapping = state.security_schemes["bug_security"]
+    assert "level-legacy" not in mapping.level_ids
+    assert "level-legacy" not in mapping.member_values
+    assert mapping.level_ids["level-public"] == "10021"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_remove_issue_security_level_refuses_when_issues_remain():
+    """No replacement and a live issue: do not DELETE. The error names the declaration."""
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(
+        return_value=httpx.Response(200, json={"issues": [{"id": "1", "key": "SEC-1"}]})
+    )
+    delete = respx.delete(url__regex=r".*/issuesecurityschemes/sc-9/level/10022.*").mock(
+        return_value=httpx.Response(204)
+    )
+    state = StateFile(env="dev", jira_url=BASE)
+    from stint.state.file import SecuritySchemeMapping
+
+    state.security_schemes["bug_security"] = SecuritySchemeMapping(
+        id="sc-9",
+        level_ids={"level-legacy": "10022"},
+    )
+    engine = _cloud_engine()
+    try:
+        with pytest.raises(MigrationError, match="level_replacements"):
+            await _run_in_ctx(
+                engine,
+                state,
+                lambda: op.remove_issue_security_level(
+                    scheme_alias="bug_security",
+                    level_alias="level-legacy",
+                    level_id="10022",
+                    level_name="Legacy",
+                    project_keys=("SEC",),
+                ),
+            )
+    finally:
+        await engine.close()
+    assert len(delete.calls) == 0
+    assert "level-legacy" in state.security_schemes["bug_security"].level_ids
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_remove_issue_security_level_member_drops_state():
+    respx.delete(f"{CLOUD_ROOT}/issuesecurityschemes/sc-9/level/10022/member/m-2").mock(
+        return_value=httpx.Response(204)
+    )
+    state = StateFile(env="dev", jira_url=BASE)
+    from stint.state.file import SecuritySchemeMapping
+
+    state.security_schemes["bug_security"] = SecuritySchemeMapping(
+        id="sc-9",
+        level_ids={"level-internal": "10022"},
+        member_values={"level-internal": ["jira-admins", "security-ops"]},
+    )
+    engine = _cloud_engine()
+    try:
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.remove_issue_security_level_member(
+                scheme_alias="bug_security",
+                level_alias="level-internal",
+                member_type="group",
+                member_value="security-ops",
+                member_id="m-2",
+                allow_lockout=True,
+            ),
+        )
+    finally:
+        await engine.close()
+    assert state.security_schemes["bug_security"].member_values["level-internal"] == ["jira-admins"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_remove_security_member_refuses_self_lockout():
+    """Dropping the account's only membership on the level is a lockout."""
+    respx.get(f"{CLOUD_ROOT}/project/search").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0})
+    )
+    respx.get(f"{CLOUD_ROOT}/myself").mock(return_value=httpx.Response(200, json={"accountId": "acct-me"}))
+    respx.get(f"{CLOUD_ROOT}/user").mock(
+        return_value=httpx.Response(200, json={"groups": {"items": [{"name": "other"}]}})
+    )
+    respx.get(f"{CLOUD_ROOT}/issuesecurityschemes/level/member").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "isLast": True,
+                "values": [{"id": "m-me", "holder": {"type": "user", "parameter": "acct-me"}}],
+            },
+        )
+    )
+    delete = respx.delete(url__regex=r".*/member/m-me").mock(return_value=httpx.Response(204))
+    state = StateFile(env="dev", jira_url=BASE)
+    from stint.state.file import SecuritySchemeMapping
+
+    state.security_schemes["bug_security"] = SecuritySchemeMapping(
+        id="sc-9",
+        level_ids={"level-internal": "10022"},
+        member_values={"level-internal": ["acct-me"]},
+    )
+    engine = _cloud_engine()
+    try:
+        with pytest.raises(MigrationError, match="allow_lockout"):
+            await _run_in_ctx(
+                engine,
+                state,
+                lambda: op.remove_issue_security_level_member(
+                    scheme_alias="bug_security",
+                    level_alias="level-internal",
+                    member_type="user",
+                    member_value="acct-me",
+                    member_id="m-me",
+                ),
+            )
+    finally:
+        await engine.close()
+    assert len(delete.calls) == 0
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_create_project_role_records_id_and_sends_no_actors():
+    created = respx.post(f"{CLOUD_ROOT}/role").mock(
+        return_value=httpx.Response(200, json={"id": "10360", "name": "Service Desk"})
+    )
+    state = StateFile(env="dev", jira_url=BASE)
+    engine = _cloud_engine()
+    try:
+        role_id = await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.create_project_role(alias="service_desk", name="Service Desk", description="Agents"),
+        )
+    finally:
+        await engine.close()
+    assert role_id == "10360"
+    assert state.project_roles["service_desk"].id == "10360"
+    assert _sent_json(created.calls[0]) == {"name": "Service Desk", "description": "Agents"}
+    assert "actors" not in _sent_json(created.calls[0])
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_create_project_role_adopts_on_conflict():
+    respx.post(f"{CLOUD_ROOT}/role").mock(
+        return_value=httpx.Response(409, json={"errorMessages": ["A project role with that name already exists."]})
+    )
+    respx.get(f"{CLOUD_ROOT}/role").mock(
+        return_value=httpx.Response(
+            200,
+            json={"values": [{"id": "10002", "name": "Administrators"}], "isLast": True, "startAt": 0},
+        )
+    )
+    state = StateFile(env="dev", jira_url=BASE)
+    engine = _cloud_engine()
+    try:
+        role_id = await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.create_project_role(alias="admins", name="Administrators"),
+        )
+    finally:
+        await engine.close()
+    assert role_id == "10002"
+    assert state.project_roles["admins"].id == "10002"
 
 
 @pytest.mark.asyncio

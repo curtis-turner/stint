@@ -12,7 +12,9 @@ Fields mirror the reflected snapshots one-to-one so declarations read like
 the reflection payload (see ``examples/company_managed/security_scheme.py``):
 ``SecurityLevel.id``/``name`` double as the member-facing designation used in
 ``SecurityScheme.default_level``, and ``SecurityLevelMember.name`` carries
-the group name or user email/accountId (Jira's ``holder.parameter``).
+the holder parameter (group name, user email/accountId, project role name,
+application key). Parameterless holders (``reporter``, ``assignee``,
+``projectLead``) leave ``name`` empty.
 """
 
 from __future__ import annotations
@@ -23,20 +25,64 @@ from typing import Any
 from stint.exceptions import RegistryError
 from stint.registry import registry
 
+# Canonical ``holder.type`` strings. Reads come back as PermissionHolder
+# types (``projectRole``, not the security-member bean's ``projectrole``
+# example). Writes send this same set so a reflected member matches the
+# declaration without a case-churn add/remove.
+_CANONICAL_MEMBER_TYPES: dict[str, str] = {
+    "user": "user",
+    "group": "group",
+    "projectrole": "projectRole",
+    "applicationrole": "applicationRole",
+    "reporter": "reporter",
+    "assignee": "assignee",
+    "projectlead": "projectLead",
+}
+
+# Holders whose parameter may be empty. ``applicationRole`` with no name
+# means any logged-in user, matching permission-scheme grants.
+_OPTIONAL_PARAMETER_TYPES: frozenset[str] = frozenset({"applicationRole", "reporter", "assignee", "projectLead"})
+
+MANAGED_SECURITY_MEMBER_TYPES: frozenset[str] = frozenset(_CANONICAL_MEMBER_TYPES.values())
+
+
+def canonical_security_member_type(raw: str) -> str | None:
+    """Map a declared or reflected holder type to the canonical form.
+
+    Returns None for types the schema cannot round-trip (``groupCustomField``,
+    ``userCustomField``, ``anyone``, and anything else). Those stay unmanaged:
+    shrink never removes a holder the next revision could not put back.
+    """
+    return _CANONICAL_MEMBER_TYPES.get(raw.strip().lower())
+
+
+def security_member_requires_value(member_type: str) -> bool:
+    """Whether ``name`` must be non-empty for this canonical type."""
+    canonical = canonical_security_member_type(member_type) or member_type
+    return canonical not in _OPTIONAL_PARAMETER_TYPES
+
 
 @dataclass
 class SecurityLevelMember:
-    """One holder of a security level: a user or a group.
+    """One holder of a security level.
 
-    ``name`` is the *parameter* Jira resolves: a group name (``type="group"``)
-    or an email / raw accountId (``type="user"``). Emails are resolved to
-    accountIds at apply time via the user-search API. ``id`` is an optional
-    declared designation only — Jira assigns its own member ids.
+    ``type`` is a Jira holder type the schema can round-trip:
+
+    - ``user`` — email or raw accountId (emails resolve at apply time)
+    - ``group`` — group name
+    - ``projectRole`` — project role *name* (resolved to the role id at apply)
+    - ``applicationRole`` — application key, or empty for any logged-in user
+    - ``reporter`` / ``assignee`` / ``projectLead`` — no parameter
+
+    ``name`` is the declared parameter. ``id`` is an optional designation
+    only — Jira assigns member ids. Custom-field holders (``groupCustomField``,
+    ``userCustomField``) are not declarable; live ones are reported and left
+    in place.
     """
 
     id: str = ""
-    type: str = "group"  # "user" or "group"
-    name: str = ""  # group name, user email, or raw accountId
+    type: str = "group"
+    name: str = ""
 
     def __post_init__(self) -> None:
         # dataclasses-generated __init__ calls this; _declaring_module walks
@@ -44,9 +90,19 @@ class SecurityLevelMember:
         # the user module (M5 pattern). Levels only need the member values;
         # members do not register individually.
         self.name = self.name.strip()
-        if self.type not in ("user", "group"):
+        canonical = canonical_security_member_type(self.type)
+        if canonical is None:
             raise RegistryError(
-                f"SecurityLevelMember {self.name!r}: unknown type {self.type!r}; expected 'user' or 'group'"
+                f"SecurityLevelMember {self.name!r}: unknown type {self.type!r}; "
+                f"expected one of {', '.join(sorted(MANAGED_SECURITY_MEMBER_TYPES))}. "
+                f"Custom-field holders (groupCustomField, userCustomField) are not "
+                f"declarable and are left in place on apply."
+            )
+        self.type = canonical
+        if security_member_requires_value(canonical) and not self.name:
+            raise RegistryError(
+                f"SecurityLevelMember type {canonical!r} requires a name "
+                f"(group name, user email/accountId, or project role name)"
             )
 
 
@@ -83,9 +139,11 @@ class SecurityScheme:
       ``Project.__security_scheme__``; a ``project`` value that no declared
       Project (by key) references emits a revision diff warning.
 
-    Auto-generated write ops: create/delete scheme with levels, update
-    header, add level, add member, associate to project. Level deletion and
-    member removal destructive calls are not yet auto-managed (see diff).
+    Auto-generated write ops: create/delete scheme, update header, add/update
+    level, add/remove member, associate to project. Level and member removals
+    are destructive and emit only with ``--allow-delete``. A level that
+    issues still use is not deleted unless ``level_replacements`` names the
+    level those issues move to (Jira's ``replaceWith``).
     """
 
     alias: str
@@ -94,6 +152,10 @@ class SecurityScheme:
     levels: list[SecurityLevel] = field(default_factory=list)
     default_level: str | None = None  # a level's id or name
     project: str | None = None  # project key hint (non-authoritative)
+    # Removed level (alias or name) -> remaining level (alias or name).
+    # The value is stored as the remaining level's designation so apply can
+    # resolve it through state after that level exists.
+    level_replacements: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.alias:
@@ -109,6 +171,34 @@ class SecurityScheme:
                     f"(id and name must uniquely identify a level within the scheme)"
                 )
             seen.add(designation)
+            member_keys: set[tuple[str, str]] = set()
+            for member in level.members:
+                key = (member.type, member.name)
+                if key in member_keys:
+                    raise RegistryError(
+                        f"SecurityScheme {self.alias!r}: level {level.name!r} declares "
+                        f"{member.type} {member.name!r} twice"
+                    )
+                member_keys.add(key)
+        replacements: dict[str, str] = {}
+        for raw_key, raw_value in self.level_replacements.items():
+            key = raw_key.strip()
+            if not key:
+                raise RegistryError(f"SecurityScheme {self.alias!r}: level_replacements has an empty key")
+            if _resolve_level_designation(key, self.levels) is not None:
+                raise RegistryError(
+                    f"SecurityScheme {self.alias!r}: level_replacements key {key!r} names a "
+                    f"level still in the scheme. Replacements are for levels being removed."
+                )
+            target = _resolve_level_designation(raw_value, self.levels)
+            if target is None:
+                raise RegistryError(
+                    f"SecurityScheme {self.alias!r}: level_replacements[{key!r}] = {raw_value!r} "
+                    f"matches no remaining SecurityLevel (looked for a level id or name among: "
+                    f"{sorted((lv.id or lv.name) for lv in self.levels)})"
+                )
+            replacements[key] = target.id or target.name
+        self.level_replacements = replacements
         if self.default_level is not None and not _resolve_level_designation(self.default_level, self.levels):
             raise RegistryError(
                 f"SecurityScheme {self.alias!r}: default_level {self.default_level!r} matches no "

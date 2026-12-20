@@ -69,7 +69,7 @@ _ReflectedTenant: TypeAlias = tuple[
     dict[str, FieldConfigurationSchemeSnapshot],
     dict[str, SecuritySchemeSnapshot],
     dict[str, PermissionSchemeSnapshot],
-    dict[str, str],
+    tuple[dict[str, str], dict[str, str]],
     tuple[dict[str, StatusSnapshot], dict[str, WorkflowSnapshot]],
     dict[str, WorkflowSchemeSnapshot],
 ]
@@ -300,11 +300,12 @@ class JiraCloudDialect(AutomationRuleClient):
             fcs,
             security_schemes,
             permission_schemes,
-            project_roles,
+            role_bundle,
             statuses_and_workflows,
             workflow_schemes,
         ) = gathered
         statuses, workflows = statuses_and_workflows
+        project_roles, project_role_descriptions = role_bundle
         # Automation rules reflect only when the schema declares any: the
         # rule-management API lives on another host and costs one GET per
         # rule, and a schema without rules never reads them (undeclared
@@ -326,6 +327,7 @@ class JiraCloudDialect(AutomationRuleClient):
             security_schemes=security_schemes,
             permission_schemes=permission_schemes,
             project_roles=project_roles,
+            project_role_descriptions=project_role_descriptions,
             statuses=statuses,
             workflows=workflows,
             workflow_schemes=workflow_schemes,
@@ -546,7 +548,6 @@ class JiraCloudDialect(AutomationRuleClient):
                     out[str(pid)] = str(scheme_id)
         return out
 
-    # ── Screens ──────────────────────────────────────────────────────
     async def _reflect_project_issue_security_bindings(
         self,
         project_ids: list[str],
@@ -570,6 +571,51 @@ class JiraCloudDialect(AutomationRuleClient):
                 if scheme_id is not None and project_id is not None:
                     out[str(project_id)] = str(scheme_id)
         return out
+
+    async def project_security_scheme_bindings(self, project_ids: list[str]) -> dict[str, str]:
+        """project id → issue-security-scheme id for the projects that have one."""
+        return await self._reflect_project_issue_security_bindings(project_ids)
+
+    async def list_company_managed_projects(self) -> list[tuple[str, str]]:
+        """``(id, key)`` for classic projects.
+
+        Team-managed projects are skipped. Classic permission schemes and
+        issue-security schemes are not their access model, and a lockout
+        check against them would compare the wrong objects.
+        """
+        found: list[tuple[str, str]] = []
+        async for entry in common.paginate(self.client, f"{self.api_root}/project/search"):
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("style", "classic")) == "next-gen":
+                continue
+            project_id = str(entry.get("id", ""))
+            key = str(entry.get("key", ""))
+            if project_id and key:
+                found.append((project_id, key))
+        return found
+
+    async def projects_using_permission_scheme(self, scheme_id: str) -> list[tuple[str, str]]:
+        """``(project_id, key)`` for classic projects bound to this permission scheme.
+
+        There is no bulk "projects for scheme" endpoint, so this is a project
+        search plus one scheme GET per classic project. Lockout checks call
+        it: a grant removal applies to every bound project, including ones
+        the schema does not manage.
+        """
+        projects = await self.list_company_managed_projects()
+        if not projects:
+            return []
+        bindings = await self._reflect_project_permission_scheme_bindings([pid for pid, _ in projects])
+        return [(pid, key) for pid, key in projects if bindings.get(pid) == scheme_id]
+
+    async def projects_using_security_scheme(self, scheme_id: str) -> list[tuple[str, str]]:
+        """``(project_id, key)`` for classic projects bound to this issue security scheme."""
+        projects = await self.list_company_managed_projects()
+        if not projects:
+            return []
+        bindings = await self.project_security_scheme_bindings([pid for pid, _ in projects])
+        return [(pid, key) for pid, key in projects if bindings.get(pid) == scheme_id]
 
     async def _reflect_project_permission_scheme_bindings(
         self,
@@ -653,25 +699,29 @@ class JiraCloudDialect(AutomationRuleClient):
             result[scheme.id] = scheme
         return result
 
-    async def _reflect_global_project_roles(self) -> dict[str, str]:
-        """Global project-role name → id map (``GET /rest/api/3/role``).
+    async def _reflect_global_project_roles(self) -> tuple[dict[str, str], dict[str, str]]:
+        """Global project-role name → id, and name → description.
 
-        Used to compare permission-scheme grants whose holder is a
-        projectRole: Jira's holder parameter is the role id while
-        declarations name the role. Returns an empty map when the endpoint
-        is unavailable (older/oddball tenants), which degrades grant-holder
+        ``GET /rest/api/3/role``. Used to compare permission-scheme grants
+        whose holder is a projectRole, and to adopt or create declared
+        ``Role`` objects. Returns empty maps when the endpoint is
+        unavailable (older/oddball tenants), which degrades grant-holder
         comparison to "cannot verify role holders" instead of inventing
         drift.
         """
-        out: dict[str, str] = {}
+        names: dict[str, str] = {}
+        descriptions: dict[str, str] = {}
         try:
             async for entry in common.paginate(self.client, f"{self.api_root}/role"):
+                if not isinstance(entry, dict):
+                    continue
                 name, role_id = common.parse_global_role(entry)
                 if name and role_id:
-                    out[name] = role_id
+                    names[name] = role_id
+                    descriptions[name] = str(entry.get("description") or "")
         except NotFoundError:
-            return {}
-        return out
+            return {}, {}
+        return names, descriptions
 
     async def _reflect_workflows(
         self,
@@ -2505,6 +2555,44 @@ class JiraCloudDialect(AutomationRuleClient):
             )
         return {str(name): str(url).rstrip("/").rsplit("/", 1)[-1] for name, url in roles.items()}
 
+    async def create_project_role(self, *, name: str, description: str = "") -> str:
+        """Create a project role with no default actors.
+
+        ``POST /rest/api/3/role``. A 409 (or a 400 that says the name
+        already exists) adopts the existing role instead of failing.
+        """
+        try:
+            result = await self.client.post_json(
+                f"{self.api_root}/role",
+                json={"name": name, "description": description},
+            )
+        except TransportError as exc:
+            # 409 is the documented name conflict. Some tenants answer 400
+            # with an "already exists" body for the same case. Adopt that
+            # role instead of failing the migration. Anything else is a
+            # real rejection and must surface.
+            body = f"{exc} {(exc.body or '')}".lower()
+            if exc.status_code != 409 and not (exc.status_code == 400 and "exist" in body):
+                raise
+            self._global_roles_cache = None
+            return await self.get_global_role_id(name)
+        self._global_roles_cache = None
+        return _expect_id(result, f"POST {self.api_root}/role")
+
+    async def update_project_role(self, role_id: str, *, name: str, description: str) -> None:
+        """Replace a role's name and description. The PUT requires both."""
+        await self.client.put_json(
+            f"{self.api_root}/role/{role_id}",
+            json={"name": name, "description": description},
+        )
+
+    async def get_project_role(self, role_id: str) -> tuple[str, str]:
+        """``(name, description)`` for one role. Used to fill a partial update."""
+        payload = await self.client.get_json(f"{self.api_root}/role/{role_id}")
+        if not isinstance(payload, dict):
+            raise ReflectionError(f"GET /role/{role_id} returned {type(payload).__name__}")
+        return str(payload.get("name", "")), str(payload.get("description") or "")
+
     async def get_global_role_id(self, name: str) -> str:
         """Resolve a project role name to its id via the global ``GET /role``
         listing (cached). Role ids are tenant-global, so a permission-scheme
@@ -3151,20 +3239,22 @@ class JiraCloudDialect(AutomationRuleClient):
         member_type: str,  # "user" or "group"
         member_id_or_name: str,  # accountId for user, group name for group
     ) -> None:
-        """Add a user or group as a member of a security level.
+        """Add one holder to a security level.
+
+        ``member_type`` is a canonical holder type (``user``, ``group``,
+        ``projectRole``, ``applicationRole``, ``reporter``, ``assignee``,
+        ``projectLead``). ``member_id_or_name`` is the resolved parameter
+        (accountId, group name, role id, application key) and is omitted
+        for parameterless holders.
 
         **Permissions required:** Administer Jira global permission.
 
         **OAuth scopes:** `manage:jira-configuration`
         """
-        if member_type == "user":
-            # Add user by accountId
-            body = {"members": [{"parameter": member_id_or_name, "type": "user"}]}
-        elif member_type == "group":
-            # Add group by group name
-            body = {"members": [{"parameter": member_id_or_name, "type": "group"}]}
-        else:
-            raise ValueError(f"Invalid member_type: {member_type!r}. Expected 'user' or 'group'.")
+        entry: dict[str, str] = {"type": member_type}
+        if member_id_or_name:
+            entry["parameter"] = member_id_or_name
+        body = {"members": [entry]}
         try:
             await self.client.put_json(
                 f"{self.api_root}/issuesecurityschemes/{scheme_id}/level/{level_id}/member",
@@ -3190,11 +3280,94 @@ class JiraCloudDialect(AutomationRuleClient):
     ) -> None:
         """Remove a member from a security level.
 
+        A 404 (member already gone) is a no-op so a re-run after a crash
+        between the DELETE and the state persist does not abort.
+
         **Permissions required:** Administer Jira global permission.
         """
-        await self.client.delete(
-            f"{self.api_root}/issuesecurityschemes/{scheme_id}/level/{level_id}/member/{member_id}"
+        try:
+            await self.client.delete(
+                f"{self.api_root}/issuesecurityschemes/{scheme_id}/level/{level_id}/member/{member_id}"
+            )
+        except NotFoundError:
+            return
+
+    async def get_issue_security_level_members(
+        self, scheme_id: str, level_id: str
+    ) -> list[SecurityLevelMemberSnapshot]:
+        """Live members of one level, including ids the delete endpoint needs."""
+        found = await self._reflect_issue_security_level_members(scheme_id, level_id)
+        return list(found.values())
+
+    async def update_issue_security_level(
+        self,
+        scheme_id: str,
+        level_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> None:
+        """Rename or redescribe a level. An empty body is not sent (Jira 400s)."""
+        body: dict[str, Any] = {}
+        if name is not None:
+            body["name"] = name
+        if description is not None:
+            body["description"] = description
+        if not body:
+            return
+        await self.client.put_json(
+            f"{self.api_root}/issuesecurityschemes/{scheme_id}/level/{level_id}",
+            json=body,
         )
+
+    async def delete_issue_security_level(
+        self,
+        scheme_id: str,
+        level_id: str,
+        *,
+        replace_with: str | None = None,
+    ) -> dict[str, Any]:
+        """Delete a level. Async: 303 with a task bean.
+
+        ``replace_with`` is another level's id (Jira's ``replaceWith`` query
+        parameter). Issues on the deleted level move there. A 404 means the
+        level is already gone.
+
+        **Permissions required:** Administer Jira global permission.
+        """
+        params: dict[str, str] = {}
+        if replace_with:
+            params["replaceWith"] = replace_with
+        try:
+            result = await self.client.delete_for_task(
+                f"{self.api_root}/issuesecurityschemes/{scheme_id}/level/{level_id}",
+                params=params or None,
+            )
+        except NotFoundError:
+            return {}
+        return result if isinstance(result, dict) else {}
+
+    async def security_level_has_issues(
+        self,
+        *,
+        level_name: str,
+        project_keys: tuple[str, ...] = (),
+    ) -> bool:
+        """Whether any issue currently carries this security level.
+
+        JQL ``level`` matches by name. Project keys scope the search to
+        projects bound to the scheme so a same-named level elsewhere does
+        not block the delete. With no keys the search is unscoped: refusing
+        a delete we cannot prove is unused is the safe direction.
+        """
+        quoted = level_name.replace("\\", "\\\\").replace('"', '\\"')
+        jql = f'level = "{quoted}"'
+        if project_keys:
+            keys = ", ".join(f'"{key}"' for key in project_keys)
+            jql = f"project in ({keys}) AND {jql}"
+        async for _issue in self.search(jql=jql, fields=["id"], page_size=1):
+            return True
+        return False
 
     async def add_issue_security_levels(
         self,
@@ -3244,14 +3417,11 @@ class JiraCloudDialect(AutomationRuleClient):
     async def resolve_security_level_member(self, *, member_type: str, member_value: str) -> str:
         """Normalize a declared member to Jira's ``holder.parameter`` form.
 
-        Groups pass through as group names. Users pass through unless the
-        declared value carries ``@`` (an email), which resolves through the
-        user-search API to an accountId — reusing ``resolve_lead``'s
-        search + disambiguation, which needs "Browse users and groups".
+        Users (emails) and project roles (names) resolve the same way
+        permission-scheme holders do. Groups, application keys, and
+        parameterless holders pass through.
         """
-        if member_type == "user":
-            return await self.resolve_lead(member_value)
-        return member_value
+        return await self.resolve_permission_holder(member_type, member_value)
 
     # ── Permission schemes ───────────────────────────────────────────
 
