@@ -469,6 +469,31 @@ async def test_reflect_uses_v2_schemes_and_project_bindings():
     assert not any("fieldconfiguration" in str(call.request.url) for call in respx.calls)
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_v2_reflect_records_unassociated_fields_as_hidden():
+    """A field the scheme did not associate is a hide. The snapshot has to
+    say so, or a UI hide never reaches the diff."""
+    _stub_probe(
+        respx.mock,
+        httpx.Response(200, json=_paginated([{"id": 10000, "name": "Platform", "description": ""}])),
+    )
+    respx.get(f"{SCHEMES}/10000/fields").mock(
+        return_value=httpx.Response(
+            200,
+            json=_paginated([{"fieldId": "summary", "parameters": {"isRequired": False}}]),
+        )
+    )
+    respx.get(f"{ROOT}/field").mock(return_value=httpx.Response(200, json=[{"id": "summary"}, {"id": "environment"}]))
+    respx.get(f"{ROOT}/field/search").mock(return_value=httpx.Response(200, json=_paginated([])))
+    async with _engine() as eng:
+        eng.dialect._use_field_schemes()
+        configurations = await eng.dialect._reflect_field_schemes_as_configurations()
+    items = configurations["10000"].items
+    assert items["summary"].hidden is False
+    assert items["environment"].hidden is True
+
+
 # ── Capability probe caching (H6) ────────────────────────────────────
 @pytest.mark.asyncio
 @respx.mock

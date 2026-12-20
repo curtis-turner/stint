@@ -22,6 +22,7 @@ from stint.schema.issuetype import IssueType
 from stint.schema.project import Project
 from stint.state.file import (
     CustomFieldMapping,
+    FieldConfigurationMapping,
     ProjectMapping,
     SimpleMapping,
 )
@@ -468,6 +469,40 @@ async def test_snake_case_camelcase_system_field_matches_createmeta():
     engine, _ = _engine_with(snap, {"10012": {"summary"}})
     report = await engine.check(FixProject, state)
     assert any("fix_versions" in e and "not on the create screen" in e for e in report.errors)
+
+
+def test_check_reports_field_configuration_flag_drift():
+    from stint.check import CheckReport, _check_field_configurations
+    from stint.schema.field_config import FieldConfiguration
+    from stint.state.snapshot import FieldConfigurationItemSnapshot, FieldConfigurationSnapshot
+
+    fc = FieldConfiguration(alias="bug_fc", name="Bug FC", required=["Summary"])
+
+    class FcBug(IssueType):
+        __alias__ = "fc_bug"
+        __title__ = "FC Bug"
+        summary: str
+        __field_configuration__ = fc
+
+    class FcProject(Project):
+        __key__ = "PLAT"
+        __issuetypes__ = [FcBug]
+
+    state = _state()
+    state.field_configurations["bug_fc"] = FieldConfigurationMapping(id="fc-1")
+    snap = _snapshot()
+    snap.field_configurations["fc-1"] = FieldConfigurationSnapshot(
+        id="fc-1",
+        name="Bug FC",
+        items={
+            "summary": FieldConfigurationItemSnapshot(field_id="summary", required=False, hidden=False),
+            "assignee": FieldConfigurationItemSnapshot(field_id="assignee", required=True, hidden=False),
+        },
+    )
+    report = CheckReport(project="PLAT")
+    _check_field_configurations(FcProject, state, snap, report)
+    assert any("Summary" in error and "required=True" in error for error in report.errors)
+    assert any("assignee" in error and "not in the schema" in error for error in report.errors)
 
 
 @pytest.mark.asyncio

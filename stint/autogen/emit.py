@@ -593,14 +593,17 @@ def _render_one(change: Change, allow_lockout: bool = False) -> str:
         )
 
     if isinstance(change, SetFieldConfigurationItem):
-        req_kv = ",\n        required=True" if change.required else ""
-        hid_kv = ",\n        hidden=True" if change.hidden else ""
-        return (
-            f"    await op.set_field_configuration_item(\n"
-            f"        fc_alias={change.fc_alias!r},\n"
-            f"        field_alias={change.field_alias!r}{req_kv}{hid_kv},\n"
-            f"    )"
-        )
+        kwargs = [
+            f"fc_alias={change.fc_alias!r}",
+            f"field_alias={change.field_alias!r}",
+        ]
+        if change.required:
+            kwargs.append("required=True")
+        if change.hidden:
+            kwargs.append("hidden=True")
+        if change.description:
+            kwargs.append(f"description={change.description!r}")
+        return _kwargs_call("op.set_field_configuration_item", kwargs)
 
     if isinstance(change, UpdateFieldConfiguration):
         return _render_update(

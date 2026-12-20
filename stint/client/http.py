@@ -9,10 +9,13 @@ Retry policy:
 - 503: retried only for idempotent methods (GET/PUT/DELETE). A 503 can
   arrive *after* the server committed a non-idempotent POST write, so
   retrying POSTs risks duplicating the created object.
-- Transport-level failures (connection refused/reset, DNS, read timeout —
-  ``httpx2.RequestError``): retried with the same backoff, then re-raised
-  as ``TransportError`` with ``status_code=None`` so callers can
-  ``except StintError`` for every network failure path.
+- Transport-level failures (``httpx2.RequestError``): retried with the same
+  backoff for idempotent methods. POST is retried only on pre-send failures
+  (connect error/timeout, pool timeout); a read timeout or dropped
+  connection after the body was sent may follow a committed write. Either
+  way the failure is re-raised as ``TransportError`` with
+  ``status_code=None`` so callers can ``except StintError`` for every
+  network failure path.
 Non-retryable HTTP errors (401/403/404/4xx) propagate immediately.
 
 Concurrency: at most ``max_concurrency`` requests are in flight at once
@@ -45,6 +48,10 @@ RETRYABLE_STATUSES = (429, 503)
 # POST is excluded: a 503 may follow a committed write, and re-sending a
 # non-idempotent body can create duplicates the state file never learns about.
 IDEMPOTENT_METHODS = ("GET", "PUT", "DELETE", "HEAD")
+# Transport failures raised before any request bytes reach the server. Every
+# other RequestError (ReadTimeout, ReadError, WriteError, RemoteProtocolError,
+# ...) can follow a committed write, so a POST is not re-sent after one.
+_PRE_SEND_ERRORS = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)
 
 _DEFAULT_MAX_CONCURRENCY = 8
 
@@ -264,10 +271,10 @@ class JiraHTTPClient:
     ) -> httpx2.Response:
         """Issue the request, applying the documented retry policy.
 
-        Retries: 429 always; 503 only for idempotent methods;
-        transport-level ``httpx2.RequestError`` for all methods (the failure
-        happened before the request could complete, so re-sending cannot
-        duplicate a committed write). Exhausted transport retries raise
+        Retries: 429 always; 503 only for idempotent methods; transport-level
+        ``httpx2.RequestError`` for idempotent methods, and for POST only when
+        the failure is pre-send (see ``_PRE_SEND_ERRORS``). Exhausted or
+        non-retryable transport failures raise
         ``TransportError(status_code=None)`` — never a raw httpx2 exception.
         """
         attempt = 0
@@ -279,7 +286,8 @@ class JiraHTTPClient:
                 async with self._limiter:
                     response = await self._client.request(method, path, **kwargs)
             except httpx2.RequestError as exc:
-                if attempt >= self._max_retries:
+                pre_send = isinstance(exc, _PRE_SEND_ERRORS)
+                if attempt >= self._max_retries or (method not in IDEMPOTENT_METHODS and not pre_send):
                     raise TransportError(
                         f"{method} {path} failed at the transport layer: {exc}",
                         status_code=None,

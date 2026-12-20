@@ -24,6 +24,7 @@ import yaml
 from stint.exceptions import ConfigurationError
 
 CONFIG_KEYS = ("url", "dialect", "auth", "token_env", "user_env", "verify_ssl")
+_STRING_KEYS = ("url", "dialect", "auth", "token_env", "user_env")
 
 # Repo convention shared by the docs' snippets: migrations live in `migrations/`.
 DEFAULT_MIGRATIONS_DIR = "migrations"
@@ -110,6 +111,9 @@ def load_env_config(env_name: str) -> dict[str, Any]:
             f"(got {type(raw['verify_ssl']).__name__}; quote nothing — "
             f"YAML booleans are bare yes/no/true/false)"
         )
+    for key in _STRING_KEYS:
+        if key in raw and raw[key] is not None and not isinstance(raw[key], str):
+            raise ConfigurationError(f"env config {path!s}: {key} must be a string (got {type(raw[key]).__name__})")
     return raw
 
 

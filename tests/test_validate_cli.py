@@ -153,3 +153,86 @@ def test_validate_unknown_module_exits_one(capsys):
     out = capsys.readouterr().out
     assert rc == 1
     assert "ERROR" in out
+
+
+def test_validate_catches_workflow_scheme_mismatched_project_hint_and_unregistered_refs():
+    from stint import IssueType, Project, Status, Transition, Workflow, WorkflowScheme
+    from stint.validate import validate
+
+    open_s = Status(name="Open", category="new")
+    done_s = Status(name="Done", category="done")
+    wf_default = Workflow(
+        alias="wf_default",
+        statuses=[open_s, done_s],
+        initial=open_s,
+        transitions=[Transition(name="Close", from_=["Open"], to="Done")],
+    )
+    wf_bug = Workflow(
+        alias="wf_bug",
+        statuses=[open_s, done_s],
+        initial=open_s,
+        transitions=[Transition(name="Close", from_=["Open"], to="Done")],
+    )
+    ws = WorkflowScheme(
+        alias="ws_bad_hint",
+        default=wf_default,
+        mappings={"bug": wf_bug},
+        project="OTHER",
+    )
+
+    class Bug(IssueType):
+        __alias__ = "bug"
+        summary: str
+
+    class Proj(Project):
+        __key__ = "PRJ"
+        __lead__ = "x"
+        __issuetypes__ = [Bug]
+        __workflow_scheme__ = ws
+
+    problems = validate()
+    assert any("WorkflowScheme 'ws_bad_hint'" in p and "'OTHER'" in p for p in problems)
+
+    # Also catch dangling workflow references and unregistered workflow scheme.
+    registry.workflows.pop("wf_default")
+    registry.workflows.pop("wf_bug")
+    problems = validate()
+    assert any("WorkflowScheme 'ws_bad_hint'.default" in p and "'wf_default'" in p for p in problems)
+    assert any("WorkflowScheme 'ws_bad_hint'.mappings['bug']" in p and "'wf_bug'" in p for p in problems)
+
+    registry.workflow_schemes.pop("ws_bad_hint")
+    problems = validate()
+    assert any("Project 'PRJ' references WorkflowScheme 'ws_bad_hint' which is not registered." in p for p in problems)
+
+
+def test_validate_catches_automation_rule_scheme_mismatched_project_hint_and_unregistered():
+    from stint import AutomationRuleScheme, IssueType, Project
+    from stint.validate import validate
+
+    class Task(IssueType):
+        __alias__ = "task"
+        summary: str
+
+    class OtherProj(Project):
+        __key__ = "OTHER"
+        __lead__ = "x"
+        __issuetypes__ = [Task]
+
+    ars = AutomationRuleScheme(alias="ars_wrong_hint", rules=[], project="OTHER")
+
+    class Proj(Project):
+        __key__ = "PRJ"
+        __lead__ = "x"
+        __issuetypes__ = [Task]
+        __automation_rule_scheme__ = ars
+
+    problems = validate()
+    assert any(
+        "Project 'PRJ' references AutomationRuleScheme 'ars_wrong_hint'" in p and "'OTHER'" in p for p in problems
+    )
+
+    registry.automation_rule_schemes.pop("ars_wrong_hint")
+    problems = validate()
+    assert any(
+        "Project 'PRJ' references AutomationRuleScheme 'ars_wrong_hint' which is not registered." in p for p in problems
+    )

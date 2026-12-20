@@ -93,7 +93,7 @@ class ScreenMapping:
 @dataclass
 class SimpleMapping:
     """For objects with no sub-mappings: issuetypes, screen schemes,
-    issuetype screen schemes, field configurations, field config schemes."""
+    issuetype screen schemes, field config schemes."""
 
     id: str
 
@@ -103,6 +103,31 @@ class SimpleMapping:
     @classmethod
     def from_dict(cls, raw: dict[str, Any], *, where: str = "<mapping>") -> SimpleMapping:
         return cls(id=_required(raw, "id", where))
+
+
+@dataclass
+class FieldConfigurationMapping(SimpleMapping):
+    """A field configuration id, plus the aliases stint last hid.
+
+    Field schemes hide a field by omitting it from the listing. The
+    snapshot cannot show a dropped hide, so the alias has to live here
+    or the next revision cannot re-associate it.
+    """
+
+    hidden: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"id": self.id}
+        if self.hidden:
+            out["hidden"] = list(self.hidden)
+        return out
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any], *, where: str = "<field configuration>") -> FieldConfigurationMapping:
+        hidden = raw.get("hidden") or ()
+        if isinstance(hidden, str) or not isinstance(hidden, (list, tuple)):
+            raise StateFileCorruptError(f"{where}: hidden must be a list of field aliases")
+        return cls(id=_required(raw, "id", where), hidden=tuple(str(alias) for alias in hidden))
 
 
 @dataclass
@@ -440,7 +465,7 @@ class StateFile:
     screen_schemes: dict[str, SimpleMapping] = field(default_factory=dict)
     issuetype_schemes: dict[str, SimpleMapping] = field(default_factory=dict)
     issuetype_screen_schemes: dict[str, SimpleMapping] = field(default_factory=dict)
-    field_configurations: dict[str, SimpleMapping] = field(default_factory=dict)
+    field_configurations: dict[str, FieldConfigurationMapping] = field(default_factory=dict)
     field_configuration_schemes: dict[str, SimpleMapping] = field(default_factory=dict)
     security_schemes: dict[str, SecuritySchemeMapping] = field(default_factory=dict)
     permission_schemes: dict[str, PermissionSchemeMapping] = field(default_factory=dict)
@@ -538,7 +563,7 @@ class StateFile:
                 for a, d in (m.get("issuetype_screen_schemes") or {}).items()
             },
             field_configurations={
-                a: SimpleMapping.from_dict(d, where=f"mappings.field_configurations[{a!r}]")
+                a: FieldConfigurationMapping.from_dict(d, where=f"mappings.field_configurations[{a!r}]")
                 for a, d in (m.get("field_configurations") or {}).items()
             },
             field_configuration_schemes={
