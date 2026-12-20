@@ -62,8 +62,9 @@ def holder_grants_permission(
         return bool(holder_parameter) and holder_parameter == account_id
     if holder_type == "projectrole":
         # Jira's holder parameter is the role id; account facts are names.
-        role_names = {name for name, rid in role_name_to_id.items() if rid == holder_parameter}
-        return bool(role_names & set(account_role_names))
+        # Role names are case-insensitive in Jira (resolve_project_role_id).
+        role_names = {name.casefold() for name, rid in role_name_to_id.items() if rid == holder_parameter}
+        return bool(role_names & {name.casefold() for name in account_role_names})
     if holder_type == "group":
         return bool(holder_parameter) and holder_parameter in set(account_groups)
     if holder_type == "projectlead":

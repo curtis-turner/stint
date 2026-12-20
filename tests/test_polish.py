@@ -766,6 +766,60 @@ async def test_transport_error_raised_as_transporterror():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_post_read_timeout_is_not_retried():
+    """A ReadTimeout on a POST may follow a committed write; re-sending could
+    duplicate the created object, so it raises after one attempt."""
+    respx.post(f"{CLOUD_ROOT}/fieldconfiguration").mock(
+        side_effect=httpx2.ReadTimeout("read timed out"),
+    )
+    engine = _engine()
+    try:
+        with pytest.raises(TransportError) as exc_info:
+            await engine.dialect.create_field_configuration(name="X")
+        assert exc_info.value.status_code is None
+        assert "read timed out" in str(exc_info.value)
+    finally:
+        await engine.close()
+    assert respx.calls.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_post_connect_error_is_retried():
+    """A ConnectError happens before any bytes reach Jira, so a POST is safe
+    to re-send."""
+    respx.post(f"{CLOUD_ROOT}/fieldconfiguration").mock(
+        side_effect=[
+            httpx2.ConnectError("connection refused"),
+            httpx.Response(200, json={"id": 10001, "name": "X"}),
+        ]
+    )
+    engine = _engine()
+    try:
+        await engine.dialect.create_field_configuration(name="X")
+    finally:
+        await engine.close()
+    assert respx.calls.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_read_timeout_is_retried():
+    """Idempotent methods keep retrying every transport failure."""
+    respx.get(f"{CLOUD_ROOT}/serverInfo").mock(
+        side_effect=httpx2.ReadTimeout("read timed out"),
+    )
+    engine = _engine()
+    try:
+        with pytest.raises(TransportError):
+            await engine.detect()
+    finally:
+        await engine.close()
+    assert respx.calls.call_count == 4
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_delete_json_returns_body():
     """delete_json surfaces a 2xx JSON body for endpoints that report
     per-item failures in-band. (M14)"""
@@ -1053,6 +1107,30 @@ def test_env_config_verify_ssl_must_be_boolean(tmp_path, monkeypatch):
     from stint.cli.env_config import load_env_config
 
     with pytest.raises(ConfigurationError, match="verify_ssl must be"):
+        load_env_config("prod")
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ("url: 8080", "url"),
+        ("token_env: [STINT_TOKEN]", "token_env"),
+        ("user_env: {name: STINT_USER}", "user_env"),
+        ("auth: true", "auth"),
+    ],
+)
+def test_env_config_string_keys_must_be_strings(tmp_path, monkeypatch, line, key):
+    """Non-string YAML values for string keys fail at config load with a clear
+    ConfigurationError instead of a TypeError deep in connection setup."""
+    from stint.exceptions import ConfigurationError
+
+    cfg_dir = tmp_path / "configs"
+    cfg_dir.mkdir()
+    (cfg_dir / "prod.yaml").write_text(f"{line}\n", encoding="utf-8")
+    monkeypatch.setenv("STINT_CONFIG_DIR", str(cfg_dir))
+    from stint.cli.env_config import load_env_config
+
+    with pytest.raises(ConfigurationError, match=f"{key} must be a string"):
         load_env_config("prod")
 
 

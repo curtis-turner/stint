@@ -1242,8 +1242,6 @@ def _diff_field_configurations(
                     )
                 )
             continue
-        # Existing FC — name/desc diff. Item changes are not diffed in 0.1
-        # (would need to round-trip field_id → alias which depends on state).
         existing_id = state.field_configurations[alias].id
         actual = snapshot.field_configurations.get(existing_id)
         if actual is None:
@@ -1251,17 +1249,9 @@ def _diff_field_configurations(
                 f"field_configuration {alias!r}: state references id {existing_id!r} but it's not present in Jira"
             )
             continue
-        # L21: FC item changes of existing configurations used to be a
-        # silent gap. Op-level item updates for existing FCs still need an
-        # alias→field_id round-trip, but checkable drift must be reported:
-        # required/hidden flags and missing declared items.
-        item_drift = _field_configuration_item_drift(want, actual, state)
-        if item_drift:
-            r.warnings.append(
-                f"field_configuration {alias!r}: {item_drift}; item changes "
-                f"on existing configurations are not emitted — set them in "
-                f"the Jira UI or edit the migration by hand"
-            )
+        item_changes, item_warnings = field_configuration_item_changes(alias, want, actual, state)
+        r.changes.extend(item_changes)
+        r.warnings.extend(item_warnings)
         name_change = want.name if actual.name != want.name else None
         desc_change = want.description if actual.description != want.description else None
         if name_change is not None or desc_change is not None:
@@ -2726,25 +2716,174 @@ def _missing_screen_fields(
     return missing
 
 
-def _field_configuration_item_drift(
+def _fc_field_key(state: StateFile, ref: str) -> str:
+    """Key a declared field ref in the same space reflection stores.
+
+    Custom fields resolve through state. System names normalize the way
+    ``jira_system_field_id`` does, so ``Summary`` matches a live ``summary``
+    and ``Fix Versions`` matches ``fixVersions``.
+    """
+    mapping = state.custom_fields.get(ref)
+    if mapping is not None:
+        return mapping.id
+    return jira_system_field_id(ref)
+
+
+def _index_fc_items(actual: Any) -> dict[str, tuple[str, Any]]:
+    """Map both the raw field id and its normalized form to ``(raw id, item)``.
+
+    Reflection stores Jira's id (``summary``, ``fixVersions``,
+    ``customfield_10042``). Declared system names normalize to the lowercase
+    form. Indexing both lets the two meet without stripping underscores out
+    of a custom-field id.
+    """
+    indexed: dict[str, tuple[str, Any]] = {}
+    for field_id, item in actual.items.items():
+        indexed[field_id] = (field_id, item)
+        indexed[jira_system_field_id(field_id)] = (field_id, item)
+    return indexed
+
+
+def _alias_by_custom_field_id(state: StateFile) -> tuple[dict[str, str], set[str]]:
+    """``(id → alias, ambiguous ids)``. An id owned by two aliases cannot
+    be named portably, so the caller warns and skips it."""
+    by_id: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for alias, mapping in state.custom_fields.items():
+        previous = by_id.get(mapping.id)
+        if previous is not None and previous != alias:
+            ambiguous.add(mapping.id)
+            continue
+        by_id[mapping.id] = alias
+    for field_id in ambiguous:
+        by_id.pop(field_id, None)
+    return by_id, ambiguous
+
+
+def field_configuration_item_changes(
+    fc_alias: str,
     want: Any,
     actual: Any,
     state: StateFile,
-) -> str | None:
-    """L21 helper for existing field configurations: describe declared-item
-    drift that reflection can see but the diff cannot act on (op-level item
-    updates for existing FCs need an alias→field_id round-trip). Non-state
-    references normalize to Jira's system-field id like the ops write them."""
-    problems: list[str] = []
+) -> tuple[list[SetFieldConfigurationItem], list[str]]:
+    """Required and hidden flags the next revision must write.
+
+    ``required`` and ``hidden`` are the full desired set. A declared flag
+    that Jira does not have is set. A live required or hidden flag the
+    schema dropped is cleared. Item descriptions are not managed: a flag
+    change carries the live description so the classic PUT does not wipe it.
+
+    A custom field that is required or hidden in Jira but not in state is
+    warned and left alone. The migration would have to name a tenant id,
+    and that id is not portable.
+
+    Field schemes hide by omission. Reflection records each unassociated
+    field as hidden, so a UI hide and a dropped ``hidden`` entry both clear
+    through the same path. The alias recorded at apply time is the backstop
+    when that registry lookup failed and the snapshot still omits the field.
+    """
+    indexed = _index_fc_items(actual)
+    desired: dict[str, tuple[str, bool, bool]] = {}
+    warnings: list[str] = []
     for item in want.items:
-        mapping = state.custom_fields.get(item.field_alias)
-        field_id = mapping.id if mapping is not None else jira_system_field_id(item.field_alias)
-        existing = actual.items.get(field_id)
-        if existing is None:
-            problems.append(f"declared item {item.field_alias!r} ({field_id!r}) is not in the Jira configuration")
-        elif existing.required != item.required or existing.hidden != item.hidden:
-            problems.append(
-                f"item {item.field_alias!r} (required={existing.required}, hidden={existing.hidden}) "
-                f"drifts from the schema (required={item.required}, hidden={item.hidden})"
+        key = _fc_field_key(state, item.field_alias)
+        previous = desired.get(key)
+        if previous is None:
+            desired[key] = (item.field_alias, item.required, item.hidden)
+            continue
+        alias, required, hidden = previous
+        if (required or item.required) and (hidden or item.hidden):
+            warnings.append(
+                f"field_configuration {fc_alias!r}: {item.field_alias!r} is both required and hidden; hidden wins"
             )
-    return "; ".join(problems) or None
+        hidden = hidden or item.hidden
+        required = False if hidden else required or item.required
+        desired[key] = (alias, required, hidden)
+
+    changes: list[SetFieldConfigurationItem] = []
+    seen_raw: set[str] = set()
+    for key, (alias, required, hidden) in desired.items():
+        live = indexed.get(key)
+        description = ""
+        if live is not None:
+            raw_id, item = live
+            seen_raw.add(raw_id)
+            if item.required == required and item.hidden == hidden:
+                continue
+            description = item.description
+        changes.append(
+            SetFieldConfigurationItem(
+                fc_alias=fc_alias,
+                field_alias=alias,
+                required=required,
+                hidden=hidden,
+                description=description,
+            )
+        )
+
+    alias_by_id, ambiguous = _alias_by_custom_field_id(state)
+    for raw_id, item in actual.items.items():
+        if raw_id in seen_raw or (not item.required and not item.hidden):
+            continue
+        if raw_id in ambiguous:
+            warnings.append(
+                f"field_configuration {fc_alias!r}: field id {raw_id!r} is required or hidden in Jira "
+                "and maps to more than one alias. Left in place."
+            )
+            continue
+        alias = alias_by_id.get(raw_id)
+        if alias is None:
+            if raw_id.startswith("customfield_"):
+                warnings.append(
+                    f"field_configuration {fc_alias!r}: custom field {raw_id!r} is required or hidden "
+                    "in Jira but not in state, so the flag cannot be cleared by alias. "
+                    "Stamp the field or add it to the schema."
+                )
+                continue
+            alias = raw_id
+        changes.append(
+            SetFieldConfigurationItem(
+                fc_alias=fc_alias,
+                field_alias=alias,
+                required=False,
+                hidden=False,
+                description=item.description,
+            )
+        )
+    _emit_remembered_unhides(fc_alias, desired, state, changes)
+    changes.sort(key=lambda change: (change.field_alias, change.required, change.hidden))
+    return changes, warnings
+
+
+def _emit_remembered_unhides(
+    fc_alias: str,
+    desired: dict[str, tuple[str, bool, bool]],
+    state: StateFile,
+    changes: list[SetFieldConfigurationItem],
+) -> None:
+    """Re-associate a field stint hid and the schema no longer hides.
+
+    The snapshot on a field scheme does not contain that field. The alias
+    recorded at apply time is the only handle that still names it.
+    """
+    mapping = state.field_configurations.get(fc_alias)
+    remembered = tuple(getattr(mapping, "hidden", ()) or ())
+    if not remembered:
+        return
+    still_hidden = {alias for alias, _required, hidden in desired.values() if hidden}
+    already = {change.field_alias for change in changes}
+    for alias in remembered:
+        if alias in still_hidden or alias in already:
+            continue
+        key = _fc_field_key(state, alias)
+        entry = desired.get(key)
+        if entry is not None and entry[2]:
+            continue
+        changes.append(
+            SetFieldConfigurationItem(
+                fc_alias=fc_alias,
+                field_alias=alias,
+                required=False,
+                hidden=False,
+            )
+        )

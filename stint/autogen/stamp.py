@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from stint.autogen.desired import build_desired_snapshot
 from stint.state.file import (
     CustomFieldMapping,
+    FieldConfigurationMapping,
     ProjectMapping,
     ScreenMapping,
     SimpleMapping,
@@ -259,7 +260,7 @@ def _stamp_field_configurations(state, snapshot, desired, report) -> None:
                     )
                 )
             continue
-        state.field_configurations[alias] = SimpleMapping(id=match.id)
+        state.field_configurations[alias] = FieldConfigurationMapping(id=match.id)
         report.matched.append(("field_configuration", alias, match.id))
 
 

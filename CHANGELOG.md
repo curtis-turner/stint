@@ -4,6 +4,17 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.1] - 2026-12-20
+
+### Fixed
+
+- Field configuration `required` and `hidden` flags on an existing configuration are applied. A flag the schema drops is cleared. Item descriptions are left as they are. A custom field that is required or hidden in Jira but not in state is reported and not cleared: the migration has no portable alias for it.
+- A hide stint applies is recorded on the field configuration. On Field Schemes, reflection also records every field the scheme did not associate as hidden, so a hide made in the UI is cleared when the schema does not list it. That clear re-associates the field. A custom field with no alias is still left alone. `stint doctor` reports which field-configuration API the tenant answers.
+- `POST` requests are only retried on pre-send transport failures (`ConnectError`, `ConnectTimeout`, `PoolTimeout`). Post-send failures (`ReadTimeout`, `ReadError`, protocol errors) raise `TransportError` immediately instead of risking duplicate writes in Jira.
+- Project-role lockout checks (`stint.lockout`, `remove_project_role_actor`, and plan-time revision checks) match role names case-insensitively, matching `resolve_project_role_id` so a differently-cased role name cannot bypass the guard.
+- `load_env_config` rejects non-string YAML values for `url`, `dialect`, `auth`, `token_env`, and `user_env` with `ConfigurationError` at load time.
+- `stint validate` checks `Project.__workflow_scheme__` and `Project.__automation_rule_scheme__` bindings for unregistered schemes and mismatched `project=` hints, and verifies `WorkflowScheme` `default` and `mappings` workflow references are registered.
+
 ## [0.40.0] - 2026-12-20
 
 ### Added

@@ -48,6 +48,7 @@ from stint.fields import CascadingSelectField, SelectField, TextField
 from stint.registry import registry
 from stint.state.file import (
     CustomFieldMapping,
+    FieldConfigurationMapping,
     SimpleMapping,
 )
 from stint.state.snapshot import (
@@ -495,7 +496,7 @@ def test_diff_emits_update_for_renamed_field_configuration():
     FieldConfiguration(alias="rename_fc", name="Renamed FC", description="new description")
     desired = build_desired_snapshot()
     state = StateFile(env="dev", jira_url="x")
-    state.field_configurations["rename_fc"] = SimpleMapping(id="100")
+    state.field_configurations["rename_fc"] = FieldConfigurationMapping(id="100")
     snap = _empty_snapshot()
     snap.field_configurations["100"] = FieldConfigurationSnapshot(
         id="100",
@@ -1898,7 +1899,7 @@ def test_missing_screen_fields_normalizes_system_field_refs():
 
 
 def test_field_configuration_item_drift_normalizes_system_field_refs():
-    from stint.autogen.diff import _field_configuration_item_drift
+    from stint.autogen.diff import field_configuration_item_changes
     from stint.state.snapshot import FieldConfigurationItemSnapshot, FieldConfigurationSnapshot
 
     class WantItem:
@@ -1915,7 +1916,128 @@ def test_field_configuration_item_drift_normalizes_system_field_refs():
         description="",
         items={"summary": FieldConfigurationItemSnapshot(field_id="summary", required=False, hidden=False)},
     )
-    assert _field_configuration_item_drift(Want, actual, StateFile(env="dev", jira_url="x")) is None
+    changes, warnings = field_configuration_item_changes("fc", Want, actual, StateFile(env="dev", jira_url="x"))
+    assert changes == []
+    assert warnings == []
+
+
+def test_ui_hide_on_a_field_scheme_is_cleared_when_the_schema_does_not_list_it():
+    """Reflection records an unassociated field as hidden. The schema's
+    hidden list is the full set, so that flag is cleared."""
+    from stint.autogen.diff import SetFieldConfigurationItem, field_configuration_item_changes
+    from stint.state.snapshot import FieldConfigurationItemSnapshot, FieldConfigurationSnapshot
+
+    class Want:
+        items = ()
+
+    actual = FieldConfigurationSnapshot(
+        id="fc-1",
+        name="Bug FC",
+        items={
+            "summary": FieldConfigurationItemSnapshot(field_id="summary", required=False, hidden=False),
+            "environment": FieldConfigurationItemSnapshot(field_id="environment", required=False, hidden=True),
+        },
+    )
+    changes, warnings = field_configuration_item_changes("bug_fc", Want, actual, StateFile(env="dev", jira_url="x"))
+    clears = [c for c in changes if isinstance(c, SetFieldConfigurationItem)]
+    assert [(c.field_alias, c.hidden) for c in clears] == [("environment", False)]
+    assert warnings == []
+
+
+def test_remembered_hide_is_cleared_when_the_snapshot_omits_the_field():
+    """Field schemes omit a hidden field. The alias recorded at apply time
+    is what lets a dropped ``hidden`` entry re-associate it."""
+    from stint.autogen.diff import SetFieldConfigurationItem, field_configuration_item_changes
+    from stint.state.file import FieldConfigurationMapping
+    from stint.state.snapshot import FieldConfigurationSnapshot
+
+    class Want:
+        items = ()
+
+    state = StateFile(env="dev", jira_url="x")
+    state.field_configurations["bug_fc"] = FieldConfigurationMapping(id="fc-1", hidden=("Environment",))
+    actual = FieldConfigurationSnapshot(id="fc-1", name="Bug FC", items={})
+    changes, warnings = field_configuration_item_changes("bug_fc", Want, actual, state)
+    assert [(c.field_alias, c.hidden) for c in changes if isinstance(c, SetFieldConfigurationItem)] == [
+        ("Environment", False)
+    ]
+    assert warnings == []
+
+
+def test_existing_field_configuration_emits_flag_changes_and_clears():
+    """required/hidden on an existing configuration are the full set.
+
+    A declared flag Jira lacks is set. A live flag the schema dropped is
+    cleared, and the item description rides along so the PUT does not wipe
+    it. A custom field with no alias is warned and not named by tenant id.
+    """
+    from stint.autogen.desired import DesiredFieldConfiguration, DesiredFieldConfigurationItem
+    from stint.autogen.diff import SetFieldConfigurationItem
+    from stint.fields import CustomField
+    from stint.state.snapshot import FieldConfigurationItemSnapshot, FieldConfigurationSnapshot
+
+    severity = CustomField(alias="bug_severity", name="Severity", type=TextField)
+    FieldConfiguration(alias="bug_fc", name="Bug FC", required=[severity], hidden=["Environment"])
+    desired = build_desired_snapshot()
+    state = StateFile(env="dev", jira_url="x")
+    state.field_configurations["bug_fc"] = FieldConfigurationMapping(id="fc-1")
+    state.custom_fields["bug_severity"] = CustomFieldMapping(id="customfield_10042")
+    state.custom_fields["labels_extra"] = CustomFieldMapping(id="customfield_10099")
+    snap = _empty_snapshot()
+    snap.field_configurations["fc-1"] = FieldConfigurationSnapshot(
+        id="fc-1",
+        name="Bug FC",
+        description="",
+        items={
+            "customfield_10042": FieldConfigurationItemSnapshot(
+                field_id="customfield_10042",
+                required=False,
+                hidden=False,
+                description="Keep me",
+            ),
+            "summary": FieldConfigurationItemSnapshot(
+                field_id="summary",
+                required=True,
+                hidden=False,
+                description="Issue summary",
+            ),
+            "customfield_10099": FieldConfigurationItemSnapshot(
+                field_id="customfield_10099",
+                required=False,
+                hidden=True,
+                description="Extra",
+            ),
+            "customfield_777": FieldConfigurationItemSnapshot(
+                field_id="customfield_777",
+                required=True,
+                hidden=False,
+            ),
+            "environment": FieldConfigurationItemSnapshot(field_id="environment", required=False, hidden=False),
+        },
+    )
+    result = diff(desired=desired, snapshot=snap, state=state)
+    sets = [c for c in result.changes if isinstance(c, SetFieldConfigurationItem)]
+    assert [(c.field_alias, c.required, c.hidden, c.description) for c in sets] == [
+        ("Environment", False, True, ""),
+        ("bug_severity", True, False, "Keep me"),
+        ("labels_extra", False, False, "Extra"),
+        ("summary", False, False, "Issue summary"),
+    ]
+    assert any("customfield_777" in warning and "not in state" in warning for warning in result.warnings)
+    assert not any("not emitted" in warning for warning in result.warnings)
+    source = render_autogenerated("fc items", parents=None, revision="r", changes=cast("list[Change]", sets))
+    assert "description='Keep me'" in source
+    assert "field_alias='bug_severity'" in source
+    assert "customfield_777" not in source
+    assert desired.field_configurations["bug_fc"] == DesiredFieldConfiguration(
+        alias="bug_fc",
+        name="Bug FC",
+        description="",
+        items=(
+            DesiredFieldConfigurationItem(field_alias="bug_severity", required=True),
+            DesiredFieldConfigurationItem(field_alias="Environment", hidden=True),
+        ),
+    )
 
 
 def test_create_project_change_carries_lead_role_and_emit_renders_it():
