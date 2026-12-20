@@ -43,6 +43,7 @@ from stint.autogen.diff import (
     DeleteWorkflow,
     SetProjectWorkflowScheme,
     UpdateWorkflow,
+    UpdateWorkflowScheme,
     diff,
 )
 from stint.autogen.emit import _render_one, sort_changes
@@ -55,8 +56,10 @@ from stint.state.snapshot import (
     ProjectSnapshot,
     ServerInfoSnapshot,
     Snapshot,
+    TransitionSnapshot,
     WorkflowSchemeSnapshot,
     WorkflowSnapshot,
+    WorkflowStatusSnapshot,
 )
 from tests._stubs import paginated, stub_project_roles_and_permission_schemes, stub_workflows
 
@@ -377,6 +380,117 @@ def test_diff_update_carries_declared_and_preserves_live():
     assert update.version_id == "v-1"
 
 
+def _matching_live_workflow(*, close_conditions: dict[str, Any] | None) -> WorkflowSnapshot:
+    """Live workflow whose statuses and transitions match ``_flow``."""
+    return WorkflowSnapshot(
+        id="wf-uuid-1",
+        name="Tracker Workflow",
+        version_id="v-1",
+        version_number=3,
+        statuses=(
+            WorkflowStatusSnapshot(id="10001", name="Open", category="new"),
+            WorkflowStatusSnapshot(id="10002", name="In Progress", category="indeterminate"),
+            WorkflowStatusSnapshot(id="10003", name="Done", category="done"),
+        ),
+        transitions=(
+            TransitionSnapshot(id="1", name="Create", to_status="Open", is_initial=True),
+            TransitionSnapshot(id="2", name="Start", from_statuses=("Open",), to_status="In Progress"),
+            TransitionSnapshot(
+                id="3",
+                name="Close",
+                from_statuses=("In Progress",),
+                to_status="Done",
+                conditions=close_conditions,
+            ),
+        ),
+    )
+
+
+def _managed_workflow_state(live: WorkflowSnapshot) -> StateFile:
+    state = _state()
+    state.workflows["tracker_flow"] = WorkflowMapping(
+        id=live.id, name=live.name, version_id=live.version_id, version_number=live.version_number
+    )
+    state.workflow_schemes["tracker_wfs"] = WorkflowSchemeMapping(id="10000", default_workflow="tracker_flow")
+    return state
+
+
+def _role_restrict(role_id: str) -> dict[str, Any]:
+    return {
+        "operation": "ALL",
+        "conditions": [
+            {"ruleKey": "system:restrict-issue-transition", "parameters": {"roleIds": role_id}},
+        ],
+    }
+
+
+def test_diff_matching_role_restrict_is_not_drift():
+    """A declared projectRole restrict must compare against the live roleIds.
+    The holder type is ``projectRole``; a case-sensitive miss treated the
+    transition as unrestricted and either hid drift or rewrote every run."""
+    _schema()
+    live = _matching_live_workflow(close_conditions=_role_restrict("10360"))
+    snap = _snapshot()
+    snap.workflows[live.name] = live
+    snap.project_roles["Administrators"] = "10360"
+    snap.workflow_schemes["10000"] = WorkflowSchemeSnapshot(
+        id="10000", name="Tracker WFS", default_workflow="Tracker Workflow"
+    )
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=_managed_workflow_state(live))
+    assert not any(isinstance(c, UpdateWorkflow) for c in result.changes)
+    assert not any("restrict" in w for w in result.warnings)
+
+
+def test_diff_missing_role_restrict_emits_update():
+    _schema()
+    live = _matching_live_workflow(close_conditions=None)
+    snap = _snapshot()
+    snap.workflows[live.name] = live
+    snap.project_roles["Administrators"] = "10360"
+    snap.workflow_schemes["10000"] = WorkflowSchemeSnapshot(
+        id="10000", name="Tracker WFS", default_workflow="Tracker Workflow"
+    )
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=_managed_workflow_state(live))
+    update = next(c for c in result.changes if isinstance(c, UpdateWorkflow))
+    close = next(t for t in update.transitions if t.name == "Close")
+    assert close.restrict_to == (("projectRole", "Administrators"),)
+
+
+def test_diff_role_restrict_matches_case_insensitive_role_name():
+    _schema()
+    live = _matching_live_workflow(close_conditions=_role_restrict("10360"))
+    snap = _snapshot()
+    snap.workflows[live.name] = live
+    snap.project_roles["administrators"] = "10360"
+    snap.workflow_schemes["10000"] = WorkflowSchemeSnapshot(
+        id="10000", name="Tracker WFS", default_workflow="Tracker Workflow"
+    )
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=_managed_workflow_state(live))
+    assert not any(isinstance(c, UpdateWorkflow) for c in result.changes)
+
+
+def test_diff_workflow_scheme_default_compares_names_not_aliases():
+    """Reflection stores the default as a workflow name. An in-sync scheme
+    whose alias differs from that name must not emit an update."""
+    _schema()
+    live = _matching_live_workflow(close_conditions=_role_restrict("10360"))
+    snap = _snapshot()
+    snap.workflows[live.name] = live
+    snap.project_roles["Administrators"] = "10360"
+    snap.workflow_schemes["10000"] = WorkflowSchemeSnapshot(
+        id="10000", name="Tracker WFS", default_workflow="Tracker Workflow"
+    )
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=_managed_workflow_state(live))
+    assert not any(isinstance(c, UpdateWorkflowScheme) for c in result.changes)
+
+    snap.workflow_schemes["10000"] = WorkflowSchemeSnapshot(
+        id="10000", name="Tracker WFS", default_workflow="Some Other Workflow"
+    )
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=_managed_workflow_state(live))
+    update = next(c for c in result.changes if isinstance(c, UpdateWorkflowScheme))
+    assert update.default_workflow == "tracker_flow"
+
+
 def test_diff_orphan_deletes_behind_allow_delete():
     project_cls, _workflow, _scheme = _schema()
     state = _state()
@@ -431,6 +545,10 @@ def _live_workflow_snapshot(properties: dict[str, dict[str, str]] | None = None)
                 name="Close",
                 from_statuses=("In Progress",),
                 to_status="Done",
+                conditions={
+                    "operation": "ALL",
+                    "conditions": [{"ruleKey": "system:restrict-issue-transition", "parameters": {"roleIds": "10360"}}],
+                },
                 raw={
                     "conditions": {
                         "operation": "ALL",

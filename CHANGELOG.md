@@ -4,6 +4,13 @@ All notable changes to stint are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Workflow diff compares a declared `projectRole` transition restrict against the live `roleIds`. Role names resolve case-insensitively. A matching restrict is no longer treated as unrestricted.
+- Workflow-scheme diff compares the default workflow by name. An in-sync scheme whose alias differs from the Jira workflow name no longer emits an update on every autogenerate. `stint check` reports a default that drifted in Jira.
+
 ## [0.40.1] - 2026-12-20
 
 ### Fixed
