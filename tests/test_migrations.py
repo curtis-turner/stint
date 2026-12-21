@@ -149,6 +149,9 @@ async def test_upgrade_runs_initial_migration_and_records_revision(tmp_path):
     - POST /field/{id}/option is called once per option (4 times)
     - State file records the new alias mapping and the revision marker
     """
+    respx.get(f"{CLOUD_ROOT}/field/search").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(f"{CLOUD_ROOT}/field").mock(
         return_value=httpx.Response(201, json={"id": "customfield_10042", "name": "Severity"})
     )
@@ -191,6 +194,9 @@ async def test_upgrade_runs_initial_migration_and_records_revision(tmp_path):
 @respx.mock
 async def test_second_migration_only_runs_from_intermediate(tmp_path):
     """If state.revision is already at the first revision, only the second runs."""
+    respx.get(f"{CLOUD_ROOT}/field/search").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(f"{CLOUD_ROOT}/field").mock(
         return_value=httpx.Response(201, json={"id": "customfield_10043", "name": "Root Cause"})
     )
@@ -286,6 +292,9 @@ async def test_upgrade_fails_fast_when_state_path_unwritable(tmp_path):
 async def test_state_file_persisted_after_each_migration(tmp_path):
     """Even if a later migration would fail, the state at the last good revision
     is on disk."""
+    respx.get(f"{CLOUD_ROOT}/field/search").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(f"{CLOUD_ROOT}/field").mock(
         side_effect=[
             # first migration's POST succeeds
@@ -363,6 +372,9 @@ async def test_create_custom_field_is_idempotent_when_alias_in_state(tmp_path):
         options={"S1": "100", "S2": "101", "S3": "102", "S4": "103"},
     )
     # The second migration creates bug_root_cause, which we DO need to allow.
+    respx.get(f"{CLOUD_ROOT}/field/search").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(f"{CLOUD_ROOT}/field").mock(return_value=httpx.Response(201, json={"id": "customfield_10043"}))
     # POST /field ignores `description`; the op applies it via the update PUT.
     respx.put(f"{CLOUD_ROOT}/field/customfield_10043").mock(return_value=httpx.Response(204))

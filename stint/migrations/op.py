@@ -77,6 +77,21 @@ async def create_custom_field(
         await _fill_missing_options(ctx, existing.id, existing, options, child_options)
         return existing.id
 
+    adopted = await _adopt_named(ctx, "custom_field", name)
+    if adopted is not None:
+        mapping = CustomFieldMapping(id=adopted, options={})
+        reader = getattr(ctx.engine.dialect, "field_option_maps", None)
+        if reader is not None:
+            parents, children = await reader(adopted)
+            mapping.options = dict(parents)
+            mapping.child_options = {parent: dict(values) for parent, values in children.items()}
+        ctx.state.custom_fields[alias] = mapping
+        ctx.persist()
+        if description:
+            await ctx.engine.dialect.update_custom_field(adopted, description=description)
+        await _fill_missing_options(ctx, adopted, mapping, options, child_options)
+        return adopted
+
     field_id = await ctx.engine.dialect.create_custom_field(
         name=name,
         description=description,
@@ -272,6 +287,15 @@ async def create_screen(*, alias: str, name: str, description: str = "") -> str:
     existing = _existing_id_or_none(ctx.state.screens, alias)
     if existing is not None:
         return existing
+    adopted = await _adopt_named(ctx, "screen", name)
+    if adopted is not None:
+        tab_ids: dict[str, str] = {}
+        reader = getattr(ctx.engine.dialect, "screen_tab_ids", None)
+        if reader is not None:
+            tab_ids = dict(await reader(adopted))
+        ctx.state.screens[alias] = ScreenMapping(id=adopted, tab_ids=tab_ids)
+        ctx.persist()
+        return adopted
     screen_id = await ctx.engine.dialect.create_screen(name=name, description=description)
     ctx.state.screens[alias] = ScreenMapping(id=screen_id, tab_ids={})
     ctx.persist()
@@ -371,6 +395,11 @@ async def create_screen_scheme(
             ctx.state.screens,
         )
         resolved[screen_op] = screen.id
+    adopted = await _adopt_named(ctx, "screen_scheme", name)
+    if adopted is not None:
+        ctx.state.screen_schemes[alias] = SimpleMapping(id=adopted)
+        ctx.persist()
+        return adopted
     scheme_id = await ctx.engine.dialect.create_screen_scheme(
         name=name,
         description=description,
@@ -447,6 +476,11 @@ async def create_issuetype_screen_scheme(
         scheme_table=ctx.state.screen_schemes,
         scheme_key="screenSchemeId",
     )
+    adopted = await _adopt_named(ctx, "issuetype_screen_scheme", name)
+    if adopted is not None:
+        ctx.state.issuetype_screen_schemes[alias] = SimpleMapping(id=adopted)
+        ctx.persist()
+        return adopted
     scheme_id = await ctx.engine.dialect.create_issuetype_screen_scheme(
         name=name,
         description=description,
@@ -516,6 +550,11 @@ async def create_field_configuration(
     existing = _existing_id_or_none(ctx.state.field_configurations, alias)
     if existing is not None:
         return existing
+    adopted = await _adopt_named(ctx, "field_configuration", name)
+    if adopted is not None:
+        ctx.state.field_configurations[alias] = FieldConfigurationMapping(id=adopted)
+        ctx.persist()
+        return adopted
     fc_id = await ctx.engine.dialect.create_field_configuration(
         name=name,
         description=description,
@@ -662,6 +701,12 @@ async def create_field_configuration_scheme(
         scheme_table=ctx.state.field_configurations,
         scheme_key="fieldConfigurationId",
     )
+    adopted = await _adopt_named(ctx, "field_configuration_scheme", name)
+    if adopted is not None:
+        ctx.state.field_configuration_schemes[alias] = SimpleMapping(id=adopted)
+        ctx.persist()
+        await ctx.engine.dialect.set_field_configuration_scheme_mappings(adopted, mappings=resolved)
+        return adopted
     scheme_id = await ctx.engine.dialect.create_field_configuration_scheme(
         name=name,
         description=description,
@@ -1209,6 +1254,11 @@ async def create_issuetype_scheme(
         m = _require_existing("create_issuetype_scheme", it_alias, ctx.state.issuetypes)
         issuetype_ids.append(m.id)
     default_id = ctx.state.issuetypes[default_issuetype].id
+    adopted = await _adopt_named(ctx, "issuetype_scheme", name)
+    if adopted is not None:
+        ctx.state.issuetype_schemes[alias] = SimpleMapping(id=adopted)
+        ctx.persist()
+        return adopted
     scheme_id = await ctx.engine.dialect.create_issuetype_scheme(
         name=name,
         description=description,
@@ -1348,6 +1398,24 @@ async def create_issue_security_scheme(
                     is_default=bool(entry.get("is_default", False)),
                 )
         return existing
+    adopted = await _adopt_named(ctx, "security_scheme", name)
+    if adopted is not None:
+        mapping = SecuritySchemeMapping(id=adopted)
+        ctx.state.security_schemes[alias] = mapping
+        ctx.persist()
+        await _capture_level_ids(ctx, alias, mapping, {e.get("alias", ""): e for e in levels or []})
+        declared = {entry["alias"]: entry for entry in levels or []}
+        for entry_alias, entry in declared.items():
+            if entry_alias not in mapping.level_ids:
+                await _create_level_and_record(
+                    ctx,
+                    alias,
+                    entry_alias,
+                    name=str(entry.get("name", "")),
+                    description=str(entry.get("description", "")),
+                    is_default=bool(entry.get("is_default", False)),
+                )
+        return adopted
     body_levels: list[dict[str, Any]] = []
     for entry in levels or []:
         body_levels.append(
@@ -1974,6 +2042,14 @@ async def create_permission_scheme(
     if existing is not None:
         await _fill_missing_grants(ctx, alias, grants or [])
         return existing
+    adopted = await _adopt_named(ctx, "permission_scheme", name)
+    if adopted is not None:
+        mapping = PermissionSchemeMapping(id=adopted)
+        ctx.state.permission_schemes[alias] = mapping
+        ctx.persist()
+        await _capture_grant_state(ctx, alias, mapping, [])
+        await _fill_missing_grants(ctx, alias, grants or [])
+        return adopted
     resolved: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
     if copy_from:
@@ -2278,6 +2354,20 @@ def _existing_id_or_none(table: Mapping[str, Any], alias: str) -> str | None:
     create ops for idempotent re-run support."""
     mapping = table.get(alias)
     return mapping.id if mapping is not None else None
+
+
+async def _adopt_named(ctx: MigrationContext, kind: str, name: str) -> str | None:
+    """Live id for ``name`` when the dialect can look it up, else None.
+
+    A create that reached Jira and crashed before persist leaves the object
+    live and the alias absent from state. Re-running adopts that object
+    instead of creating a duplicate.
+    """
+    finder = getattr(ctx.engine.dialect, "find_named_id", None)
+    if finder is None:
+        return None
+    found = await finder(kind, name)
+    return str(found) if found else None
 
 
 def _refuse_tmp(
@@ -2679,11 +2769,20 @@ async def create_workflow(
     dialect = ctx.engine.dialect
     live = await dialect.read_workflow_by_name(name)
     if live is not None:
-        raise ConfigurationError(
-            f"create_workflow: a workflow named {name!r} already exists in Jira. "
-            f"Regenerate the migration so it emits AdoptWorkflow instead, or rename "
-            f"the declaration."
+        # A crash after POST and before persist leaves the workflow in Jira.
+        # Adopt it so the same migration can resume. A name that already
+        # existed before this create is the same live object.
+        status_ids = {s.name: s.id for s in live.statuses if s.id}
+        _record_workflow_mapping(
+            ctx,
+            alias,
+            workflow_id=live.id,
+            name=live.name,
+            version_id=live.version_id,
+            version_number=live.version_number,
+            status_ids=status_ids,
         )
+        return live.id
     statuses = list(statuses)
     transitions = list(transitions)
     resolved_restrict: dict[str, dict[str, Any] | None] = {}
@@ -3372,11 +3471,11 @@ async def _automation_create_core(
     await dialect.probe_rule_management()
     live_uuid = await dialect.find_rule_uuid_by_name(name)
     if live_uuid is not None:
-        raise ConfigurationError(
-            f"create_automation_rule: a rule named {name!r} already exists in Jira. "
-            f"Regenerate the migration so it emits AdoptAutomationRule instead, or "
-            f"rename the declaration."
-        )
+        # Same resume case as the other creates: the rule exists in Jira and
+        # the alias is absent from state.
+        state.automation_rules[alias] = AutomationRuleMapping(id=live_uuid, name=name)
+        persist()
+        return live_uuid
     writer_specs = [(str(w["kind"]), str(w["value"])) for w in allowed_writers]
     if is_guard:
         await _guard_allowed_writer_check(

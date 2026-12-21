@@ -566,3 +566,18 @@ async def test_check_reports_security_level_the_schema_dropped():
     await _check_security_scheme(_Dialect(), SecProject, state, snap, report)
     assert any("Legacy" in warning and "level_replacements" in warning for warning in report.warnings)
     assert not any("Legacy" in error for error in report.errors)
+
+
+@pytest.mark.asyncio
+async def test_check_reports_schema_drift_from_diff():
+    """Check's own comparisons cover the insert path. A declared screen that
+    Jira does not have is still drift, and check reports it."""
+    from stint.schema.screen import Screen
+
+    registry.register_issuetype(Bug)
+    registry.register_project(Platform)
+    registry.register_custom_field(severity_field)
+    Screen(alias="bug_screen", name="Bug Screen", fields=["Summary"])
+    engine, _ = _engine_with(_snapshot(), _CREATE_FIELDS)
+    report = await engine.check(Platform, _state())
+    assert any(error.startswith("schema drift:") and "bug_screen" in error for error in report.errors)

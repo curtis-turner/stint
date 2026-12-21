@@ -257,6 +257,38 @@ async def test_paginate_follows_next_page_cursor():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_paginate_cursor_page_does_not_rewind_start_at():
+    """A page fetched through ``nextPage`` can echo a ``startAt`` ahead of
+    the previous request. That echo is the cursor page's own number, not a
+    reason to refetch the base path. After the cursor ends, the next
+    ``startAt`` request continues from the rows already yielded."""
+    page_two = f"{BASE}/rest/api/3/widgets/cursor2"
+    base = respx.get(f"{BASE}{TEST_PATH}")
+    base.mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={"values": [{"id": "a"}], "startAt": 0, "nextPage": page_two},
+            ),
+            httpx.Response(
+                200,
+                json={"values": [{"id": "c"}], "startAt": 2, "isLast": True},
+            ),
+        ]
+    )
+    respx.get(page_two).mock(
+        return_value=httpx.Response(
+            200,
+            json={"values": [{"id": "b"}], "startAt": 1, "isLast": False},
+        )
+    )
+    items = await _collect(common.paginate(_client(), TEST_PATH))
+    assert [item["id"] for item in items] == ["a", "b", "c"]
+    assert base.calls[1].request.url.params["startAt"] == "2"
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_paginate_self_referential_next_page_raises():
     """A cursor that keeps pointing at itself must not loop forever yielding
     the same items. It is verified across refetches first (stale-envelope

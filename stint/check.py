@@ -125,6 +125,7 @@ async def check_project(engine: Engine, project_cls: type[Project], state: State
     await _check_screen_lock_coverage(dialect, project_cls, state, snapshot, report)
     await _check_guards(dialect, project_cls, state, snapshot, report)
     await _check_workflows(dialect, project_cls, state, snapshot, report)
+    _report_schema_drift(project_cls, snapshot, state, report)
     return report
 
 
@@ -1136,3 +1137,59 @@ async def _createmeta_fields(dialect: Any, project_key: str) -> dict[str, set[st
             fields = it.get("fields") or {}
             out[str(it.get("id", ""))] = set(fields.keys())
     return out
+
+
+def _report_schema_drift(project_cls: type[Project], snapshot: Any, state: StateFile, report: CheckReport) -> None:
+    """Surface the same declared-vs-live drift ``revision --autogenerate`` sees.
+
+    Check's own comparisons cover the insert path. The diff covers the rest
+    of the schema: screens, schemes, workflows, and rules. A pending change
+    is an error, because the tenant does not match the declaration. Diff
+    warnings stay warnings.
+    """
+    from dataclasses import fields, is_dataclass
+
+    from stint.autogen.desired import build_desired_snapshot
+    from stint.autogen.diff import diff
+    from stint.registry import registry
+
+    # ``engine.check`` is also called with a Project class whose module was
+    # never imported into the registry. Diffing an empty desired snapshot
+    # would report every state mapping as an orphan.
+    registered = any(
+        cls is project_cls or getattr(cls, "__key__", None) == project_cls.__key__ for cls in registry.projects.values()
+    )
+    if not registered:
+        return
+    module = getattr(project_cls, "_declared_module", None) or project_cls.__module__
+    result = diff(desired=build_desired_snapshot(project_module=module), snapshot=snapshot, state=state)
+    seen = set(report.errors) | set(report.warnings)
+    for change in result.changes:
+        label = type(change).__name__
+        alias = getattr(change, "alias", None) or getattr(change, "scheme_alias", None) or ""
+        detail = ""
+        if is_dataclass(change):
+            bits = []
+            for item in fields(change):
+                value = getattr(change, item.name)
+                if item.name in {"alias", "scheme_alias"} or value in (None, "", (), [], {}):
+                    continue
+                bits.append(f"{item.name}={value!r}")
+            detail = "; ".join(bits)
+        message = f"schema drift: {label}"
+        if alias:
+            message += f" {alias}"
+        if detail:
+            message += f" ({detail})"
+        if message not in seen:
+            report.errors.append(message)
+            seen.add(message)
+    for warning in result.warnings:
+        # A state file can hold mappings for another project. Those are not
+        # drift in the project being checked.
+        if "is in state but not in schema" in warning:
+            continue
+        message = f"schema drift: {warning}"
+        if message not in seen:
+            report.warnings.append(message)
+            seen.add(message)

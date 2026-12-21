@@ -243,6 +243,10 @@ class _Cmp(Expression):
             return _cascade_clause(field, self.op, self.value)
         if self.op in ("is", "is not"):
             return f"{field} {self.op} EMPTY"
+        # JQL has no ``= EMPTY``. ``field == None`` is the empty match.
+        if self.value is None and self.op in ("=", "!="):
+            empty_op = "is" if self.op == "=" else "is not"
+            return f"{field} {empty_op} EMPTY"
         if self.op in ("=", "!=") and _is_text(self.column):
             # Text fields take ~ / !~ only; = is rejected server-side
             # ("not supported by the field", live). Jira has no exact-match
@@ -259,6 +263,8 @@ class _In(Expression):
 
     def compile(self, state: StateFile) -> str:
         field = self.column.resolve_jql_field(state)
+        if not self.values:
+            raise ConfigurationError(f"{field} in_() needs at least one value; Jira rejects an empty list")
         if _is_cascading(self.column):
             # cascadeOption is single-valued; multiple cascading matches
             # OR-combine into one clause per value.
@@ -275,6 +281,8 @@ class _NotIn(Expression):
 
     def compile(self, state: StateFile) -> str:
         field = self.column.resolve_jql_field(state)
+        if not self.values:
+            raise ConfigurationError(f"{field} not_in() needs at least one value; Jira rejects an empty list")
         if _is_cascading(self.column):
             return "(" + " AND ".join(_cascade_clause(field, "not in", v) for v in self.values) + ")"
         if _is_text(self.column):

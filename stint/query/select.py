@@ -45,13 +45,21 @@ class Select(Generic[M]):
         return self
 
     def compile(self, state: StateFile) -> str:
-        """Render the JQL string. Empty filters → empty JQL (matches everything)."""
+        """Render the JQL string.
+
+        ``POST /search/jql`` rejects an empty query and a query that is only
+        ``ORDER BY``. An unrestricted select is bounded with
+        ``created is not EMPTY``, which matches issues that have a created
+        timestamp.
+        """
         jql_parts: list[str] = []
         if self.filters:
             if len(self.filters) == 1:
                 jql_parts.append(self.filters[0].compile(state))
             else:
                 jql_parts.append(_And(list(self.filters)).compile(state))
+        else:
+            jql_parts.append("created is not EMPTY")
         if self.order_by_attrs:
             obs = []
             for col, direction in self.order_by_attrs:

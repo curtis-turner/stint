@@ -1056,25 +1056,25 @@ async def test_create_automation_rule_resolves_refs_and_records_state(tmp_path: 
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_create_automation_rule_refuses_name_collision(tmp_path: Any):
+async def test_create_automation_rule_adopts_name_collision(tmp_path: Any):
     mock = respx.mock
     _stub_automation(mock, summaries=[{"uuid": "existing", "name": "TRK: notify owner on close", "state": "ENABLED"}])
     engine = _engine()
     state = _state()
     rule = _rule(tmp_path)
     async with engine:
-        with pytest.raises(ConfigurationError, match="already exists"):
-            await _run_in_ctx(
-                engine,
-                state,
-                lambda: op.create_automation_rule(
-                    alias="trk_notify_on_close",
-                    name="TRK: notify owner on close",
-                    description="",
-                    payload=rule.payload_data,
-                    refs=[],
-                ),
-            )
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.create_automation_rule(
+                alias="trk_notify_on_close",
+                name="TRK: notify owner on close",
+                description="",
+                payload=rule.payload_data,
+                refs=[],
+            ),
+        )
+    assert state.automation_rules["trk_notify_on_close"].id == "existing"
 
 
 @pytest.mark.asyncio

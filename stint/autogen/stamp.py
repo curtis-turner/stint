@@ -16,6 +16,8 @@ Matching strategy:
   - Project:            match by key (more reliable than name)
   - ITSS / FCS:         match by the synthesized name from desired snapshot
                         (e.g. "PLAT Issue Type Screen Scheme")
+  - Permission / security schemes, workflows, workflow schemes, and
+    automation rules: match by name
 """
 
 from __future__ import annotations
@@ -26,11 +28,16 @@ from typing import TYPE_CHECKING, Any
 
 from stint.autogen.desired import build_desired_snapshot
 from stint.state.file import (
+    AutomationRuleMapping,
     CustomFieldMapping,
     FieldConfigurationMapping,
+    PermissionSchemeMapping,
     ProjectMapping,
     ScreenMapping,
+    SecuritySchemeMapping,
     SimpleMapping,
+    WorkflowMapping,
+    WorkflowSchemeMapping,
 )
 
 if TYPE_CHECKING:
@@ -72,6 +79,11 @@ def stamp(
     _stamp_fcs(state, snapshot_to_use, desired, report)
     _stamp_projects(state, snapshot_to_use, desired, report)
     _stamp_project_roles(state, snapshot_to_use, desired, report)
+    _stamp_permission_schemes(state, snapshot_to_use, desired, report)
+    _stamp_security_schemes(state, snapshot_to_use, desired, report)
+    _stamp_workflows(state, snapshot_to_use, desired, report)
+    _stamp_workflow_schemes(state, snapshot_to_use, desired, report)
+    _stamp_automation_rules(state, snapshot_to_use, desired, report)
     return report
 
 
@@ -379,3 +391,137 @@ def _stamp_projects(state, snapshot, desired, report) -> None:
             key=match.key,
         )
         report.matched.append(("project", alias, match.id))
+
+
+def _stamp_named(state_table, entries, desired_items, report, kind, record) -> None:
+    """Adopt each declared alias whose Jira name matches exactly one object."""
+    by_name = _index_by_name(entries)
+    for alias, want in desired_items.items():
+        match, conflict = _resolve_name(by_name, want.name)
+        if match is None:
+            if conflict:
+                report.skipped.append((kind, alias, conflict))
+            else:
+                report.unmatched.append((kind, alias))
+            continue
+        match_id = str(getattr(match, "id", None) or getattr(match, "uuid", ""))
+        if alias in state_table:
+            existing = state_table[alias]
+            if existing.id != match_id:
+                report.skipped.append((kind, alias, f"state already maps to {existing.id!r}, Jira has {match_id!r}"))
+            continue
+        record(alias, match)
+        report.matched.append((kind, alias, match_id))
+
+
+def _stamp_permission_schemes(state, snapshot, desired, report) -> None:
+    def record(alias: str, match: Any) -> None:
+        grants = [
+            {"permission": g.permission, "type": g.holder_type, "parameter": g.holder_parameter} for g in match.grants
+        ]
+        state.permission_schemes[alias] = PermissionSchemeMapping(id=match.id, grants=grants)
+
+    _stamp_named(
+        state.permission_schemes,
+        snapshot.permission_schemes.values(),
+        desired.permission_schemes,
+        report,
+        "permission_scheme",
+        record,
+    )
+
+
+def _stamp_security_schemes(state, snapshot, desired, report) -> None:
+    def record(alias: str, match: Any) -> None:
+        want = desired.security_schemes[alias]
+        by_level_name = {level.name: level for level in match.levels}
+        level_ids: dict[str, str] = {}
+        default_level_id = match.default_security_level_id
+        for level in want.levels:
+            live = by_level_name.get(level.name)
+            if live is None:
+                continue
+            level_ids[level.alias] = live.id
+            if live.is_default:
+                default_level_id = live.id
+        state.security_schemes[alias] = SecuritySchemeMapping(
+            id=match.id,
+            default_level_id=default_level_id,
+            level_ids=level_ids,
+        )
+
+    _stamp_named(
+        state.security_schemes,
+        snapshot.security_schemes.values(),
+        desired.security_schemes,
+        report,
+        "security_scheme",
+        record,
+    )
+
+
+def _stamp_workflows(state, snapshot, desired, report) -> None:
+    def record(alias: str, match: Any) -> None:
+        state.workflows[alias] = WorkflowMapping(
+            id=match.id,
+            name=match.name,
+            version_id=match.version_id,
+            version_number=match.version_number,
+            status_ids={status.name: status.id for status in match.statuses if status.id},
+        )
+
+    _stamp_named(state.workflows, snapshot.workflows.values(), desired.workflows, report, "workflow", record)
+
+
+def _stamp_workflow_schemes(state, snapshot, desired, report) -> None:
+    wf_alias_by_name = {mapping.name.casefold(): alias for alias, mapping in state.workflows.items() if mapping.name}
+    for alias, want in desired.workflows.items():
+        wf_alias_by_name.setdefault(want.name.casefold(), alias)
+    it_alias_by_id = {mapping.id: alias for alias, mapping in state.issuetypes.items()}
+
+    def record(alias: str, match: Any) -> None:
+        want = desired.workflow_schemes[alias]
+        mapping = WorkflowSchemeMapping(id=match.id, default_workflow=want.default)
+        for it_alias, wf_alias in want.mappings:
+            mapping.mappings[it_alias] = wf_alias
+            workflow = state.workflows.get(wf_alias)
+            issuetype = state.issuetypes.get(it_alias)
+            if workflow is not None:
+                mapping.workflows[wf_alias] = workflow.id
+            if issuetype is not None:
+                mapping.issue_type_ids[it_alias] = issuetype.id
+        # Live mappings fill ids the declaration did not name, when the
+        # issuetype and workflow are already in state.
+        for issue_type_id, workflow_name in match.mappings.items():
+            it_alias = it_alias_by_id.get(str(issue_type_id))
+            wf_alias = wf_alias_by_name.get(str(workflow_name).casefold())
+            if it_alias and wf_alias:
+                mapping.mappings.setdefault(it_alias, wf_alias)
+        state.workflow_schemes[alias] = mapping
+
+    _stamp_named(
+        state.workflow_schemes,
+        snapshot.workflow_schemes.values(),
+        desired.workflow_schemes,
+        report,
+        "workflow_scheme",
+        record,
+    )
+
+
+def _stamp_automation_rules(state, snapshot, desired, report) -> None:
+    def record(alias: str, match: Any) -> None:
+        state.automation_rules[alias] = AutomationRuleMapping(
+            id=match.uuid,
+            name=match.name,
+            enabled=match.state == "ENABLED",
+        )
+
+    _stamp_named(
+        state.automation_rules,
+        snapshot.automation_rules.values(),
+        desired.automation_rules,
+        report,
+        "automation_rule",
+        record,
+    )

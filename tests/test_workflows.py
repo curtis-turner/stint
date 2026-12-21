@@ -949,7 +949,7 @@ async def test_create_workflow_reuses_existing_statuses():
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_create_workflow_refuses_name_collision():
+async def test_create_workflow_adopts_name_collision():
     mock = respx.mock
     _stub_restrict_facts(mock)
     mock.get(f"{CLOUD_ROOT}/workflows/search").mock(
@@ -965,18 +965,18 @@ async def test_create_workflow_refuses_name_collision():
     engine = _engine()
     state = _state()
     async with engine:
-        with pytest.raises(ConfigurationError, match="already exists"):
-            await _run_in_ctx(
-                engine,
-                state,
-                lambda: op.create_workflow(
-                    alias="tracker_flow",
-                    name="Tracker Workflow",
-                    statuses=[{"name": "Open", "category": "new"}],
-                    initial="Open",
-                    transitions=[],
-                ),
-            )
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.create_workflow(
+                alias="tracker_flow",
+                name="Tracker Workflow",
+                statuses=[{"name": "Open", "category": "new"}],
+                initial="Open",
+                transitions=[],
+            ),
+        )
+    assert state.workflows["tracker_flow"].id == "existing"
 
 
 @pytest.mark.asyncio
