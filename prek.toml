@@ -49,3 +49,16 @@ entry = "uv run ty check"
 files = "\\.py$"
 pass_filenames = false
 require_serial = true
+
+# Coverage: the full suite must keep 100% line and branch coverage.
+# pass_filenames = false runs every test; a partial run would fail the gate.
+# Trigger on Python and on the coverage config, so a dropped test or a
+# lowered threshold cannot land in a commit.
+[[repos.hooks]]
+id = "coverage"
+name = "pytest coverage"
+language = "system"
+entry = "uv run pytest --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100"
+files = "^(stint/|tests/|pyproject\\.toml)"
+pass_filenames = false
+require_serial = true
