@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import warnings
 from typing import Any
 
@@ -758,13 +759,18 @@ async def test_permission_workflow_named_and_search_reads(monkeypatch: pytest.Mo
         with pytest.raises(ReflectionError):
             await dialect.get_workflow_scheme("3")
 
-        respx.post(f"{ROOT}/workflowscheme/update/mappings").mock(return_value=httpx.Response(200, json=["nope"]))
+        mappings = respx.post(f"{ROOT}/workflowscheme/update/mappings").mock(
+            return_value=httpx.Response(200, json=["nope"])
+        )
         assert (
             await dialect.get_required_scheme_mappings(
                 scheme_id="1", workflows_for_issue_types=[], default_workflow_id="wf"
             )
             == {}
         )
+        assert json.loads(mappings.calls.last.request.read())["defaultWorkflowId"] == "wf"
+        assert await dialect.get_required_scheme_mappings(scheme_id="1", workflows_for_issue_types=[]) == {}
+        assert "defaultWorkflowId" not in json.loads(mappings.calls.last.request.read())
 
         respx.post(f"{ROOT}/search/jql").mock(
             return_value=httpx.Response(200, json={"issues": [{"id": "1"}], "nextPageToken": None})
