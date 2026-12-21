@@ -481,7 +481,7 @@ def _render_one(change: Change, allow_lockout: bool = False) -> str:
         )
 
     if isinstance(change, AddCustomFieldOption):
-        parent_kv = f",\n        parent={change.parent!r}," if change.parent is not None else ""
+        parent_kv = f"\n        parent={change.parent!r}," if change.parent is not None else ""
         return (
             f"    await op.add_custom_field_option(\n"
             f"        field_alias={change.field_alias!r},\n"
@@ -490,7 +490,7 @@ def _render_one(change: Change, allow_lockout: bool = False) -> str:
         )
 
     if isinstance(change, RemoveCustomFieldOption):
-        parent_kv = f",\n        parent={change.parent!r}," if change.parent is not None else ""
+        parent_kv = f"\n        parent={change.parent!r}," if change.parent is not None else ""
         return (
             f"    await op.remove_custom_field_option(\n"
             f"        field_alias={change.field_alias!r},\n"
