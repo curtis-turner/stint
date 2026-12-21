@@ -490,7 +490,7 @@ def _field_response(field_id: str, name: str) -> dict:
                     "success": True,
                     "fieldAssociationWithIssueTypes": {
                         "field": {"fieldId": field_id, "name": name, "description": "", "scope": "PROJECT"},
-                        "fieldOptions": {"edges": []},
+                        "fieldOptions": {"edges": [], "pageInfo": {"hasNextPage": False}},
                     },
                 }
             }
@@ -528,7 +528,7 @@ async def test_tmp_upsert_field_preserves_existing_option_ids_on_edit():
                                     "description": "",
                                     "scope": "PROJECT",
                                 },
-                                "fieldOptions": {"edges": []},
+                                "fieldOptions": {"edges": [], "pageInfo": {"hasNextPage": False}},
                             },
                         }
                     }
@@ -942,6 +942,73 @@ async def test_tmp_set_layout_harvests_template_from_snapshot():
     assert item["sectionType"] == "secondary"
     assert item["data"]["operations"] == {"move": True}
     assert item["data"]["provider"] == {"k": "v"}
+
+
+@pytest.mark.asyncio
+async def test_tmp_set_layout_appends_harvested_item_instead_of_copying_sibling_position():
+    """A sibling item's position belongs to that work type. Copying it can
+    place the new field ahead of items already on this layout."""
+    current = TmpLayout(
+        layout_id="layout-new",
+        owner=TmpLayoutOwner(id="10007", name="Bug", description="A bug", avatar_id="1", icon_url="x"),
+        items=(
+            TmpLayoutItem(
+                field_id="summary",
+                key="summary",
+                name="Summary",
+                type_key="",
+                custom=False,
+                global_=True,
+                required=True,
+                section="content",
+                position=100,
+                external_uuid="uuid-summary",
+                description="",
+                operations={},
+                provider={},
+            ),
+        ),
+    )
+    sibling_layout = TmpLayout(
+        layout_id="layout-sibling",
+        owner=TmpLayoutOwner(id="10008", name="Other", description="", avatar_id="1", icon_url="x"),
+        items=(
+            TmpLayoutItem(
+                field_id="customfield_1",
+                key="customfield_1",
+                name="Severity",
+                type_key=SelectField.jira_type_id,
+                custom=True,
+                global_=False,
+                required=False,
+                section="secondary",
+                position=10,
+                external_uuid="uuid-from-sibling",
+                description="",
+                operations={},
+                provider={},
+            ),
+        ),
+    )
+    snap = TmpSnapshot(snapshot=_empty_snapshot(), layouts={"10008": sibling_layout})
+    dialect = _LayoutCapturingDialect()
+    ctx = TmpApplyContext(
+        dialect=cast("TmpDialect", dialect),
+        project=TmpProjectContext(
+            cloud_id="cloud-1",
+            project_id="10001",
+            project_uuid="proj-uuid-1",
+            key="VM",
+            name="Vulnerability Management",
+        ),
+        state=TmpState(fields={"severity": "customfield_1"}, worktypes={"bug": "10007"}),
+    )
+    desired = TmpDesiredWorkType(alias="bug", name="Bug", description="A bug", field_aliases=("severity",))
+    await tmp_set_layout(ctx, "bug", desired, current, snapshot=snap)
+    assert dialect.written is not None
+    written = {item.field_id: item.position for item in dialect.written.items}
+    assert written["summary"] == 100
+    assert written["customfield_1"] == 200
 
 
 @pytest.mark.asyncio

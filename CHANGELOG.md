@@ -18,6 +18,10 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `stint check` reports schema drift that `revision --autogenerate` would emit, including screens, schemes, workflows, and rules.
 - Unbounded `select()` compiles to `created is not EMPTY`, because `POST /search/jql` rejects an empty query. `field == None` compiles to `is EMPTY`. An empty `in_()` or `not_in()` raises.
 - Create ops adopt a live object of the same name when the alias is absent from state, so a crash after the Jira write and before persist can resume. That covers custom fields, screens, screen schemes, issue-type screen schemes, field configurations, field-configuration schemes, issue-type schemes, issue security schemes, permission schemes, workflows, and automation rules.
+- Associating an issue security scheme follows a 303 `Location` to the task bean. An empty 303 is no longer treated as a finished association.
+- `Retry-After` is capped at 60 seconds.
+- Workflow diff compares the initial status and each declared status category. Role-name lookups for permission grants, security members, role membership, transition restricts, and automation role refs are case-insensitive.
+- Team-managed field enumeration fails when a field's options are truncated. A layout item copied from a sibling work type is appended at the next position on the target layout.
 
 ## [0.40.1] - 2026-12-20
 

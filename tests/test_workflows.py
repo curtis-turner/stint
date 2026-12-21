@@ -469,6 +469,63 @@ def test_diff_role_restrict_matches_case_insensitive_role_name():
     assert not any(isinstance(c, UpdateWorkflow) for c in result.changes)
 
 
+def test_diff_workflow_status_category_drift_emits_update():
+    _schema()
+    live = _matching_live_workflow(close_conditions=_role_restrict("10360"))
+    drifted = WorkflowSnapshot(
+        id=live.id,
+        name=live.name,
+        version_id=live.version_id,
+        version_number=live.version_number,
+        statuses=(
+            WorkflowStatusSnapshot(id="10001", name="Open", category="done"),
+            WorkflowStatusSnapshot(id="10002", name="In Progress", category="indeterminate"),
+            WorkflowStatusSnapshot(id="10003", name="Done", category="done"),
+        ),
+        transitions=live.transitions,
+    )
+    snap = _snapshot()
+    snap.workflows[drifted.name] = drifted
+    snap.project_roles["Administrators"] = "10360"
+    snap.workflow_schemes["10000"] = WorkflowSchemeSnapshot(
+        id="10000", name="Tracker WFS", default_workflow="Tracker Workflow"
+    )
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=_managed_workflow_state(drifted))
+    assert any(isinstance(c, UpdateWorkflow) for c in result.changes)
+
+
+def test_diff_workflow_initial_status_drift_emits_update():
+    _schema()
+    live = _matching_live_workflow(close_conditions=_role_restrict("10360"))
+    drifted = WorkflowSnapshot(
+        id=live.id,
+        name=live.name,
+        version_id=live.version_id,
+        version_number=live.version_number,
+        statuses=live.statuses,
+        transitions=(
+            TransitionSnapshot(id="1", name="Create", to_status="In Progress", is_initial=True),
+            TransitionSnapshot(id="2", name="Start", from_statuses=("Open",), to_status="In Progress"),
+            TransitionSnapshot(
+                id="3",
+                name="Close",
+                from_statuses=("In Progress",),
+                to_status="Done",
+                conditions=_role_restrict("10360"),
+            ),
+        ),
+    )
+    snap = _snapshot()
+    snap.workflows[drifted.name] = drifted
+    snap.project_roles["Administrators"] = "10360"
+    snap.workflow_schemes["10000"] = WorkflowSchemeSnapshot(
+        id="10000", name="Tracker WFS", default_workflow="Tracker Workflow"
+    )
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=_managed_workflow_state(drifted))
+    update = next(c for c in result.changes if isinstance(c, UpdateWorkflow))
+    assert update.initial == "Open"
+
+
 def test_diff_workflow_scheme_default_compares_names_not_aliases():
     """Reflection stores the default as a workflow name. An in-sync scheme
     whose alias differs from that name must not emit an update."""
@@ -533,9 +590,9 @@ def _live_workflow_snapshot(properties: dict[str, dict[str, str]] | None = None)
         version_id="v-1",
         version_number=3,
         statuses=(
-            WorkflowStatusSnapshot(id="10001", name="Open"),
-            WorkflowStatusSnapshot(id="10002", name="In Progress"),
-            WorkflowStatusSnapshot(id="10003", name="Done"),
+            WorkflowStatusSnapshot(id="10001", name="Open", category="new"),
+            WorkflowStatusSnapshot(id="10002", name="In Progress", category="indeterminate"),
+            WorkflowStatusSnapshot(id="10003", name="Done", category="done"),
         ),
         transitions=(
             TransitionSnapshot(id="1", name="Create", from_statuses=(), to_status="Open", is_initial=True, raw={}),

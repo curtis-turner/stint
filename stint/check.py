@@ -47,6 +47,19 @@ if TYPE_CHECKING:
 
 _SELECT_STYLES = (SelectField, MultiSelectField, RadioButtonsField, CheckboxesField)
 
+
+def _role_named(roles: dict[str, Any], name: str) -> Any:
+    """Value stored under a role name. Jira role names are unique without regard to case."""
+    direct = roles.get(name)
+    if direct is not None:
+        return direct
+    folded = name.casefold()
+    for live_name, value in roles.items():
+        if live_name.casefold() == folded:
+            return value
+    return None
+
+
 # Attributes never expected on a create screen: derived/read-only, set
 # through transitions, or stripped by stint's own insert builder.
 _CREATE_EXEMPT = frozenset({"key", "status", "status_category", "created", "updated", "resolution", "reporter"})
@@ -262,7 +275,7 @@ async def _check_roles(
     if proj_snap is None:
         return  # project existence already reported
     for role_name, actors in roles.items():
-        live = proj_snap.roles.get(role_name)
+        live = _role_named(proj_snap.roles, role_name)
         if live is None:
             report.errors.append(f"role {role_name!r} declared in __roles__ does not exist on project {report.project}")
             continue
@@ -698,6 +711,21 @@ async def _check_workflows(
         live_status_names = {s.name for s in live.statuses}
         for missing in sorted(declared_status_names - live_status_names):
             report.errors.append(f"workflow {wf_alias!r}: declared status {missing!r} is not on the live workflow")
+        live_by_name = {status.name: status for status in live.statuses}
+        for status in project_cls_workflow.statuses:
+            live_status = live_by_name.get(status.name)
+            if live_status is not None and live_status.category != status.category:
+                report.errors.append(
+                    f"workflow {wf_alias!r}: status {status.name!r} is {live_status.category!r} in Jira "
+                    f"but the schema declares {status.category!r}"
+                )
+        declared_initial = getattr(getattr(project_cls_workflow, "initial", None), "name", None)
+        live_initial = next((transition.to_status for transition in live.transitions if transition.is_initial), "")
+        if declared_initial and live_initial and live_initial != declared_initial:
+            report.errors.append(
+                f"workflow {wf_alias!r}: initial status is {live_initial!r} in Jira "
+                f"but the schema declares {declared_initial!r}"
+            )
         # Status properties drift: declared maps vs the live status node's
         # (the server-enforced whole-issue locks like jira.issue.editable
         # live here, so silent drift is a security-relevant finding).
@@ -807,7 +835,8 @@ def _declared_restrict_parameters(
     perms = [h.key for h in holders if type(h).__name__ == "Permission"]
     if not (roles or groups or users or perms):
         return None
-    role_ids = [role_name_to_id.get(n) for n in roles]
+    folded_roles = {name.casefold(): role_id for name, role_id in role_name_to_id.items()}
+    role_ids = [folded_roles.get(n.casefold()) for n in roles]
     if roles and any(rid is None for rid in role_ids):
         return None
     group_ids = [group_name_to_id.get(n) for n in groups]

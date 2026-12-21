@@ -20,6 +20,7 @@ paths at once.
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -273,7 +274,9 @@ async def tmp_set_layout(
             template = await _find_template_remote(ctx, field_id, skip_worktype_alias=worktype_alias)
         df = desired_all.fields.get(alias) if desired_all is not None else None
         if template is not None:
-            new_items.append(template)
+            # The sibling's position belongs to that work type. Copying it
+            # can collide with a kept item and reorder this layout on write.
+            new_items.append(dataclasses.replace(template, position=next_position))
         else:
             new_items.append(_synthesize_template_item(field_id, alias, df, next_position))
         kept_field_ids.add(field_id)

@@ -649,6 +649,32 @@ async def test_retry_on_429_then_success():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_retry_after_is_capped(monkeypatch):
+    """A Retry-After of hours must not stall the client for that long."""
+    from stint.client.http import RETRY_AFTER_CAP_SECONDS
+
+    slept: list[float] = []
+
+    async def _sleep(delay: float) -> None:
+        slept.append(delay)
+
+    monkeypatch.setattr("stint.client.http.asyncio.sleep", _sleep)
+    respx.get(f"{BASE}/rest/api/3/serverInfo").mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": "3600"}),
+            httpx.Response(200, json={"baseUrl": BASE, "version": "9", "deploymentType": "Cloud"}),
+        ]
+    )
+    client = _raw_client()
+    try:
+        await client.get_json(f"{BASE}/rest/api/3/serverInfo")
+    finally:
+        await client.close()
+    assert slept == [RETRY_AFTER_CAP_SECONDS]
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_retry_on_503_then_success():
     respx.get(f"{CLOUD_ROOT}/serverInfo").mock(
         side_effect=[

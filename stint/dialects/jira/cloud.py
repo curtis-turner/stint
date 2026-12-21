@@ -3273,8 +3273,8 @@ class JiraCloudDialect(AutomationRuleClient):
         body: dict[str, Any] = {"projectId": project_id, "schemeId": scheme_id}
         if old_to_new_level_mappings:
             body["oldToNewSecurityLevelMappings"] = old_to_new_level_mappings
-        result = await self.client.put_json(f"{self.api_root}/issuesecurityschemes/project", json=body)
-        return result
+        result = await self.client.put_for_task(f"{self.api_root}/issuesecurityschemes/project", json=body)
+        return result if isinstance(result, dict) else {}
 
     async def disassociate_security_scheme_from_project(self, project_id: str) -> None:
         """Disassociate the issue security scheme from a project, falling back to Jira's default.
