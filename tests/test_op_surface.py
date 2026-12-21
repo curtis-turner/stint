@@ -62,6 +62,9 @@ async def _run_in_ctx(
 @pytest.mark.asyncio
 @respx.mock
 async def test_create_screen_records_id():
+    respx.get(f"{CLOUD_ROOT}/screens").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(
         f"{CLOUD_ROOT}/screens",
         json__eq={
@@ -226,6 +229,9 @@ async def test_add_screen_tab_field_rejects_unknown_tab():
 @pytest.mark.asyncio
 @respx.mock
 async def test_create_screen_scheme_resolves_screen_aliases():
+    respx.get(f"{CLOUD_ROOT}/screenscheme").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(
         f"{CLOUD_ROOT}/screenscheme",
         json__eq={
@@ -293,6 +299,9 @@ async def test_delete_screen_scheme():
 @respx.mock
 async def test_create_issuetype_screen_scheme_resolves_default_and_typed_mappings():
     """Both 'default' and a typed issuetype alias resolve correctly."""
+    respx.get(f"{CLOUD_ROOT}/issuetypescreenscheme").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(
         f"{CLOUD_ROOT}/issuetypescreenscheme",
         json__eq={
@@ -368,6 +377,10 @@ async def test_delete_issuetype_screen_scheme():
 @pytest.mark.asyncio
 @respx.mock
 async def test_create_field_configuration():
+    respx.get(f"{CLOUD_ROOT}/config/fieldschemes").mock(return_value=httpx.Response(404, json={}))
+    respx.get(f"{CLOUD_ROOT}/fieldconfiguration").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(
         f"{CLOUD_ROOT}/fieldconfiguration",
         json__eq={
@@ -400,6 +413,10 @@ async def test_create_field_configuration_retired_raises_configuration_error():
     into a ConfigurationError that points at RFC-103/104/105 (and the
     in-tree Phase 3 plan), instead of letting the raw 400 leak to the
     schema author."""
+    respx.get(f"{CLOUD_ROOT}/config/fieldschemes").mock(return_value=httpx.Response(404, json={}))
+    respx.get(f"{CLOUD_ROOT}/fieldconfiguration").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(
         f"{CLOUD_ROOT}/fieldconfiguration",
         json__eq={
@@ -549,6 +566,10 @@ async def test_delete_field_configuration():
 @pytest.mark.asyncio
 @respx.mock
 async def test_create_field_configuration_scheme_creates_and_sets_mappings():
+    respx.get(f"{CLOUD_ROOT}/config/fieldschemes").mock(return_value=httpx.Response(404, json={}))
+    respx.get(f"{CLOUD_ROOT}/fieldconfigurationscheme").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(
         f"{CLOUD_ROOT}/fieldconfigurationscheme",
         json__eq={
@@ -1000,6 +1021,9 @@ async def test_set_project_field_configuration_scheme():
 async def test_create_issuetype_scheme_resolves_member_aliases_to_ids():
     """create_issuetype_scheme resolves each member alias to its Jira id,
     plus the default issuetype, and persists state.issuetype_schemes."""
+    respx.get(f"{CLOUD_ROOT}/issuetypescheme").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(
         f"{CLOUD_ROOT}/issuetypescheme",
         json__eq={
@@ -1037,6 +1061,9 @@ async def test_create_issuetype_scheme_accepts_issueTypeSchemeId_response_shape(
     {"issueTypeSchemeId": "..."} rather than the more common {"id": ...}
     shape. Surfaced by the live-Cloud smoke; pinned in a unit test so the
     next time someone narrows the response parser, this fails fast."""
+    respx.get(f"{CLOUD_ROOT}/issuetypescheme").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(f"{CLOUD_ROOT}/issuetypescheme").mock(
         return_value=httpx.Response(201, json={"issueTypeSchemeId": "10146"})
     )
@@ -1231,7 +1258,10 @@ async def test_delete_missing_alias_is_noop():
 async def test_create_issue_security_scheme_records_levels_and_default():
     """The create POST carries the declared levels inline (isDefault flag ok);
     since neither create nor add-level returns level ids, a follow-up scheme
-    GET fills level_ids/default_level_id into state."""
+    GET fills level_ids/default_level_id into     state."""
+    respx.get(f"{CLOUD_ROOT}/issuesecurityschemes").mock(
+        return_value=httpx.Response(200, json={"issueSecuritySchemes": []})
+    )
     create_route = respx.post(f"{CLOUD_ROOT}/issuesecurityschemes").mock(
         return_value=httpx.Response(
             200,
@@ -1858,6 +1888,37 @@ async def test_create_project_adopts_live_key_missing_from_state():
         await engine.close()
     assert not project_post.called
     assert state.projects["bug_tracker"].id == "p-1"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_create_screen_adopts_existing_name_and_records_tabs():
+    """A crash after POST /screens and before persist leaves the screen live.
+    Re-running adopts it and records the tabs already on it."""
+    respx.get(f"{CLOUD_ROOT}/screens").mock(
+        return_value=httpx.Response(
+            200,
+            json={"values": [{"id": "scr-9", "name": "Bug Screen"}], "isLast": True, "startAt": 0, "maxResults": 1},
+        )
+    )
+    respx.get(f"{CLOUD_ROOT}/screens/scr-9/tabs").mock(
+        return_value=httpx.Response(200, json=[{"id": "tab-3", "name": "Fields"}])
+    )
+    respx.get(f"{CLOUD_ROOT}/screens/scr-9/tabs/tab-3/fields").mock(return_value=httpx.Response(200, json=[]))
+    create_post = respx.post(f"{CLOUD_ROOT}/screens")
+    state = StateFile(env="dev", jira_url=BASE)
+    engine = _cloud_engine()
+    try:
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.create_screen(alias="bug_screen", name="Bug Screen"),
+        )
+    finally:
+        await engine.close()
+    assert not create_post.called
+    assert state.screens["bug_screen"].id == "scr-9"
+    assert state.screens["bug_screen"].tab_ids == {"Fields": "tab-3"}
 
 
 @pytest.mark.asyncio

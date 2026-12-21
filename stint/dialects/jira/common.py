@@ -125,12 +125,15 @@ async def paginate(
     preloaded: dict[str, Any] | None = None  # recovered-from-glitch response
     prev_page: list[dict[str, Any]] | None = None  # last page's raw values, for overlap detection
     while True:
+        fetched_via_cursor = False
         if preloaded is not None:
             resp = preloaded
             preloaded = None
+            fetched_via_cursor = True
         elif next_url is not None:
             resp = await client.get_json(next_url)
             next_url = None
+            fetched_via_cursor = True
         else:
             params = {"startAt": start, "maxResults": page_size}
             if extra_params:
@@ -157,7 +160,11 @@ async def paginate(
             )
 
         echoed = resp.get("startAt")
-        if echoed is not None and echoed != start:
+        # A page fetched through ``nextPage`` is addressed by that URL, not
+        # by our ``startAt``. Comparing its echo to the previous page's
+        # start would treat the next page as a cursor ahead of us and
+        # refetch an earlier page from the base path.
+        if not fetched_via_cursor and echoed is not None and echoed != start:
             try:
                 echoed_int = int(echoed)
             except (TypeError, ValueError):
@@ -241,6 +248,9 @@ async def paginate(
                 continue
             seen_next_urls.add(cursor)
             next_url = cursor
+            # Keep ``start`` aligned with the pages already yielded so a
+            # later startAt fallback does not rewind to an earlier page.
+            start += len(fetched)
             continue
 
         if not fetched:

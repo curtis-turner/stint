@@ -18,6 +18,7 @@ from stint import (
     select,
 )
 from stint.engine import Engine
+from stint.exceptions import ConfigurationError
 from stint.registry import registry
 from stint.state.file import CustomFieldMapping
 
@@ -138,6 +139,24 @@ def test_compile_is_null():
 
     stmt = select(p.Bug).where(p.Bug.c.assignee.is_null())
     assert stmt.compile(_platform_state()) == "assignee is EMPTY"
+
+
+def test_compile_none_comparison_uses_empty():
+    import examples.company_managed.platform_schema as p
+
+    state = _platform_state()
+    assert select(p.Bug).where(p.Bug.c.assignee == None).compile(state) == "assignee is EMPTY"  # noqa: E711
+    assert select(p.Bug).where(p.Bug.c.assignee != None).compile(state) == "assignee is not EMPTY"  # noqa: E711
+
+
+def test_compile_empty_in_raises():
+    import examples.company_managed.platform_schema as p
+
+    state = _platform_state()
+    with pytest.raises(ConfigurationError, match="at least one value"):
+        select(p.Bug).where(p.Bug.c.severity.in_([])).compile(state)
+    with pytest.raises(ConfigurationError, match="at least one value"):
+        select(p.Bug).where(p.Bug.c.severity.not_in([])).compile(state)
 
 
 def test_compile_order_by():
@@ -733,10 +752,10 @@ def test_quote_escapes_jql_control_characters():
     assert _quote(None) == "EMPTY"
 
 
-# ── No filters → empty JQL → all issues ──────────────────────────────
+# ── No filters → bounded JQL that still matches every created issue ──
 @pytest.mark.asyncio
 @respx.mock
-async def test_select_no_filters_emits_empty_jql():
+async def test_select_no_filters_emits_bounded_jql():
     import json
 
     import examples.company_managed.platform_schema as p
@@ -754,4 +773,4 @@ async def test_select_no_filters_emits_empty_jql():
             await session.scalars(select(p.Bug))
         finally:
             await engine.close()
-    assert captured == [""]
+    assert captured == ["created is not EMPTY"]

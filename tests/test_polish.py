@@ -1512,6 +1512,9 @@ async def test_create_cascading_field_creates_parents_then_children():
     POST with optionId naming the parent's fresh option id."""
     from stint.fields import CascadingSelectField
 
+    respx.get(f"{CLOUD_ROOT}/field/search").mock(
+        return_value=httpx.Response(200, json={"values": [], "isLast": True, "startAt": 0, "maxResults": 0})
+    )
     respx.post(f"{CLOUD_ROOT}/field").mock(return_value=httpx.Response(201, json={"id": "customfield_10077"}))
     respx.put(f"{CLOUD_ROOT}/field/customfield_10077").mock(return_value=httpx.Response(204))
     respx.get(f"{CLOUD_ROOT}/field/customfield_10077/context").mock(

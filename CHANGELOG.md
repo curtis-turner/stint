@@ -13,6 +13,11 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Screen diff matches system fields by Jira's wire id, so `Fix Versions` matches live `fixVersions`. Fields on the live screen that the schema dropped are reported. Removals are still not emitted.
 - Lockout membership includes roles the account holds through a group. Group-name comparisons are case-insensitive. Renaming a project role clears the cached role and membership maps.
 - Re-running `add_custom_field_option` returns the id already in state. `create_project` adopts a live project whose key is absent from state, and records the project before adding the lead to a role.
+- Pagination follows a `nextPage` cursor without treating that page's `startAt` echo as a new page number. Workflow reflection continues when `isLast` is missing and the page is full. Workflow lookup pages `queryString` and matches the exact name. A truncated `user?expand=groups` list is replaced with `GET /user/groups`.
+- `stamp` records permission schemes, security schemes, workflows, workflow schemes, and automation rules that already exist under the declared name.
+- `stint check` reports schema drift that `revision --autogenerate` would emit, including screens, schemes, workflows, and rules.
+- Unbounded `select()` compiles to `created is not EMPTY`, because `POST /search/jql` rejects an empty query. `field == None` compiles to `is EMPTY`. An empty `in_()` or `not_in()` raises.
+- Create ops adopt a live object of the same name when the alias is absent from state, so a crash after the Jira write and before persist can resume. That covers custom fields, screens, screen schemes, issue-type screen schemes, field configurations, field-configuration schemes, issue-type schemes, issue security schemes, permission schemes, workflows, and automation rules.
 
 ## [0.40.1] - 2026-12-20
 

@@ -571,3 +571,24 @@ async def test_reflect_captures_issuetype_schemes_with_members():
     assert its.name == "PLAT Issue Type Scheme"
     assert its.default_issuetype_id == "10100"
     assert its.issuetype_ids == ("10100", "10101")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_reflect_workflows_continues_when_is_last_is_missing():
+    """A full page with no ``isLast`` is not the end of the workflow list."""
+    _stub_empty_admin(respx.mock)
+
+    def _page(request: httpx.Request) -> httpx.Response:
+        start = int(request.url.params.get("startAt", "0"))
+        if start == 0:
+            values = [{"id": f"wf-{i}", "name": f"Flow {i}"} for i in range(50)]
+            return httpx.Response(200, json={"values": values, "statuses": []})
+        return httpx.Response(200, json={"values": [{"id": "wf-last", "name": "Last Flow"}], "statuses": []})
+
+    respx.get(f"{CLOUD_ROOT}/workflows/search").mock(side_effect=_page)
+    async with _cloud_engine() as eng:
+        snap = await eng.reflect()
+    assert "Flow 0" in snap.workflows
+    assert "Last Flow" in snap.workflows
+    assert len(snap.workflows) == 51

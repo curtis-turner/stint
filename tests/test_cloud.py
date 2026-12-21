@@ -1119,3 +1119,44 @@ async def test_cloud_add_custom_field_option_child_sends_optionid():
     opt_id = await dialect.add_custom_field_option("customfield_10503", "eu", parent_id="30001")
     assert opt_id == "30005"
     assert route.calls.last.request.content.decode() == '{"options":[{"value":"eu","optionId":"30001"}]}'
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_read_workflow_by_name_pages_past_partial_matches():
+    """``queryString`` is a partial match. A full first page of names that
+    merely contain the requested name must not hide the exact match."""
+
+    def _page(request: httpx.Request) -> httpx.Response:
+        start = int(request.url.params.get("startAt", "0"))
+        if start == 0:
+            values = [{"id": f"other-{i}", "name": f"Tracker Workflow {i}"} for i in range(50)]
+            return httpx.Response(200, json={"values": values, "statuses": [], "isLast": False})
+        return httpx.Response(
+            200,
+            json={"values": [{"id": "exact", "name": "Tracker Workflow"}], "statuses": [], "isLast": True},
+        )
+
+    respx.get(f"{CLOUD_ROOT}/workflows/search").mock(side_effect=_page)
+    dialect = JiraCloudDialect(JiraHTTPClient(BASE, auth=APITokenAuth(email="a@b.c", token="t")))
+    found = await dialect.read_workflow_by_name("Tracker Workflow")
+    assert found is not None
+    assert found.id == "exact"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_user_groups_reads_full_list_when_expand_is_truncated():
+    respx.get(f"{CLOUD_ROOT}/user").mock(
+        return_value=httpx.Response(
+            200,
+            json={"groups": {"size": 2, "items": [{"name": "jira-users"}]}},
+        )
+    )
+    groups_route = respx.get(f"{CLOUD_ROOT}/user/groups").mock(
+        return_value=httpx.Response(200, json=[{"name": "jira-users"}, {"name": "ops"}])
+    )
+    dialect = JiraCloudDialect(JiraHTTPClient(BASE, auth=APITokenAuth(email="a@b.c", token="t")))
+    names = await dialect.user_groups("acct-1")
+    assert names == frozenset({"jira-users", "ops"})
+    assert groups_route.called

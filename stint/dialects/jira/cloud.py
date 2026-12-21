@@ -785,9 +785,14 @@ class JiraCloudDialect(AutomationRuleClient):
                 if isinstance(entry, dict):
                     workflow = common.parse_workflow(entry, statuses_by_id)
                     workflows[workflow.name] = workflow
-            if page.get("isLast") is not False:
+            values = page.get("values") or []
+            # ``isLast`` missing is not the end of the list. A short page
+            # is: Jira returns fewer than ``maxResults`` only on the last
+            # page. Stopping when the flag is absent dropped every later
+            # workflow.
+            if page.get("isLast") is True or not values or len(values) < page_size:
                 break
-            start += len(page.get("values") or []) or page_size
+            start += len(values)
         else:
             raise ReflectionError(f"GET {self.api_root}/workflows/search exceeded {common._MAX_PAGES} pages")
 
@@ -2708,11 +2713,22 @@ class JiraCloudDialect(AutomationRuleClient):
             params={"accountId": account_id, "expand": "groups"},
         )
         groups = (payload or {}).get("groups") or {}
-        names = frozenset(
-            str(item.get("name", ""))
-            for item in (groups.get("items") or [])
-            if isinstance(item, dict) and item.get("name")
-        )
+        items = [item for item in (groups.get("items") or []) if isinstance(item, dict) and item.get("name")]
+        size = groups.get("size")
+        try:
+            total = int(size) if size is not None else len(items)
+        except (TypeError, ValueError):
+            total = len(items)
+        # ``expand=groups`` truncates ``items``. ``size`` is the real count.
+        # A truncated list would hide a group the lockout guard relies on.
+        if total > len(items):
+            listed = await self.client.get_json(
+                f"{self.api_root}/user/groups",
+                params={"accountId": account_id},
+            )
+            if isinstance(listed, list):
+                items = [item for item in listed if isinstance(item, dict) and item.get("name")]
+        names = frozenset(str(item.get("name", "")) for item in items)
         self._user_groups_cache[account_id] = names
         return names
 
@@ -3649,17 +3665,27 @@ class JiraCloudDialect(AutomationRuleClient):
         referenced by *other* workflows on the same page — parse resolves
         what it has; unreferenced ones are simply absent.
         """
-        payload = await self.client.get_json(
-            f"{self.api_root}/workflows/search",
-            params={"queryString": name, "maxResults": 1},
-        )
-        if not isinstance(payload, dict):
-            return None
-        statuses_by_id = common.parse_workflow_status_map(payload.get("statuses") or [])
-        for entry in payload.get("values") or []:
-            if isinstance(entry, dict) and str(entry.get("name", "")).lower() == name.lower():
-                return common.parse_workflow(entry, statuses_by_id)
-        return None
+        # ``queryString`` is a partial match. ``maxResults: 1`` can return a
+        # different workflow whose name merely contains this one, hiding the
+        # exact match. Page until the exact name is found or the list ends.
+        start = 0
+        page_size = 50
+        for _ in range(common._MAX_PAGES):
+            payload = await self.client.get_json(
+                f"{self.api_root}/workflows/search",
+                params={"queryString": name, "startAt": start, "maxResults": page_size},
+            )
+            if not isinstance(payload, dict):
+                return None
+            statuses_by_id = common.parse_workflow_status_map(payload.get("statuses") or [])
+            values = payload.get("values") or []
+            for entry in values:
+                if isinstance(entry, dict) and str(entry.get("name", "")).lower() == name.lower():
+                    return common.parse_workflow(entry, statuses_by_id)
+            if payload.get("isLast") is True or not values or len(values) < page_size:
+                return None
+            start += len(values)
+        raise ReflectionError(f"GET {self.api_root}/workflows/search exceeded {common._MAX_PAGES} pages")
 
     async def resolve_status_ids(self, names: list[str]) -> dict[str, str | None]:
         """Global status name → numeric id (``GET /statuses/byNames``).
@@ -3852,6 +3878,82 @@ class JiraCloudDialect(AutomationRuleClient):
             body["defaultWorkflowId"] = default_workflow_id
         payload = await self.client.post_json(f"{self.api_root}/workflowscheme/update/mappings", json=body)
         return payload if isinstance(payload, dict) else {}
+
+    async def find_named_id(self, kind: str, name: str) -> str | None:
+        """Return the id of the one live object of ``kind`` with this name.
+
+        Used to resume a create that reached Jira and crashed before state
+        was saved. Zero matches returns None. More than one match raises:
+        adopting an arbitrary duplicate would bind the wrong object.
+        """
+        named = await self._named_objects(kind)
+        matches = [object_id for object_id, object_name in named if object_name == name]
+        if not matches:
+            # Names are unique for some kinds and merely conventional for
+            # others. A case-only difference is still the same object when
+            # the exact spelling is absent.
+            matches = [object_id for object_id, object_name in named if object_name.casefold() == name.casefold()]
+        if not matches:
+            return None
+        if len(matches) > 1:
+            raise ConfigurationError(
+                f"find_named_id: {kind} name {name!r} matches multiple Jira objects ({', '.join(matches)}); "
+                f"refusing to guess"
+            )
+        return matches[0]
+
+    async def screen_tab_ids(self, screen_id: str) -> dict[str, str]:
+        """Tab name → tab id for one screen."""
+        tabs = await self._reflect_screen_tabs(screen_id)
+        return {tab.name: tab.id for tab in tabs}
+
+    async def field_option_maps(self, field_id: str) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        """Parent option values and cascading children already on the field."""
+        return await self._reflect_field_options(field_id)
+
+    async def _named_objects(self, kind: str) -> list[tuple[str, str]]:
+        if kind == "custom_field":
+            found: list[tuple[str, str]] = []
+            async for entry in self._iter_custom_field_payloads():
+                if common.is_custom_field(entry):
+                    found.append((str(entry.get("id", "")), str(entry.get("name", ""))))
+            return found
+        if kind == "security_scheme":
+            payload = await self.client.get_json(f"{self.api_root}/issuesecurityschemes")
+            entries = payload.get("issueSecuritySchemes") if isinstance(payload, dict) else None
+            return [
+                (str(entry.get("id", "")), str(entry.get("name", "")))
+                for entry in (entries or [])
+                if isinstance(entry, dict)
+            ]
+        if kind == "field_configuration":
+            reflected = await self._reflect_field_configurations()
+            return [(item.id, item.name) for item in reflected.values()]
+        if kind == "field_configuration_scheme":
+            reflected_schemes = await self._reflect_field_configuration_schemes()
+            return [(item.id, item.name) for item in reflected_schemes.values()]
+        if kind == "permission_scheme":
+            payload = await self.client.get_json(f"{self.api_root}/permissionscheme")
+            entries = payload.get("permissionSchemes") if isinstance(payload, dict) else None
+            return [
+                (str(entry.get("id", "")), str(entry.get("name", "")))
+                for entry in (entries or [])
+                if isinstance(entry, dict)
+            ]
+        paths = {
+            "screen": "/screens",
+            "screen_scheme": "/screenscheme",
+            "issuetype_screen_scheme": "/issuetypescreenscheme",
+            "issuetype_scheme": "/issuetypescheme",
+        }
+        path = paths.get(kind)
+        if path is None:
+            raise ConfigurationError(f"find_named_id: unknown object kind {kind!r}")
+        found = []
+        async for entry in common.paginate(self.client, f"{self.api_root}{path}"):
+            if isinstance(entry, dict):
+                found.append((str(entry.get("id", "")), str(entry.get("name", ""))))
+        return found
 
 
 def _unassociated_fields_as_hidden(

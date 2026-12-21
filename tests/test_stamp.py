@@ -14,13 +14,21 @@ from stint.dialects.jira.tmp.models import TmpSnapshot
 from stint.fields import SelectField, TextField
 from stint.registry import registry
 from stint.state.snapshot import (
+    AutomationRuleSnapshot,
     CustomFieldSnapshot,
     IssueTypeSnapshot,
+    PermissionGrantSnapshot,
+    PermissionSchemeSnapshot,
     ProjectSnapshot,
     ScreenSnapshot,
     ScreenTabSnapshot,
+    SecurityLevelSnapshot,
+    SecuritySchemeSnapshot,
     ServerInfoSnapshot,
     Snapshot,
+    WorkflowSchemeSnapshot,
+    WorkflowSnapshot,
+    WorkflowStatusSnapshot,
 )
 
 
@@ -757,3 +765,76 @@ def test_stamp_matches_cascading_field_with_child_options():
     mapping = state.custom_fields["env"]
     assert mapping.options == {"dev": "200", "prod": "201"}
     assert mapping.child_options == {"dev": {"eu": "300", "us": "301"}, "prod": {"eu": "302"}}
+
+
+def test_stamp_matches_schemes_workflows_and_rules(tmp_path):
+    from stint.schema.automation import AutomationRule, AutomationRuleScheme
+    from stint.schema.permissions import PermissionScheme, ProjectRole
+    from stint.schema.security import SecurityLevel, SecurityScheme
+    from stint.schema.workflows import Status, Workflow, WorkflowScheme
+
+    PermissionScheme(
+        alias="bug_perms",
+        name="Bug Permissions",
+        grants={"BROWSE_PROJECTS": [ProjectRole("Administrators")]},
+    )
+    SecurityScheme(
+        alias="bug_security",
+        name="Bug Security",
+        levels=[SecurityLevel(id="public", name="Public", is_default=True)],
+        default_level="public",
+    )
+    open_status = Status("Open", category="new")
+    flow = Workflow(alias="bug_flow", name="Bug Flow", statuses=[open_status], initial=open_status)
+    WorkflowScheme(alias="bug_wfs", name="Bug Workflow Scheme", default=flow)
+    payload = tmp_path / "rule.json"
+    payload.write_text('{"name": "Notify", "components": []}', encoding="utf-8")
+    rule = AutomationRule(alias="bug_rule", name="Bug Rule", payload=payload)
+    AutomationRuleScheme(alias="bug_rules", rules=[rule])
+
+    state = StateFile(env="dev", jira_url="x")
+    snap = _empty_snapshot()
+    snap.permission_schemes["ps-1"] = PermissionSchemeSnapshot(
+        id="ps-1",
+        name="Bug Permissions",
+        grants=(
+            PermissionGrantSnapshot(
+                id="g-1", permission="BROWSE_PROJECTS", holder_type="projectRole", holder_parameter="10002"
+            ),
+        ),
+    )
+    snap.security_schemes["ss-1"] = SecuritySchemeSnapshot(
+        id="ss-1",
+        name="Bug Security",
+        default_security_level_id="lv-1",
+        levels=[SecurityLevelSnapshot(id="lv-1", name="Public", is_default=True)],
+    )
+    snap.workflows["Bug Flow"] = WorkflowSnapshot(
+        id="wf-1",
+        name="Bug Flow",
+        version_id="ver-1",
+        version_number=2,
+        statuses=(WorkflowStatusSnapshot(id="st-1", name="Open", category="new"),),
+    )
+    snap.workflow_schemes["wfs-1"] = WorkflowSchemeSnapshot(
+        id="wfs-1",
+        name="Bug Workflow Scheme",
+        default_workflow="Bug Flow",
+    )
+    snap.automation_rules["rule-1"] = AutomationRuleSnapshot(uuid="rule-1", name="Bug Rule", state="ENABLED")
+
+    report = stamp(state, snap)
+    assert ("permission_scheme", "bug_perms", "ps-1") in report.matched
+    assert state.permission_schemes["bug_perms"].grants == [
+        {"permission": "BROWSE_PROJECTS", "type": "projectRole", "parameter": "10002"}
+    ]
+    assert ("security_scheme", "bug_security", "ss-1") in report.matched
+    assert state.security_schemes["bug_security"].level_ids == {"public": "lv-1"}
+    assert state.security_schemes["bug_security"].default_level_id == "lv-1"
+    assert ("workflow", "bug_flow", "wf-1") in report.matched
+    assert state.workflows["bug_flow"].status_ids == {"Open": "st-1"}
+    assert state.workflows["bug_flow"].version_id == "ver-1"
+    assert ("workflow_scheme", "bug_wfs", "wfs-1") in report.matched
+    assert state.workflow_schemes["bug_wfs"].default_workflow == "bug_flow"
+    assert ("automation_rule", "bug_rule", "rule-1") in report.matched
+    assert state.automation_rules["bug_rule"].enabled is True
