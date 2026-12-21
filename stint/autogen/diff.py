@@ -2061,12 +2061,14 @@ def _restrict_comparable(
     unresolvable role name makes the comparison unprovable, which the
     engine.check layer reports as drift rather than the diff rewriting.
     """
-    declared_keys = sorted(p for t, p in declared if t == "permission")
-    declared_role_names = [p for t, p in declared if t == "projectrole"]
+    declared_keys = sorted(p for t, p in declared if t.lower() == "permission")
+    declared_role_names = [p for t, p in declared if t.lower() == "projectrole"]
     if declared_role_names:
+        # Role names are unique in Jira without regard to case.
+        roles_by_fold = {name.casefold(): role_id for name, role_id in (snapshot.project_roles or {}).items()}
         declared_roles: list[str] | None = []
         for name in declared_role_names:
-            role_id = snapshot.project_roles.get(name)
+            role_id = roles_by_fold.get(name.casefold())
             if role_id is None:
                 return None  # unresolvable role name
             declared_roles.append(role_id)
@@ -2255,7 +2257,12 @@ def _diff_workflow_schemes(
             continue
         name_change = want.name if actual.name != want.name else None
         desc_change = want.description if actual.description != want.description else None
-        default_change = want.default if actual.default_workflow != want.default else None
+        # Reflection stores the default as a workflow *name*; the declaration
+        # stores an alias. Compare names. The emitted update still carries
+        # the alias, which the op resolves back to a name.
+        declared_default = desired.workflows.get(want.default)
+        default_name = declared_default.name if declared_default is not None else want.default
+        default_change = want.default if actual.default_workflow.casefold() != default_name.casefold() else None
         mappings_change: tuple[tuple[str, str], ...] | None = None
         if actual.mappings or want.mappings:
             declared_resolved = _resolved_scheme_mappings(want, state)

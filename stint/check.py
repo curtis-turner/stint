@@ -664,8 +664,17 @@ async def _check_workflows(
             f"workflow_scheme {scheme_alias!r}: project binds scheme {proj_snap.workflow_scheme_id!r} "
             f"but state records {scheme_state.id!r} (out-of-band rebind?)"
         )
-    if scheme_snap.default_workflow and scheme_snap.default_workflow != scheme_state.default_workflow:
-        pass  # default drift is name-vs-alias space; the diff covers rebinds
+    declared_default = getattr(getattr(project_cls, "__workflow_scheme__", None), "default", None)
+    declared_default_name = getattr(declared_default, "name", None) or getattr(declared_default, "alias", None)
+    if (
+        scheme_snap.default_workflow
+        and declared_default_name
+        and scheme_snap.default_workflow.casefold() != str(declared_default_name).casefold()
+    ):
+        report.errors.append(
+            f"workflow_scheme {scheme_alias!r}: default workflow is {scheme_snap.default_workflow!r} "
+            f"in Jira but the schema declares {declared_default_name!r}"
+        )
     declared_wf_aliases = {scheme_state.default_workflow, *scheme_state.mappings.values()}
     declared_wf_aliases.discard("")
     for wf_alias in sorted(declared_wf_aliases):
