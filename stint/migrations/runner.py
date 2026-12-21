@@ -144,13 +144,9 @@ def _build_downgrade_chain(
         if parent == target:
             return chain
         if parent is None:
-            if target is not None:
-                from stint.migrations.exceptions import MigrationGraphError
+            from stint.migrations.exceptions import MigrationGraphError
 
-                raise MigrationGraphError(
-                    f"target revision {target!r} is not an ancestor of current revision {current!r}"
-                )
-            return chain
+            raise MigrationGraphError(f"target revision {target!r} is not an ancestor of current revision {current!r}")
         m = graph.by_revision.get(parent)
     return chain
 

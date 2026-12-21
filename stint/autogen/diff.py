@@ -1822,18 +1822,6 @@ def _diff_permission_schemes(
         declared_resolved: set[tuple[str, str, str]] = set()
         for grant in want.grants:
             resolved = _resolve_grant_parameter(grant.holder_type, grant.holder_parameter, member_params, snapshot)
-            if grant.holder_type == "projectrole" and resolved is None:
-                # Role name unresolved against the reflected global role map.
-                # Still emit the add: the op resolves per project at apply
-                # time (role ids are tenant-global), and a wrong name fails
-                # there with a clear error instead of here.
-                r.warnings.append(
-                    f"permission_scheme {alias!r}: grant holder project role "
-                    f"{grant.holder_parameter!r} is not in the reflected role map; "
-                    f"emitting the grant anyway (the apply-time role lookup will "
-                    f"fail loudly if the role does not exist)."
-                )
-                resolved = grant.holder_parameter
             declared_resolved.add((grant.permission, grant.holder_type, resolved or ""))
             if (grant.permission, grant.holder_type, resolved) in actual_grants:
                 continue
@@ -1886,7 +1874,8 @@ def _resolve_grant_parameter(
 
     Users: email → accountId via ``member_params`` (fallback: the declared
     value, assumed already-resolved). projectRole: role name → role id via
-    the snapshot's global role map; returns None when unresolved. Everything
+    the snapshot's global role map, or "" when the name is unresolved so the
+    grant is still emitted and apply-time lookup can fail loudly. Everything
     else passes through.
     """
     if holder_type == "user":

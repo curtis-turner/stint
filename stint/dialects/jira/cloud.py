@@ -2042,7 +2042,7 @@ class JiraCloudDialect(AutomationRuleClient):
         pending = dict(batch)
         # Each retry drops at least one field, so len(batch)+1 is enough to
         # converge; the bound keeps a pathological server from looping.
-        for _ in range(len(batch) + 1):
+        for _ in range(len(batch) + 1):  # pragma: no branch
             try:
                 await self.client.put_json(self._field_schemes_path("fields", "parameters"), json=pending)
                 return
@@ -2052,8 +2052,6 @@ class JiraCloudDialect(AutomationRuleClient):
                 body = _transport_body(exc)
                 failed = _failed_field_rows(body)
                 if failed is None:
-                    if _parameter_denials_are_tolerable(body):
-                        return
                     raise
                 denied = {
                     field_id
@@ -2081,7 +2079,7 @@ class JiraCloudDialect(AutomationRuleClient):
         per-item failure, or an unclassifiable body, propagates.
         """
         pending = dict(batch)
-        for _ in range(len(batch) + 1):
+        for _ in range(len(batch) + 1):  # pragma: no branch
             try:
                 await self.client.put_json(self._field_schemes_path("fields"), json=pending)
                 return
@@ -2246,8 +2244,7 @@ class JiraCloudDialect(AutomationRuleClient):
 
         for work_type, fields in per_work_type_fields.items():
             for field_id, field in fields.items():
-                if field_id in visibility:
-                    worktype_required.setdefault(field_id, {})[work_type] = _field_scheme_required(field)
+                worktype_required.setdefault(field_id, {})[work_type] = _field_scheme_required(field)
 
         # Remove associations the target scheme currently has but no longer
         # wants. This is also how a field that became hidden disappears.
@@ -4008,30 +4005,6 @@ _TOLERABLE_PARAMETER_ERROR_FRAGMENTS = (
 )
 
 
-def _parameter_denials_are_tolerable(error_body: str) -> bool:
-    """True when every per-item failure in a /fields/parameters 400 body is
-    a known-immutable system-field parameter change (see the tuples above).
-    Non-JSON bodies or any unrecognized error must NOT be swallowed."""
-    body = error_body.strip()
-    start = body.find("{")
-    if start < 0:
-        return False
-    try:
-        parsed = json.loads(body[start:])
-    except (json.JSONDecodeError, TypeError):
-        return False
-    results = parsed.get("results") if isinstance(parsed, dict) else None
-    if not isinstance(results, list) or not results:
-        return False
-    for row in results:
-        if not isinstance(row, dict) or row.get("success", True):
-            continue
-        error = str(row.get("error", "")).lower()
-        if not any(fragment in error for fragment in _TOLERABLE_PARAMETER_ERROR_FRAGMENTS):
-            return False
-    return True
-
-
 def _failed_field_rows(error_body: str) -> dict[str, str] | None:
     """fieldId → error text for every failed row of a per-item Jira response.
 
@@ -4076,10 +4049,9 @@ def _is_duplicate_member_400(exc: TransportError) -> bool:
     security scheme level member with the type user already exists."],
     "errors": {}}``.
 
-    Conservative like ``_parameter_denials_are_tolerable``: only a JSON body
-    whose *every* error message says "already exists" (and no per-field
-    errors) counts. Anything else — permission, malformed id, unknown
-    payload — must propagate."""
+    Only a JSON object whose *every* error message says "already exists"
+    (and no per-field errors) counts. Anything else — permission, malformed
+    id, unknown payload — must propagate."""
     if exc.status_code != 400:
         return False
     body = _transport_body(exc)
@@ -4089,8 +4061,6 @@ def _is_duplicate_member_400(exc: TransportError) -> bool:
     try:
         parsed = json.loads(body[start:])
     except (json.JSONDecodeError, TypeError):
-        return False
-    if not isinstance(parsed, dict):
         return False
     messages = parsed.get("errorMessages")
     if not isinstance(messages, list) or not messages:

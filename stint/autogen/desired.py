@@ -875,8 +875,7 @@ def _guard_rule_records(
             )
         fields = [_field_ref_for_key(key) for key in ref_keys]
     else:
-        rule.field_refs()  # raises with the actionable error
-        fields = []  # unreachable
+        fields = rule.field_refs()  # unbound and no explicit fields: raises
 
     if len(fields) == 1:
         return [

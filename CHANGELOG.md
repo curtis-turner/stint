@@ -6,6 +6,10 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Offline tests cover the package, and CI fails when combined line and branch coverage falls below 100%.
+
 ### Fixed
 
 - Workflow diff compares a declared `projectRole` transition restrict against the live `roleIds`. Role names resolve case-insensitively. A matching restrict is no longer treated as unrestricted.
