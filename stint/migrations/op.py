@@ -3222,11 +3222,13 @@ async def set_project_workflow_scheme(
     workflows_for_issue_types: list[dict[str, Any]] = []
     for it_alias, wf_alias in scheme.mappings.items():
         it_id = scheme.issue_type_ids.get(it_alias)
-        wf_state = ctx.state.workflows.get(scheme.workflows.get(wf_alias, ""))
+        # scheme.workflows maps alias → workflow id. state.workflows is
+        # keyed by alias, so the lookup uses the alias the mapping stores.
+        wf_state = ctx.state.workflows.get(wf_alias)
         if it_id is None or wf_state is None:
             continue
         workflows_for_issue_types.append({"workflowId": wf_state.id, "issueTypeIds": [it_id]})
-    default_wf_state = ctx.state.workflows.get(scheme.workflows.get(scheme.default_workflow, ""))
+    default_wf_state = ctx.state.workflows.get(scheme.default_workflow) if scheme.default_workflow else None
     required = await dialect.get_required_scheme_mappings(
         scheme_id=scheme.id,
         workflows_for_issue_types=workflows_for_issue_types,

@@ -9,6 +9,7 @@ All HTTP is respx-mocked.
 
 from __future__ import annotations
 
+import json
 import textwrap
 from typing import Any
 
@@ -1289,6 +1290,52 @@ async def test_live_switch_polls_task_and_records_binding():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_live_switch_asks_required_mappings_by_workflow_id():
+    """scheme.workflows stores workflow ids, but state.workflows is keyed by
+    alias. The required-mappings request has to carry the workflow UUID."""
+    mock = respx.mock
+    switch = _stub_switch_flow(mock)
+    mappings = mock.post(f"{CLOUD_ROOT}/workflowscheme/update/mappings").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "statusMappingsByIssueTypes": [{"issueTypeId": "10001", "statusIds": ["1"]}],
+                "statuses": [{"id": "1", "name": "Legacy Status", "category": "TODO"}],
+            },
+        )
+    )
+    state = _state()
+    state.workflow_schemes["tracker_wfs"] = WorkflowSchemeMapping(
+        id="10000",
+        workflows={"tracker_flow": "wf-uuid-1"},
+        issue_type_ids={"bug": "10001"},
+        mappings={"bug": "tracker_flow"},
+        default_workflow="tracker_flow",
+    )
+    state.workflows["tracker_flow"] = WorkflowMapping(
+        id="wf-uuid-1", name="Tracker Workflow", status_ids={"Open": "10001", "Done": "10003"}
+    )
+    engine = _engine()
+    async with engine:
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.set_project_workflow_scheme(
+                project_alias="TRK",
+                scheme_alias="tracker_wfs",
+                live=True,
+                status_mappings={"Legacy Status": "Done"},
+            ),
+        )
+    body = json.loads(mappings.calls.last.request.read())
+    assert body == {
+        "id": "10000",
+        "workflowsForIssueTypes": [{"workflowId": "wf-uuid-1", "issueTypeIds": ["10001"]}],
+        "defaultWorkflowId": "wf-uuid-1",
+    }
+    assert switch.called
+
+
 @pytest.mark.asyncio
 @respx.mock
 async def test_live_switch_guard_refuses_lost_transition():

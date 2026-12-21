@@ -388,8 +388,6 @@ async def test_live_scheme_switch_mapping_errors_and_allow_lockout():
     state.projects["p"] = ProjectMapping(id="100", key="P", workflow_scheme_id="old")
     wf_mapping = WorkflowMapping(id="wf-1", name="Flow", status_ids={"Done": "2"})
     state.workflows["wf"] = wf_mapping
-    # The live-switch loop resolves scheme.workflows values against state.workflows.
-    state.workflows["wf-1"] = wf_mapping
     scheme = WorkflowSchemeMapping(
         id="9",
         default_workflow="wf",
@@ -450,6 +448,11 @@ async def test_live_scheme_switch_mapping_errors_and_allow_lockout():
     finally:
         await engine.close()
     assert state.projects["p"].workflow_scheme_id == "9"
+    dialect.get_required_scheme_mappings.assert_awaited_with(
+        scheme_id="9",
+        workflows_for_issue_types=[{"workflowId": "wf-1", "issueTypeIds": ["1"]}],
+        default_workflow_id="wf-1",
+    )
 
 
 @pytest.mark.asyncio
