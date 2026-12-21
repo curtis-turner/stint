@@ -1817,16 +1817,28 @@ def _diff_permission_schemes(
         desc_change = want.description if actual.description != want.description else None
         if name_change is not None or desc_change is not None:
             r.changes.append(UpdatePermissionScheme(alias=alias, name=name_change, description=desc_change))
-        actual_grants = {(g.permission, g.holder_type, g.holder_parameter): g.id for g in actual.grants}
-        recorded = {(g["permission"], g["type"], g["parameter"]) for g in mapping.grants}
+        actual_grants = {(g.permission, g.holder_type.casefold(), g.holder_parameter): g for g in actual.grants}
+        recorded = {(g["permission"], g["type"].casefold(), g["parameter"]) for g in mapping.grants}
         declared_resolved: set[tuple[str, str, str]] = set()
+        unresolved_role_permissions: set[str] = set()
         for grant in want.grants:
             resolved = _resolve_grant_parameter(grant.holder_type, grant.holder_parameter, member_params, snapshot)
-            declared_resolved.add((grant.permission, grant.holder_type, resolved or ""))
-            if (grant.permission, grant.holder_type, resolved) in actual_grants:
-                continue
-            if (grant.permission, grant.holder_type, resolved) in recorded:
-                continue
+            if resolved is None:
+                # The role name is not in the snapshot, so the live role id
+                # cannot be matched. Removing a live projectRole grant for
+                # this permission could strip the holder the schema meant.
+                unresolved_role_permissions.add(grant.permission)
+                r.warnings.append(
+                    f"permission_scheme {alias!r}: grant {grant.permission} to projectRole "
+                    f"{grant.holder_parameter!r} could not be resolved, so live projectRole "
+                    f"grants for that permission are not removed."
+                )
+            else:
+                declared_resolved.add((grant.permission, grant.holder_type.casefold(), resolved))
+                if (grant.permission, grant.holder_type.casefold(), resolved) in actual_grants:
+                    continue
+                if (grant.permission, grant.holder_type.casefold(), resolved) in recorded:
+                    continue
             r.changes.append(
                 AddPermissionGrant(
                     scheme_alias=alias,
@@ -1837,22 +1849,24 @@ def _diff_permission_schemes(
             )
         if want.copy_from is None:
             # Exact policy: live grants that are not declared are drift.
-            for (permission, holder_type, holder_parameter), _grant_id in sorted(actual_grants.items()):
+            for (permission, holder_type, holder_parameter), live_grant in sorted(actual_grants.items()):
                 if (permission, holder_type, holder_parameter) in declared_resolved:
+                    continue
+                if holder_type == "projectrole" and permission in unresolved_role_permissions:
                     continue
                 if allow_delete:
                     r.changes.append(
                         RemovePermissionGrant(
                             scheme_alias=alias,
                             permission=permission,
-                            holder_type=holder_type,
+                            holder_type=live_grant.holder_type,
                             holder_parameter=holder_parameter,
                         )
                     )
                 else:
                     r.warnings.append(
                         f"permission_scheme {alias!r}: grant {permission} to "
-                        f"{holder_type} {holder_parameter!r} is in Jira but not in "
+                        f"{live_grant.holder_type} {holder_parameter!r} is in Jira but not in "
                         f"schema. Re-run with --allow-delete to remove."
                     )
 
@@ -1869,19 +1883,20 @@ def _resolve_grant_parameter(
     holder_parameter: str,
     member_params: dict[str, str] | None,
     snapshot: Snapshot,
-) -> str:
+) -> str | None:
     """Resolve a declared grant holder parameter to Jira's holder form.
 
     Users: email → accountId via ``member_params`` (fallback: the declared
     value, assumed already-resolved). projectRole: role name → role id via
-    the snapshot's global role map, or "" when the name is unresolved so the
-    grant is still emitted and apply-time lookup can fail loudly. Everything
+    the snapshot's global role map, or None when the name is unresolved.
+    An unresolved role still emits the grant so apply-time lookup can fail
+    loudly, and the caller must not treat "" as that role's id. Everything
     else passes through.
     """
-    if holder_type == "user":
+    if holder_type.casefold() == "user":
         return (member_params or {}).get(holder_parameter, holder_parameter)
-    if holder_type.lower() == "projectrole":
-        return _project_role_id(snapshot, holder_parameter) or ""
+    if holder_type.casefold() == "projectrole":
+        return _project_role_id(snapshot, holder_parameter)
     return holder_parameter
 
 

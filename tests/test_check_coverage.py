@@ -582,6 +582,30 @@ async def test_permission_scheme_reports_binding_resolution_and_grant_drift():
     await _check_permission_scheme(dialect, PermProject, state, snap, report)
     assert any("cannot resolve" in w for w in report.warnings)
 
+    snap.permission_schemes["ps-declared"] = PermissionSchemeSnapshot(
+        id="ps-declared",
+        name="Plat Perms",
+        grants=(
+            PermissionGrantSnapshot(
+                id="g3", permission="BROWSE_PROJECTS", holder_type="projectRole", holder_parameter="10360"
+            ),
+        ),
+    )
+    report = CheckReport(project="CHKCV")
+    await _check_permission_scheme(dialect, PermProject, state, snap, report)
+    assert any("cannot resolve" in w for w in report.warnings)
+    assert not any("10360" in w for w in report.warnings)
+
+    snap.permission_schemes["ps-declared"] = PermissionSchemeSnapshot(
+        id="ps-declared",
+        name="Plat Perms",
+        grants=(
+            PermissionGrantSnapshot(id="g1", permission="EDIT_ISSUES", holder_type="group", holder_parameter="all"),
+            PermissionGrantSnapshot(
+                id="g2", permission="BROWSE_PROJECTS", holder_type="user", holder_parameter="acct-svc"
+            ),
+        ),
+    )
     dialect.resolve_error = None
     report = CheckReport(project="CHKCV")
     await _check_permission_scheme(dialect, PermProject, state, snap, report)
