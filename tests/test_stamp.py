@@ -616,7 +616,7 @@ def test_cli_stamp_jira_cloud_tmp_end_to_end(tmp_path, monkeypatch, capsys):
                                                     "typeKey": SelectField.jira_type_id,
                                                     "description": "",
                                                 },
-                                                "fieldOptions": {"edges": []},
+                                                "fieldOptions": {"edges": [], "pageInfo": {"hasNextPage": False}},
                                             }
                                         },
                                         {
@@ -628,7 +628,7 @@ def test_cli_stamp_jira_cloud_tmp_end_to_end(tmp_path, monkeypatch, capsys):
                                                     "typeKey": TextField.jira_type_id,
                                                     "description": "",
                                                 },
-                                                "fieldOptions": {"edges": []},
+                                                "fieldOptions": {"edges": [], "pageInfo": {"hasNextPage": False}},
                                             }
                                         },
                                     ],

@@ -163,7 +163,7 @@ def _field_create_response(field_id: str, name: str) -> dict:
                     "success": True,
                     "fieldAssociationWithIssueTypes": {
                         "field": {"fieldId": field_id, "name": name, "description": "", "scope": "PROJECT"},
-                        "fieldOptions": {"edges": []},
+                        "fieldOptions": {"edges": [], "pageInfo": {"hasNextPage": False}},
                     },
                 }
             }
@@ -175,7 +175,7 @@ def _enumeration_edge(field_id: str, name: str, type_key: str) -> dict:
     return {
         "node": {
             "field": {"fieldId": field_id, "name": name, "scope": "PROJECT", "typeKey": type_key},
-            "fieldOptions": {"edges": []},
+            "fieldOptions": {"edges": [], "pageInfo": {"hasNextPage": False}},
         }
     }
 

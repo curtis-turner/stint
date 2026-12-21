@@ -395,6 +395,18 @@ def test_role_diff_declared_actor_already_present_is_noop():
     assert role_changes == []
 
 
+def test_role_diff_matches_role_name_case_insensitively():
+    desired = _desired_with_roles(roles=(DesiredRoleActors("administrators", (("user", "acct-svc"),)),))
+    snapshot = _snapshot_with_project(
+        roles={"Administrators": (RoleActorSnapshot(id="a2", type="user", name="Svc", parameter="acct-svc"),)}
+    )
+    state = _state_with_project()
+    result = diff(desired=desired, snapshot=snapshot, state=state, allow_delete=True)
+    role_changes = [c for c in result.changes if isinstance(c, (AddProjectRoleActor, RemoveProjectRoleActor))]
+    assert role_changes == []
+    assert not any("not found" in w for w in result.warnings)
+
+
 def test_role_diff_warns_when_role_missing_on_project():
     desired = _desired_with_roles(roles=(DesiredRoleActors("Ghost Role", (("user", "acct-svc"),)),))
     snapshot = _snapshot_with_project(roles={})
@@ -506,6 +518,32 @@ def test_permission_scheme_grant_diff_adds_missing_and_gates_removals():
     assert [(c.permission, c.holder_type, c.holder_parameter) for c in removals] == [
         ("BROWSE_PROJECTS", "group", "jira-users")
     ]
+
+
+def test_permission_scheme_role_grant_matches_case_insensitively():
+    desired = _desired_scheme(
+        grants=(DesiredPermissionGrant("BROWSE_PROJECTS", "projectRole", "viewers"),),
+    )
+    state = _state_with_project()
+    state.permission_schemes["perm"] = PermissionSchemeMapping(id="20000")
+    snapshot = _snapshot_with_project(
+        permission_scheme_id="20000",
+        permission_schemes={
+            "20000": PermissionSchemeSnapshot(
+                id="20000",
+                name="Perm",
+                grants=(
+                    PermissionGrantSnapshot(
+                        id="g1", permission="BROWSE_PROJECTS", holder_type="projectRole", holder_parameter="10360"
+                    ),
+                ),
+            )
+        },
+        project_roles={"Viewers": "10360"},
+    )
+    result = diff(desired=desired, snapshot=snapshot, state=state, allow_delete=False)
+    assert not any(isinstance(c, AddPermissionGrant) for c in result.changes)
+    assert not any(isinstance(c, RemovePermissionGrant) for c in result.changes)
 
 
 def test_permission_scheme_copy_from_keeps_undeclared_grants():

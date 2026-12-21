@@ -134,7 +134,7 @@ async def test_graphql_client_forwards_extra_headers():
 def _field_association(field_id: str, name: str, description: str, scope: str, options: list[dict]) -> dict:
     return {
         "field": {"fieldId": field_id, "name": name, "description": description, "scope": scope},
-        "fieldOptions": {"edges": [{"node": o} for o in options]},
+        "fieldOptions": {"edges": [{"node": o} for o in options], "pageInfo": {"hasNextPage": False}},
     }
 
 
@@ -276,7 +276,10 @@ def _field_node(field_id: str, name: str, scope: str, type_key: str, options: li
     return {
         "node": {
             "field": {"fieldId": field_id, "name": name, "scope": scope, "typeKey": type_key},
-            "fieldOptions": {"edges": [{"node": o} for o in (options or [])]},
+            "fieldOptions": {
+                "edges": [{"node": o} for o in (options or [])],
+                "pageInfo": {"hasNextPage": False},
+            },
         }
     }
 
@@ -352,6 +355,17 @@ async def test_enumerate_fields_raises_loud_on_truncation():
     respx.post(GATEWAY_URL).mock(return_value=httpx.Response(200, json=_enumeration_response([], has_next_page=True)))
     with pytest.raises(TmpApiError, match="cursor pagination is not implemented"):
         await _dialect().enumerate_fields(cloud_id="cid", project_key="VM", page_size=1)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_enumerate_fields_raises_when_options_are_truncated():
+    select_type = "com.atlassian.jira.plugin.system.customfieldtypes:select"
+    node = _field_node("customfield_10179", "test-options", "PROJECT", select_type)
+    node["node"]["fieldOptions"]["pageInfo"]["hasNextPage"] = True
+    respx.post(GATEWAY_URL).mock(return_value=httpx.Response(200, json=_enumeration_response([node])))
+    with pytest.raises(TmpApiError, match="field options"):
+        await _dialect().enumerate_fields(cloud_id="cid", project_key="VM")
 
 
 # ── read_layout ──────────────────────────────────────────────────────────

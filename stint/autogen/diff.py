@@ -1644,7 +1644,7 @@ def _resolve_declared_security_member(
             return canonical, value, False
         return canonical, resolved, True
     if canonical == "projectRole" and value:
-        role_id = snapshot.project_roles.get(value) if snapshot.project_roles else None
+        role_id = _project_role_id(snapshot, value)
         if not role_id:
             return canonical, value, False
         return canonical, role_id, True
@@ -1892,8 +1892,26 @@ def _resolve_grant_parameter(
     if holder_type == "user":
         return (member_params or {}).get(holder_parameter, holder_parameter)
     if holder_type.lower() == "projectrole":
-        return snapshot.project_roles.get(holder_parameter) or ""
+        return _project_role_id(snapshot, holder_parameter) or ""
     return holder_parameter
+
+
+def _role_named(roles: Mapping[str, Any], name: str) -> Any:
+    """Value stored under a role name. Jira role names are unique without regard to case."""
+    direct = roles.get(name)
+    if direct is not None:
+        return direct
+    folded = name.casefold()
+    for live_name, value in roles.items():
+        if live_name.casefold() == folded:
+            return value
+    return None
+
+
+def _project_role_id(snapshot: Snapshot, name: str) -> str | None:
+    """Role id for a declared name. Jira role names are unique without regard to case."""
+    role_id = _role_named(snapshot.project_roles or {}, name)
+    return str(role_id) if role_id else None
 
 
 # ── Project role actors ──────────────────────────────────────────────
@@ -1986,8 +2004,9 @@ def _diff_project_roles(
             r.warnings.append(f"project {alias!r}: state references id {existing_id!r} but it's not present in Jira")
             continue
         for role in want.roles:
-            actual_actors = {(a.type, a.parameter) for a in (actual.roles.get(role.role_name) or ()) if a.parameter}
-            if not actual_actors and role.role_name not in actual.roles:
+            live_actors = _role_named(actual.roles, role.role_name)
+            actual_actors = {(a.type, a.parameter) for a in (live_actors or ()) if a.parameter}
+            if not actual_actors and live_actors is None:
                 r.warnings.append(
                     f"project {alias!r}: declared role {role.role_name!r} was not found "
                     f"on the project in Jira; the actor add(s) will fail at apply time "
@@ -2152,6 +2171,14 @@ def _diff_workflows(
         actual_status_names = {s.name for s in actual.statuses}
         declared_status_names = {s.name for s in want.statuses}
         if not declared_status_names <= actual_status_names:
+            needs_update = True
+        live_by_name = {status.name: status for status in actual.statuses}
+        for status in want.statuses:
+            live_status = live_by_name.get(status.name)
+            if live_status is not None and live_status.category != status.category:
+                needs_update = True
+        live_initial = next((transition.to_status for transition in actual.transitions if transition.is_initial), "")
+        if live_initial and live_initial != want.initial:
             needs_update = True
         if actual.description != want.description:
             needs_update = True
@@ -2602,7 +2629,7 @@ def _diff_resolve_refs(
                 return None
             out[placeholder] = resolved
         elif kind == "role":
-            resolved = (snapshot.project_roles or {}).get(declared)
+            resolved = _project_role_id(snapshot, declared)
             if resolved is None:
                 return None
             out[placeholder] = resolved

@@ -476,8 +476,11 @@ class TmpDialect(AutomationRuleClient):
                   edges {{
                     node {{
                       field {{ fieldId name scope typeKey description }}
-                      fieldOptions {{ edges {{ node {{ optionId value color @optIn(to: "JiraColorfulSingleSelect")
-                     {{ colorKey }} }} }} }}
+                      fieldOptions {{
+                        edges {{ node {{ optionId value color @optIn(to: "JiraColorfulSingleSelect")
+                       {{ colorKey }} }} }}
+                        pageInfo {{ hasNextPage }}
+                      }}
                     }}
                   }}
                   pageInfo {{ hasNextPage }}
@@ -505,19 +508,32 @@ class TmpDialect(AutomationRuleClient):
                 f"field enumeration for {project_key!r} has more than {page_size} fields; "
                 "cursor pagination is not implemented -- see enumerate_fields docstring"
             )
-        return [
-            TmpFieldAssociation(
-                field_id=str(e["node"]["field"]["fieldId"]),
-                name=str(e["node"]["field"].get("name", "")),
-                scope=str(e["node"]["field"].get("scope", "")),
-                type_key=str(e["node"]["field"].get("typeKey", "")),
-                description=str(e["node"]["field"].get("description", "")),
-                options=tuple(
-                    _parse_field_option(o["node"]) for o in ((e["node"].get("fieldOptions") or {}).get("edges") or [])
-                ),
+        associations: list[TmpFieldAssociation] = []
+        for edge in conn["edges"]:
+            node = edge["node"]
+            options_conn = node.get("fieldOptions") or {}
+            page_info = options_conn.get("pageInfo")
+            if not isinstance(page_info, dict):
+                raise TmpApiError(
+                    f"field options for {node['field'].get('fieldId', '')!r} returned no pageInfo: "
+                    f"{str(options_conn)[:200]!r}"
+                )
+            if page_info.get("hasNextPage"):
+                raise TmpApiError(
+                    f"field options for {node['field'].get('fieldId', '')!r} have more values than the "
+                    "gateway returned (pageInfo.hasNextPage); cursor pagination is not implemented"
+                )
+            associations.append(
+                TmpFieldAssociation(
+                    field_id=str(node["field"]["fieldId"]),
+                    name=str(node["field"].get("name", "")),
+                    scope=str(node["field"].get("scope", "")),
+                    type_key=str(node["field"].get("typeKey", "")),
+                    description=str(node["field"].get("description", "")),
+                    options=tuple(_parse_field_option(option["node"]) for option in (options_conn.get("edges") or [])),
+                )
             )
-            for e in conn["edges"]
-        ]
+        return associations
 
     async def read_layout(self, *, project_id: str, issuetype_id: int) -> TmpLayout:
         """SwiftJswTmpInitial-equivalent read: the layoutId, work-type owner

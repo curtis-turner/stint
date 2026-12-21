@@ -16,7 +16,7 @@ import respx
 
 from stint import PATAuth, StateFile, create_engine, op
 from stint.engine import Engine
-from stint.exceptions import ConfigurationError
+from stint.exceptions import ConfigurationError, TransportError
 from stint.migrations.context import MigrationContext, reset_context, set_context
 from stint.migrations.exceptions import MigrationError
 from stint.state.file import (
@@ -1698,6 +1698,56 @@ async def test_set_default_issue_security_level_and_associate():
     assoc_body = _sent_json(associate_put.calls[0])
     assert assoc_body == {"projectId": "p-99", "schemeId": "sc-9"}
     assert state.security_schemes["bug_security"].default_level_id == "10021"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_associate_security_scheme_follows_303_location():
+    """Jira answers the association PUT with 303 and a Location. The task
+    bean lives at that URL; an empty 303 body is not success by itself."""
+    task_url = f"{CLOUD_ROOT}/task/12010"
+    respx.put(f"{CLOUD_ROOT}/issuesecurityschemes/project").mock(
+        return_value=httpx.Response(303, headers={"Location": task_url})
+    )
+    task_get = respx.get(task_url).mock(
+        return_value=httpx.Response(200, json={"id": "12010", "status": "COMPLETE", "self": task_url})
+    )
+    state = StateFile(env="dev", jira_url=BASE)
+    from stint.state.file import ProjectMapping, SecuritySchemeMapping
+
+    state.projects["SEC"] = ProjectMapping(id="p-99", key="SEC")
+    state.security_schemes["bug_security"] = SecuritySchemeMapping(id="sc-9")
+    engine = _cloud_engine()
+    try:
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.set_project_issue_security_scheme(project_alias="SEC", scheme_alias="bug_security"),
+        )
+    finally:
+        await engine.close()
+    assert task_get.called
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_associate_security_scheme_empty_303_is_not_success():
+    respx.put(f"{CLOUD_ROOT}/issuesecurityschemes/project").mock(return_value=httpx.Response(303))
+    state = StateFile(env="dev", jira_url=BASE)
+    from stint.state.file import ProjectMapping, SecuritySchemeMapping
+
+    state.projects["SEC"] = ProjectMapping(id="p-99", key="SEC")
+    state.security_schemes["bug_security"] = SecuritySchemeMapping(id="sc-9")
+    engine = _cloud_engine()
+    try:
+        with pytest.raises(TransportError, match="without a Location header or body"):
+            await _run_in_ctx(
+                engine,
+                state,
+                lambda: op.set_project_issue_security_scheme(project_alias="SEC", scheme_alias="bug_security"),
+            )
+    finally:
+        await engine.close()
 
 
 @pytest.mark.asyncio

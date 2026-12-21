@@ -5,7 +5,7 @@ Does not know about admin objects or JQL. The dialect calls this for raw GETs.
 Retry policy:
 - 429: retried for every method, up to ``max_retries`` times with
   exponential backoff (0.5s base, doubling). Honors the ``Retry-After``
-  header when present.
+  header when present, capped at ``RETRY_AFTER_CAP_SECONDS``.
 - 503: retried only for idempotent methods (GET/PUT/DELETE). A 503 can
   arrive *after* the server committed a non-idempotent POST write, so
   retrying POSTs risks duplicating the created object.
@@ -45,6 +45,8 @@ from stint.exceptions import (
 )
 
 RETRYABLE_STATUSES = (429, 503)
+# A Retry-After of hours would stall the process. Cap the wait and retry.
+RETRY_AFTER_CAP_SECONDS = 60.0
 # POST is excluded: a 503 may follow a committed write, and re-sending a
 # non-idempotent body can create duplicates the state file never learns about.
 IDEMPOTENT_METHODS = ("GET", "PUT", "DELETE", "HEAD")
@@ -201,6 +203,29 @@ class JiraHTTPClient:
     async def put_json(self, path: str, *, json: Any, **kwargs: Any) -> Any:
         return self._unwrap(await self._send_with_retry("PUT", path, json=json, **kwargs))
 
+    async def put_for_task(self, path: str, *, json: Any, **kwargs: Any) -> Any:
+        """PUT an endpoint that may signal an async task with 303 See Other.
+
+        Issue-security scheme association answers 303 with a ``Location``
+        header pointing at the task-progress bean. A 303 that embeds the
+        bean and omits Location is returned as-is. Synchronous 200/204
+        fall through to the normal unwrap.
+        """
+        response = await self._send_with_retry("PUT", path, json=json, **kwargs)
+        if response.status_code == 303:
+            location = response.headers.get("Location", "")
+            if location:
+                return await self.get_json(location)
+            if response.content:
+                return self._unwrap(response)
+            raise TransportError(
+                f"303 from {self._display_url(response.request.url)} without a Location header or body",
+                status_code=303,
+                body=response.text,
+            )
+        unwrapped = self._unwrap(response)
+        return unwrapped if isinstance(unwrapped, dict) else {}
+
     async def delete(self, path: str, **kwargs: Any) -> None:
         self._unwrap(
             await self._send_with_retry("DELETE", path, **kwargs),
@@ -315,9 +340,13 @@ class JiraHTTPClient:
         ra = response.headers.get("Retry-After")
         if ra is not None:
             try:
-                return float(ra)
+                delay = float(ra)
             except ValueError:
                 pass  # HTTP-date format unsupported; fall through
+            else:
+                if delay < 0:
+                    delay = 0.0
+                return min(delay, RETRY_AFTER_CAP_SECONDS)
         return self._backoff_base * (2**attempt) + random.uniform(0, 0.1)
 
     async def close(self) -> None:
