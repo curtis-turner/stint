@@ -22,7 +22,7 @@ from typing import Any
 
 from stint.dialects.jira.automation import complete_rule_payload, mint_rule_uuid
 from stint.exceptions import ConfigurationError, NotFoundError, StintError
-from stint.fields import _FieldType, jira_system_field_id, jira_system_field_wire_id
+from stint.fields import _FieldType, jira_system_field_wire_id
 from stint.lockout import (
     DEFAULT_ROLE_GUARD_PERMISSIONS,
     DEFAULT_SCHEME_GUARD_PERMISSIONS,
@@ -176,10 +176,9 @@ async def add_custom_field_option(
     )
     if parent is None:
         if value in mapping.options:
-            raise ConfigurationError(
-                f"add_custom_field_option: field {field_alias!r} already has "
-                f"option {value!r} (id={mapping.options[value]!r})."
-            )
+            # Resume: a previous attempt persisted this option, then a later
+            # op in the same migration failed. Re-running must continue.
+            return mapping.options[value]
         opt_id = await ctx.engine.dialect.add_custom_field_option(mapping.id, value)
         mapping.options[value] = opt_id
         ctx.persist()
@@ -191,11 +190,7 @@ async def add_custom_field_option(
             f"option {parent!r} to add a child under. Known parents: {sorted(mapping.options)}"
         )
     if value in mapping.child_options.get(parent, {}):
-        raise ConfigurationError(
-            f"add_custom_field_option: field {field_alias!r} already has child "
-            f"option {value!r} under parent {parent!r} "
-            f"(id={mapping.child_options[parent][value]!r})."
-        )
+        return mapping.child_options[parent][value]
     opt_id = await ctx.engine.dialect.add_custom_field_option(mapping.id, value, parent_id=parent_id)
     mapping.child_options.setdefault(parent, {})[value] = opt_id
     ctx.persist()
@@ -338,12 +333,12 @@ async def add_screen_tab_field(
             f"named {tab_name!r}. Known tabs: {list(screen.tab_ids)}"
         )
     # Custom fields resolve through state by alias; system fields ("Summary",
-    # "Description", etc.) are not in state and pass through as Jira field IDs
-    # (lowercase, spaces stripped, matching Jira's system-field id convention).
+    # "Fix Versions", ...) are not in state and go on the wire as Jira's ids
+    # ("summary", "fixVersions").
     if field_alias in ctx.state.custom_fields:
         field_id = ctx.state.custom_fields[field_alias].id
     else:
-        field_id = jira_system_field_id(field_alias)
+        field_id = jira_system_field_wire_id(field_alias)
     await ctx.engine.dialect.add_screen_tab_field(
         screen.id,
         tab_id,
@@ -858,19 +853,41 @@ async def create_project(
             f"e.g. '{_default_cmp_template_key}')."
         )
     resolved_lead = await ctx.engine.dialect.resolve_lead(lead)
-    proj_id = await ctx.engine.dialect.create_project(
-        key=key,
-        name=name,
-        project_type_key=project_type_key,
-        lead=resolved_lead,
-        description=description,
-        project_template_key=project_template_key,
-    )
-    if lead_role:
-        await _add_lead_to_role(ctx, proj_id, lead_role, resolved_lead)
+    # A crash between POST /project and persist leaves the project in Jira
+    # and absent from state. Project keys are unique, so adopt that project
+    # instead of POSTing the same key again.
+    proj_id = await _existing_project_id(ctx, key)
+    if proj_id is None:
+        proj_id = await ctx.engine.dialect.create_project(
+            key=key,
+            name=name,
+            project_type_key=project_type_key,
+            lead=resolved_lead,
+            description=description,
+            project_template_key=project_template_key,
+        )
+    if any(mapping.id == proj_id and other != alias for other, mapping in ctx.state.projects.items()):
+        raise ConfigurationError(f"create_project: project key {key!r} is already recorded under another alias")
+    # Persist before the lead-role add. If that add fails, the resume path
+    # above sees the alias and re-applies the role.
     ctx.state.projects[alias] = ProjectMapping(id=proj_id, style=style, key=key)
     ctx.persist()
+    if lead_role:
+        await _add_lead_to_role(ctx, proj_id, lead_role, resolved_lead)
     return proj_id
+
+
+async def _existing_project_id(ctx: MigrationContext, key: str) -> str | None:
+    """Return the live project id for ``key``, or None when Jira has no such project."""
+    getter = getattr(ctx.engine.dialect, "get_project", None)
+    if getter is None:
+        return None
+    try:
+        payload = await getter(key)
+    except NotFoundError:
+        return None
+    project_id = payload.get("id") if isinstance(payload, dict) else None
+    return str(project_id) if project_id else None
 
 
 async def _add_lead_to_role(ctx: Any, project_id: str, role_name: str, account_id: str) -> None:
@@ -1040,7 +1057,7 @@ async def _guard_role_removal(
     groups = await dialect.user_groups(account_id)
     memberships = await dialect.project_role_memberships(project_id, account_id)
     touches_account = (actor_type == "user" and actor_parameter == account_id) or (
-        actor_type == "group" and actor_parameter in groups
+        actor_type == "group" and actor_parameter.casefold() in {name.casefold() for name in groups}
     )
     if not touches_account:
         return  # removing someone else's membership cannot lock us out

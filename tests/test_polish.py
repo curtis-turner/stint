@@ -1578,6 +1578,26 @@ async def test_add_custom_field_option_child_records_under_parent():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_add_custom_field_option_already_in_state_returns_stored_id():
+    """A re-run after the option was persisted must not raise, or the rest
+    of the migration cannot resume."""
+    state = StateFile(env="dev", jira_url=BASE)
+    state.custom_fields["env"] = CustomFieldMapping(id="customfield_10042", options={"dev": "100"})
+    engine = _engine()
+    captured: list[str] = []
+
+    async def call():
+        captured.append(await op.add_custom_field_option(field_alias="env", value="dev"))
+
+    try:
+        await _in_ctx(engine, state, call)
+    finally:
+        await engine.close()
+    assert captured == ["100"]
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_add_custom_field_option_unknown_parent_raises():
     from stint.exceptions import ConfigurationError
 

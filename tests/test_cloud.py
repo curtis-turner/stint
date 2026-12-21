@@ -967,6 +967,45 @@ async def test_add_screen_tab_field_tolerates_already_exists_400():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_project_role_memberships_include_group_actors():
+    """A role held only through a group still counts as membership."""
+    respx.get(f"{CLOUD_ROOT}/project/10010/role").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "Administrators": f"{CLOUD_ROOT}/project/10010/role/10360",
+                "Viewers": f"{CLOUD_ROOT}/project/10010/role/10361",
+            },
+        )
+    )
+    respx.get(f"{CLOUD_ROOT}/project/10010/role/10360").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "actors": [
+                    {
+                        "type": "atlassian-group-role-actor",
+                        "actorGroup": {"name": "Developers"},
+                    }
+                ]
+            },
+        )
+    )
+    respx.get(f"{CLOUD_ROOT}/project/10010/role/10361").mock(return_value=httpx.Response(200, json={"actors": []}))
+    respx.get(f"{CLOUD_ROOT}/user").mock(
+        return_value=httpx.Response(
+            200,
+            json={"accountId": "acct-svc", "groups": {"size": 1, "items": [{"name": "developers"}]}},
+        )
+    )
+    engine = _cloud_engine()
+    async with engine:
+        held = await engine.dialect.project_role_memberships("10010", "acct-svc")
+    assert held == {"Administrators"}
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_add_project_role_actor_resolves_role_by_name():
     """POST /project grants the lead no role; __lead_role__ adds the lead to
     a named role so tenants granting BROWSE_PROJECTS only through roles

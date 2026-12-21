@@ -1873,12 +1873,41 @@ def test_screen_diff_emits_adds_for_missing_fields():
     assert any("add(s) were emitted" in w and severity_alias in w for w in result.warnings)
 
 
+def test_screen_diff_matches_camelcase_system_fields_and_warns_on_extras():
+    """Live screen fields use Jira ids (``fixVersions``). A declared
+    ``Fix Versions`` already on the screen is not missing, and a live field
+    the schema dropped is reported even when nothing needs adding."""
+    from stint.autogen.desired import DesiredScreen, DesiredScreenTab, DesiredSnapshot
+    from stint.autogen.diff import AddScreenTabField, diff
+    from stint.state.file import ScreenMapping
+    from stint.state.snapshot import ScreenSnapshot, ScreenTabSnapshot, ServerInfoSnapshot
+
+    desired = DesiredSnapshot()
+    desired.screens["trk_edit"] = DesiredScreen(
+        alias="trk_edit",
+        name="TRK Edit",
+        description="",
+        tabs=(DesiredScreenTab(name="Fields", field_refs=("Summary", "Fix Versions")),),
+    )
+    state = StateFile(env="dev", jira_url="https://x.example.com")
+    state.screens["trk_edit"] = ScreenMapping(id="scr-1")
+    snap = Snapshot(server_info=ServerInfoSnapshot(deployment_type="Cloud", version="1", base_url="x"))
+    snap.screens["scr-1"] = ScreenSnapshot(
+        id="scr-1",
+        name="TRK Edit",
+        tabs=(ScreenTabSnapshot(id="t1", name="Fields", fields=("summary", "fixVersions", "assignee")),),
+    )
+    result = diff(desired=desired, snapshot=snap, state=state)
+    assert not any(isinstance(c, AddScreenTabField) for c in result.changes)
+    assert any("assignee" in w and "not declared" in w for w in result.warnings)
+
+
 # ── SECURITY_SCHEME_ISSUE findings 7, 8 ──────────────────────────────
 def test_missing_screen_fields_normalizes_system_field_refs():
-    """op.add_screen_tab_field writes system-field refs normalized to Jira's
-    field id ('Summary' → 'summary'); the drift check must compare in that
-    same form, or every revision falsely warns the system fields are missing
-    (finding 8)."""
+    """Screen reflection stores Jira ids ('summary', 'fixVersions'). The
+    drift check compares in stint's lowercase reference space, so 'Summary'
+    and 'Fix Versions' match those live ids. Otherwise every revision would
+    warn that the system fields are missing."""
     from stint.autogen.desired import DesiredScreen, DesiredScreenTab
     from stint.autogen.diff import _missing_screen_fields
     from stint.state.snapshot import ScreenSnapshot, ScreenTabSnapshot
@@ -1893,9 +1922,16 @@ def test_missing_screen_fields_normalizes_system_field_refs():
         id="10001",
         name="S",
         description="",
-        tabs=(ScreenTabSnapshot(id="t1", name="Fields", fields=("summary", "assignee", "created")),),
+        tabs=(ScreenTabSnapshot(id="t1", name="Fields", fields=("summary", "assignee", "created", "fixVersions")),),
     )
     assert _missing_screen_fields(want, actual, StateFile(env="dev", jira_url="x")) == []
+    want_versions = DesiredScreen(
+        alias="s",
+        name="S",
+        description="",
+        tabs=(DesiredScreenTab(name="Fields", field_refs=("Fix Versions",)),),
+    )
+    assert _missing_screen_fields(want_versions, actual, StateFile(env="dev", jira_url="x")) == []
 
 
 def test_field_configuration_item_drift_normalizes_system_field_refs():

@@ -954,9 +954,8 @@ def _diff_screens(
         missing_only: list[str] = []
         for tab in want.tabs:
             for ref in tab.field_refs:
-                mapping = state.custom_fields.get(ref)
-                field_id = mapping.id if mapping is not None else jira_system_field_id(ref)
-                on_screen = any(field_id in t.fields for t in actual.tabs)
+                field_id = _screen_field_key(state, ref)
+                on_screen = any(field_id in _screen_field_keys(t.fields) for t in actual.tabs)
                 if not on_screen:
                     missing_adds.append((tab.name, ref))
                     missing_only.append(f"{ref!r} ({field_id!r})")
@@ -972,8 +971,21 @@ def _diff_screens(
             r.warnings.append(
                 f"screen {alias!r}: declared field(s) {', '.join(missing_only)} "
                 f"were not on the reflected screen in Jira — add(s) were emitted "
-                f"onto their declared tab(s); field REMOVALS are not emitted "
-                f"(a field in Jira but not in the schema is left alone)"
+                f"onto their declared tab(s)"
+            )
+        declared_keys = {_screen_field_key(state, ref) for tab in want.tabs for ref in tab.field_refs}
+        extras = sorted(
+            {
+                field_id
+                for tab in actual.tabs
+                for field_id in tab.fields
+                if _screen_field_key_from_live(field_id) not in declared_keys
+            }
+        )
+        if extras:
+            r.warnings.append(
+                f"screen {alias!r}: field(s) {', '.join(extras)} are on the live screen "
+                f"but not declared — removals are not emitted; the live screen keeps them"
             )
 
     if allow_delete:
@@ -2701,6 +2713,32 @@ def _warn_orphans(
             )
 
 
+def _screen_field_key(state: StateFile, ref: str) -> str:
+    """Declared screen field ref in the same space reflection stores.
+
+    Custom fields resolve through state. System names normalize with
+    ``jira_system_field_id``, so ``Fix Versions`` matches live ``fixVersions``.
+    """
+    mapping = state.custom_fields.get(ref)
+    if mapping is not None:
+        return mapping.id
+    return jira_system_field_id(ref)
+
+
+def _screen_field_keys(field_ids: tuple[str, ...] | list[str]) -> set[str]:
+    keys: set[str] = set()
+    for field_id in field_ids:
+        keys.add(field_id)
+        keys.add(jira_system_field_id(field_id))
+    return keys
+
+
+def _screen_field_key_from_live(field_id: str) -> str:
+    if field_id.startswith("customfield_"):
+        return field_id
+    return jira_system_field_id(field_id)
+
+
 def _missing_screen_fields(
     want: Any,
     actual: Any,
@@ -2718,7 +2756,8 @@ def _missing_screen_fields(
         for ref in tab.field_refs:
             mapping = state.custom_fields.get(ref)
             field_id = mapping.id if mapping is not None else jira_system_field_id(ref)
-            if field_id not in actual_fields:
+            live_keys = {jira_system_field_id(live_id) for live_id in actual_fields}
+            if field_id not in live_keys and field_id not in actual_fields:
                 missing.append(f"{ref!r} ({field_id!r})")
     return missing
 

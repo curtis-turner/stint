@@ -2619,6 +2619,9 @@ class JiraCloudDialect(AutomationRuleClient):
             f"{self.api_root}/role/{role_id}",
             json={"name": name, "description": description},
         )
+        # Cached role names and memberships still carry the old name.
+        self._global_roles_cache = None
+        self._role_membership_cache.clear()
 
     async def get_project_role(self, role_id: str) -> tuple[str, str]:
         """``(name, description)`` for one role. Used to fill a partial update."""
@@ -2673,10 +2676,14 @@ class JiraCloudDialect(AutomationRuleClient):
         cached = self._role_membership_cache.get(cache_key)
         if cached is not None:
             return cached
+        groups = {name.casefold() for name in await self.user_groups(account_id)}
         memberships: set[str] = set()
         for role_name, role_id in (await self.get_project_roles(project_id)).items():
             actors = await self.get_project_role_actors(project_id, role_id)
-            if any(a.type == "user" and a.parameter == account_id for a in actors):
+            held = any(a.type == "user" and a.parameter == account_id for a in actors) or any(
+                a.type == "group" and a.parameter.casefold() in groups for a in actors
+            )
+            if held:
                 memberships.add(role_name)
         self._role_membership_cache[cache_key] = memberships
         return memberships

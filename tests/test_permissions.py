@@ -614,6 +614,19 @@ def test_missing_permissions_holder_matching():
     assert missing == ["TRANSITION_ISSUES", "CREATE_ISSUES"]
 
 
+def test_missing_permissions_matches_group_names_case_insensitively():
+    missing = missing_permissions(
+        ("BROWSE_PROJECTS",),
+        {"BROWSE_PROJECTS": [("group", "Developers")]},
+        account_id="acct-svc",
+        account_role_names=[],
+        account_groups=["developers"],
+        project_lead_id=None,
+        role_name_to_id={},
+    )
+    assert missing == []
+
+
 def test_missing_permissions_matches_role_names_case_insensitively():
     missing = missing_permissions(
         ("BROWSE_PROJECTS",),

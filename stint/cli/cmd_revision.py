@@ -411,10 +411,15 @@ async def _enforce_lockout_guard(
             continue
         evaluated_project_ids.add(proj_snap.id)
         # Account's current role memberships in the project (names).
+        group_names = {name.casefold() for name in account_groups}
         account_roles = {
             role_name
             for role_name, actors in (proj_snap.roles or {}).items()
-            if any(a.type == "user" and a.parameter == account_id for a in actors)
+            if any(
+                (a.type == "user" and a.parameter == account_id)
+                or (a.type == "group" and a.parameter.casefold() in group_names)
+                for a in actors
+            )
         }
         # Simulate planned role removals that touch the account (directly,
         # or through a group it belongs to).
@@ -423,7 +428,8 @@ async def _enforce_lockout_guard(
                 continue
             removes_account = change.actor_type == "user" and change.actor_parameter == account_id
             removes_account = removes_account or (
-                change.actor_type == "group" and change.actor_parameter in account_groups
+                change.actor_type == "group"
+                and change.actor_parameter.casefold() in {name.casefold() for name in account_groups}
             )
             if removes_account:
                 removed = change.role_name.casefold()
@@ -547,10 +553,15 @@ def _unmanaged_grant_lockout_problems(
                 for holder_type, parameter in holders
                 if (holder_type, parameter) != (change.holder_type, change.holder_parameter)
             ]
+        group_names = {name.casefold() for name in account_groups}
         account_roles = {
             role_name
             for role_name, actors in (proj.roles or {}).items()
-            if any(actor.type == "user" and actor.parameter == account_id for actor in actors)
+            if any(
+                (actor.type == "user" and actor.parameter == account_id)
+                or (actor.type == "group" and actor.parameter.casefold() in group_names)
+                for actor in actors
+            )
         }
         missing = missing_permissions(
             required,
