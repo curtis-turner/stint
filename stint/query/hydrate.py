@@ -42,6 +42,7 @@ from stint.fields import (
 )
 from stint.query._meta import custom_field_meta
 from stint.query.adf import SYSTEM_TEXT_FIELDS, parse_text
+from stint.query.fields import custom_field_ids_for_alias, project_key_from_issue_key, resolve_custom_field_id
 from stint.schema.issuetype import TimeTracking
 
 if TYPE_CHECKING:
@@ -51,7 +52,7 @@ if TYPE_CHECKING:
 M = TypeVar("M", bound="IssueType")
 
 
-def field_keys_for_model(model: type[IssueType], state: StateFile) -> list[str]:
+def field_keys_for_model(model: type[IssueType], state: StateFile, *, project_key: str | None = None) -> list[str]:
     """Compute the Jira field keys to request when fetching this model.
 
     For each Pydantic attribute, returns either the Jira system field name
@@ -69,12 +70,12 @@ def field_keys_for_model(model: type[IssueType], state: StateFile) -> list[str]:
             # once for both attributes.
             keys.append("status" if attr_name == "status_category" else jira_system_field_wire_id(attr_name))
             continue
-        mapping = state.custom_fields.get(cf.alias)
-        if mapping is None:
-            # Field not yet stamped/upgraded into state. Skip — the resulting
+        field_ids = custom_field_ids_for_alias(state, cf.alias, project_key=project_key, model=model)
+        if not field_ids:
+            # Field not yet recorded in state. Skip — the resulting
             # instance will have the attribute set to its default.
             continue
-        keys.append(mapping.id)
+        keys.extend(field_ids)
     # Dedupe, preserving order (status + status_category both map to status).
     return list(dict.fromkeys(keys))
 
@@ -113,10 +114,15 @@ def hydrate(
             kwargs[attr_name] = _coerce_system_field(attr_name, raw)
             continue
 
-        mapping = state.custom_fields.get(cf.alias)
-        if mapping is None:
+        field_id = resolve_custom_field_id(
+            state,
+            cf.alias,
+            project_key=project_key_from_issue_key(issue.get("key")),
+            model=model,
+        )
+        if field_id is None:
             continue
-        raw = fields_data.get(mapping.id)
+        raw = fields_data.get(field_id)
         if raw is None:
             continue
         kwargs[attr_name] = _coerce_custom_field(cf.type, raw)

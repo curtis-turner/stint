@@ -20,6 +20,7 @@ from stint.fields import (
     _FieldType,
     jira_system_field_jql_name,
 )
+from stint.query.fields import missing_custom_field_message, resolve_custom_field_id, team_managed_fields
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -156,19 +157,24 @@ class Column:
             # accepts (fix_versions -> fixVersion, components -> component,
             # ...); raises for fields JQL cannot address (time_tracking).
             return jira_system_field_jql_name(self.attr_name)
-        mapping = state.custom_fields.get(self.cf_alias)
-        if mapping is None:
-            raise KeyError(
-                f"Column {self.model.__name__}.{self.attr_name} references "
-                f"custom-field alias {self.cf_alias!r}, which is not in the "
-                f"state file. Run `stint stamp` or `stint upgrade` first."
-            )
+        field_id = resolve_custom_field_id(state, self.cf_alias, model=self.model)
+        if field_id is None:
+            projects = tuple(getattr(self.model, "__projects__", ()) or ())
+            project_key = projects[0] if len(projects) == 1 else None
+            if project_key and team_managed_fields(state, project_key) is not None:
+                detail = missing_custom_field_message(state, self.cf_alias, project_key=project_key)
+            else:
+                detail = (
+                    f"custom-field alias {self.cf_alias!r}, which is not in the "
+                    "state file. Run `stint stamp` or `stint upgrade` first."
+                )
+            raise KeyError(f"Column {self.model.__name__}.{self.attr_name} references {detail}")
         # JQL accepts both forms; the ``cf[N]`` notation is more portable
         # across Jira versions.
-        if mapping.id.startswith("customfield_"):
-            num = mapping.id[len("customfield_") :]
+        if field_id.startswith("customfield_"):
+            num = field_id[len("customfield_") :]
             return f"cf[{num}]"
-        return mapping.id
+        return field_id
 
     # Comparison operators produce Expression nodes
     def __eq__(self, other: Any) -> Expression:  # ty: ignore[invalid-method-override]

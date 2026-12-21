@@ -2,6 +2,9 @@
 
 The **data plane** reads and writes *issues* using the same model classes declared in the [schema plane](schema.md). Sessions are introduced through an [`Engine`](../api/engine.md) plus a loaded [`StateFile`](../api/state.md); the state's alias → id maps are what translate model attributes into `cf[<id>]` payloads and `where` clauses into JQL.
 
+!!! note "Team-managed projects"
+    Schema apply for a team-managed project stays on the experimental `jira_cloud_tmp` dialect. Session still uses `create_engine` and the public issue API. Custom-field ids for those projects live in `state.tmp_projects[key].fields`, recorded by `stint apply` or `stint stamp` for that project. `state.custom_fields` remains the company-managed map. The same alias in two team-managed projects can have different ids; a query that spans both projects raises when those ids differ.
+
 ## Sessions
 
 Sync and async flavours share the same surface; async adds `await`:

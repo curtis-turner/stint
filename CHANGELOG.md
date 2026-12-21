@@ -22,6 +22,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Retry-After` is capped at 60 seconds.
 - Workflow diff compares the initial status and each declared status category. Role-name lookups for permission grants, security members, role membership, transition restricts, and automation role refs are case-insensitive.
 - Team-managed field enumeration fails when a field's options are truncated. A layout item copied from a sibling work type is appended at the next position on the target layout.
+- Session resolves team-managed custom fields from `state.tmp_projects[key].fields`. Insert, update, JQL, hydration, and changelog use that project's field id. A missing id says apply or stamp has not recorded the field for that project. `state.custom_fields` stays the company-managed map.
 
 ## [0.40.1] - 2026-12-20
 

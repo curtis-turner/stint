@@ -47,6 +47,7 @@ from stint.exceptions import (
 from stint.fields import MultiUserField, UserField
 from stint.query import adf
 from stint.query._meta import custom_field_meta as _custom_field_meta
+from stint.query.fields import project_key_from_issue_key, team_managed_fields
 from stint.query.hydrate import field_keys_for_model, hydrate
 from stint.query.payload import (
     build_insert_payload,
@@ -195,7 +196,7 @@ class AsyncSession:
         cached = cast("M | None", self._identity.get((model, key)))
         if cached is not None and not fresh:
             return cached
-        fields = field_keys_for_model(model, self.state)
+        fields = field_keys_for_model(model, self.state, project_key=project_key_from_issue_key(key))
         try:
             issue = await self.engine.dialect.get_issue(key, fields=fields)
         except NotFoundError:
@@ -519,6 +520,9 @@ class AsyncSession:
         """
         key = self._issue_key_of(issue)
         id_to_alias = {m.id: alias for alias, m in self.state.custom_fields.items()}
+        tmp_fields = team_managed_fields(self.state, project_key_from_issue_key(key) or "")
+        if tmp_fields:
+            id_to_alias.update({field_id: alias for alias, field_id in tmp_fields.items()})
         async for entry in self.engine.dialect.get_changelog(key):
             author = entry.get("author") or {}
             author_name = str(author.get("displayName") or author.get("accountId") or "")
