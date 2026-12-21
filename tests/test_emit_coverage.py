@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from datetime import UTC, datetime
 
 import pytest
@@ -93,7 +94,7 @@ from stint.autogen.emit import (
     render_merge,
     sort_changes,
 )
-from stint.fields import SelectField, TextField
+from stint.fields import CascadingSelectField, SelectField, TextField
 
 
 def _render(changes, *, allow_lockout: bool = False, parents=None) -> str:
@@ -453,3 +454,198 @@ def test_emit_deletes_updates_adopts_and_lockout_variants():
     assert "status_mappings={" in locked
     assert "preserve_statuses=" in locked
     assert "preserve_transitions=" in locked
+    ast.parse(plain)
+    ast.parse(locked)
+
+
+def _one_of_each_change() -> list[Change]:
+    """One renderable instance of every Change subclass, plus cascading option forms."""
+    return [
+        CreateCustomField(
+            alias="sev",
+            name="Severity",
+            type_id=SelectField.jira_type_id,
+            description="rank",
+            options=("S1",),
+            searcher_key=SelectField.searcher_key,
+        ),
+        CreateCustomField(
+            alias="env",
+            name="Environment",
+            type_id=CascadingSelectField.jira_type_id,
+            description="",
+            options=("dev",),
+            searcher_key=CascadingSelectField.searcher_key,
+            child_options={"dev": ("us",)},
+        ),
+        CreateCustomField(
+            alias="mystery",
+            name="Mystery",
+            type_id="com.example:unknown",
+            description="",
+            options=(),
+        ),
+        UpdateCustomField(alias="sev", name="Severity", description="rank", searcher_key=SelectField.searcher_key),
+        AddCustomFieldOption(field_alias="sev", value="S2"),
+        AddCustomFieldOption(field_alias="env", value="us", parent="dev"),
+        RemoveCustomFieldOption(field_alias="sev", value="S1"),
+        RemoveCustomFieldOption(field_alias="env", value="us", parent="dev"),
+        DeleteCustomField(alias="sev"),
+        CreateIssueType(alias="bug", name="Bug", description="", subtask=False),
+        CreateIssueType(alias="sub", name="Sub", description="child", subtask=True),
+        UpdateIssueType(alias="bug", name="Bug 2", description="desc"),
+        DeleteIssueType(alias="bug"),
+        CreateScreen(alias="scr", name="Screen", description=""),
+        AddScreenTab(screen_alias="scr", tab_name="Fields"),
+        AddScreenTabField(screen_alias="scr", tab_name="Fields", field_alias="Summary"),
+        UpdateScreen(alias="scr", name="Screen X", description="d"),
+        DeleteScreen(alias="scr"),
+        CreateScreenScheme(alias="ss", name="SS", description="d", screens={"default": "scr"}),
+        UpdateScreenScheme(alias="ss", name="SSX", description="d2", screens={"edit": "scr"}),
+        DeleteScreenScheme(alias="ss"),
+        CreateFieldConfiguration(alias="fc", name="FC", description=""),
+        UpdateFieldConfiguration(alias="fc", name="FCX", description="d"),
+        SetFieldConfigurationItem(fc_alias="fc", field_alias="Summary", required=True, hidden=True, description="keep"),
+        DeleteFieldConfiguration(alias="fc"),
+        CreateIssueTypeScheme(
+            alias="its",
+            name="ITS",
+            description="d",
+            issuetypes=("bug",),
+            default_issuetype="bug",
+        ),
+        UpdateIssueTypeScheme(
+            alias="its",
+            name="ITS2",
+            description="d2",
+            issuetypes=("bug",),
+            default_issuetype="bug",
+        ),
+        DeleteIssueTypeScheme(alias="its"),
+        CreateIssueTypeScreenScheme(alias="itss", name="ITSS", description="d", mappings={"default": "ss"}),
+        UpdateIssueTypeScreenScheme(alias="itss", name="ITSS2", description="d2", mappings={"bug": "ss"}),
+        DeleteIssueTypeScreenScheme(alias="itss"),
+        CreateFieldConfigurationScheme(alias="fcs", name="FCS", description="d", mappings={"default": "fc"}),
+        UpdateFieldConfigurationScheme(alias="fcs", name="FCS2", description="d2", mappings={"bug": "fc"}),
+        DeleteFieldConfigurationScheme(alias="fcs"),
+        CreateIssueSecurityScheme(
+            alias="sec",
+            name="Sec",
+            description="d",
+            levels=(("lv", "Public", "open"),),
+            default_level="lv",
+        ),
+        UpdateIssueSecurityScheme(alias="sec", name="Sec2", description="d2"),
+        AddSecurityLevel(
+            scheme_alias="sec", level_alias="lv2", level_name="Internal", description="d", is_default=True
+        ),
+        AddSecurityLevelMember(scheme_alias="sec", level_alias="lv2", member_type="group", member_value="admins"),
+        UpdateSecurityLevel(scheme_alias="sec", level_alias="lv", name="Public2", description="open2"),
+        RemoveSecurityLevelMember(
+            scheme_alias="sec",
+            level_alias="lv",
+            member_type="group",
+            member_value="old",
+            member_id="m-1",
+        ),
+        RemoveSecurityLevel(scheme_alias="sec", level_alias="lv", level_id="1", level_name="Public"),
+        SetDefaultSecurityLevel(scheme_alias="sec", level_alias="lv"),
+        ClearDefaultSecurityLevel(scheme_alias="sec"),
+        DeleteIssueSecurityScheme(alias="sec"),
+        CreateProject(
+            alias="P", key="P", name="Proj", project_type_key="software", lead="lead@example.com", description="d"
+        ),
+        UpdateProject(alias="P", name="Proj2", lead="other@example.com", description="d2"),
+        SetProjectIssueTypeScheme(project_alias="P", scheme_alias="its"),
+        SetProjectIssueTypeScreenScheme(project_alias="P", scheme_alias="itss"),
+        SetProjectFieldConfigurationScheme(project_alias="P", scheme_alias="fcs"),
+        SetProjectIssueSecurityScheme(project_alias="P", scheme_alias="sec"),
+        SetProjectPermissionScheme(project_alias="P", scheme_alias="perm"),
+        SetProjectWorkflowScheme(project_alias="P", scheme_alias="wfs", live=True, status_mappings=(("Old", "Open"),)),
+        DeleteProject(alias="P", key="P"),
+        CreateWorkflow(
+            alias="wf",
+            name="WF",
+            description="d",
+            statuses=(("Open", "new", "start"), ("Done", "done", "")),
+            initial="Open",
+            transitions=(
+                WorkflowTransitionSpec(
+                    name="Close",
+                    from_statuses=("Open",),
+                    to_status="Done",
+                    restrict_to=(("projectRole", "Agents"),),
+                    description="finish",
+                ),
+            ),
+            status_properties=(("Done", (("jira.issue.editable", "false"),)),),
+        ),
+        AdoptWorkflow(alias="wf", name="WF"),
+        UpdateWorkflow(
+            alias="wf",
+            name="WF",
+            statuses=(("Open", "new", ""),),
+            initial="Open",
+            transitions=(),
+            preserve_statuses=("Legacy",),
+            preserve_transitions=({"name": "old"},),
+        ),
+        DeleteWorkflow(alias="wf"),
+        CreateWorkflowScheme(
+            alias="wfs", name="WFS", description="d", default_workflow="wf", mappings=(("bug", "wf"),)
+        ),
+        AdoptWorkflowScheme(alias="wfs", name="WFS"),
+        UpdateWorkflowScheme(
+            alias="wfs", name="WFS2", description="d2", default_workflow="wf", mappings=(("bug", "wf"),)
+        ),
+        DeleteWorkflowScheme(alias="wfs"),
+        CreateAutomationRule(
+            alias="rule",
+            name="Rule",
+            description="d",
+            payload={"name": "Rule"},
+            scope_projects=("P",),
+            refs=(("severity", "field", "bug_severity"),),
+            enabled=True,
+            is_guard=True,
+            allowed_writers=(("user", "svc@example.com"),),
+            actor="svc@example.com",
+        ),
+        AdoptAutomationRule(alias="rule", name="Rule"),
+        UpdateAutomationRule(alias="rule", name="Rule", description="d", payload={"name": "Rule"}, is_guard=True),
+        SetAutomationRuleState(alias="rule", enabled=False),
+        SetAutomationRuleScope(alias="rule", scope_projects=("P",)),
+        DeleteAutomationRule(alias="rule"),
+        AddProjectRoleActor(project_alias="P", role_name="Agents", actor_type="group", actor_value="ops"),
+        RemoveProjectRoleActor(project_alias="P", role_name="Agents", actor_type="group", actor_parameter="ops"),
+        CreateProjectRole(alias="agents", name="Agents", description="agents"),
+        AdoptProjectRole(alias="admins", name="Administrators", role_id="10002"),
+        UpdateProjectRole(alias="agents", name="Agents2", description="front"),
+        CreatePermissionScheme(
+            alias="perm",
+            name="Perm",
+            description="d",
+            copy_from="Default",
+            grants=(("BROWSE_PROJECTS", "projectRole", "Agents"),),
+        ),
+        UpdatePermissionScheme(alias="perm", name="Perm2", description="d2"),
+        AddPermissionGrant(scheme_alias="perm", permission="EDIT_ISSUES", holder_type="group", holder_parameter="ops"),
+        RemovePermissionGrant(
+            scheme_alias="perm",
+            permission="BROWSE_PROJECTS",
+            holder_type="group",
+            holder_parameter="old",
+        ),
+        DeletePermissionScheme(alias="perm"),
+    ]
+
+
+def test_every_change_type_renders_parseable_migration():
+    changes = _one_of_each_change()
+    missing = sorted(cls.__name__ for cls in Change.__subclasses__() if cls not in {type(change) for change in changes})
+    assert missing == []
+    source = _render(changes, allow_lockout=True)
+    ast.parse(source)
+    assert "parent='dev'" in source
+    assert "value='us'," in source
+    assert ",," not in source

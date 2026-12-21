@@ -1,5 +1,6 @@
 """M3 autogenerate pipeline: desired snapshot, diff, emit, end-to-end CLI."""
 
+import ast
 import sys
 from collections.abc import Awaitable, Callable
 from typing import cast
@@ -2275,3 +2276,4 @@ def test_emit_cascading_ops_render_parent_and_child_options():
     assert "parent='dev'" in source
     # Child ops render under both add and remove.
     assert source.count("parent='dev'") >= 2
+    ast.parse(source)
