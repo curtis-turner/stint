@@ -66,7 +66,8 @@ def holder_grants_permission(
         role_names = {name.casefold() for name, rid in role_name_to_id.items() if rid == holder_parameter}
         return bool(role_names & {name.casefold() for name in account_role_names})
     if holder_type == "group":
-        return bool(holder_parameter) and holder_parameter in set(account_groups)
+        folded = {name.casefold() for name in account_groups}
+        return bool(holder_parameter) and holder_parameter.casefold() in folded
     if holder_type == "projectlead":
         return bool(project_lead_id) and project_lead_id == account_id
     # reporter / assignee / userCustomField / groupCustomField / unknown:

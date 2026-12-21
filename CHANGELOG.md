@@ -10,6 +10,9 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Workflow diff compares a declared `projectRole` transition restrict against the live `roleIds`. Role names resolve case-insensitively. A matching restrict is no longer treated as unrestricted.
 - Workflow-scheme diff compares the default workflow by name. An in-sync scheme whose alias differs from the Jira workflow name no longer emits an update on every autogenerate. `stint check` reports a default that drifted in Jira.
+- Screen diff matches system fields by Jira's wire id, so `Fix Versions` matches live `fixVersions`. Fields on the live screen that the schema dropped are reported. Removals are still not emitted.
+- Lockout membership includes roles the account holds through a group. Group-name comparisons are case-insensitive. Renaming a project role clears the cached role and membership maps.
+- Re-running `add_custom_field_option` returns the id already in state. `create_project` adopts a live project whose key is absent from state, and records the project before adding the lead to a role.
 
 ## [0.40.1] - 2026-12-20
 

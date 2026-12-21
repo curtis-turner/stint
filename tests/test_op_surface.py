@@ -175,6 +175,32 @@ async def test_add_screen_tab_field_resolves_field_alias():
 
 
 @pytest.mark.asyncio
+@respx.mock
+async def test_add_screen_tab_field_sends_jira_system_field_wire_id():
+    """Jira's id for Fix Versions is ``fixVersions``. Sending the lowercase
+    reference-space id would miss the field Jira actually has."""
+    respx.post(
+        f"{CLOUD_ROOT}/screens/scr-1/tabs/tab-7/fields",
+        json__eq={"fieldId": "fixVersions"},
+    ).mock(return_value=httpx.Response(204))
+    state = StateFile(env="dev", jira_url=BASE)
+    state.screens["bug_screen"] = ScreenMapping(id="scr-1", tab_ids={"Fields": "tab-7"})
+    engine = _cloud_engine()
+    try:
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.add_screen_tab_field(
+                screen_alias="bug_screen",
+                tab_name="Fields",
+                field_alias="Fix Versions",
+            ),
+        )
+    finally:
+        await engine.close()
+
+
+@pytest.mark.asyncio
 async def test_add_screen_tab_field_rejects_unknown_tab():
     state = StateFile(env="dev", jira_url=BASE)
     state.screens["bug_screen"] = ScreenMapping(id="scr-1")
@@ -716,6 +742,7 @@ async def test_delete_issuetype():
 @pytest.mark.asyncio
 @respx.mock
 async def test_create_project_cloud_uses_leadAccountId():  # noqa: N802 (mirrors Jira's leadAccountId field)
+    respx.get(f"{CLOUD_ROOT}/project/BUG").mock(return_value=httpx.Response(404, json={}))
     respx.get(f"{CLOUD_ROOT}/serverInfo").mock(
         return_value=httpx.Response(
             200,
@@ -784,6 +811,7 @@ async def test_delete_project_cloud_uses_id():
 @respx.mock
 async def test_create_project_resolves_email_lead_to_account_id():
     """An email __lead__ is resolved via /user/search before create on Cloud."""
+    respx.get(f"{CLOUD_ROOT}/project/BUG").mock(return_value=httpx.Response(404, json={}))
     search = respx.get(f"{CLOUD_ROOT}/user/search", params={"query": "lead@acme.com"}).mock(
         return_value=httpx.Response(
             200,
@@ -1732,6 +1760,7 @@ async def test_create_project_lead_role_adds_lead_to_role():
     """POST /project grants the lead no project role; tenants granting
     BROWSE_PROJECTS only through roles left the lead unable to see the
     project they own (finding 7). lead_role adds the lead to the role."""
+    respx.get(f"{CLOUD_ROOT}/project/BUG").mock(return_value=httpx.Response(404, json={}))
     search = respx.get(f"{CLOUD_ROOT}/user/search", params={"query": "lead@acme.com"}).mock(
         return_value=httpx.Response(
             200,
@@ -1802,6 +1831,33 @@ async def test_create_project_resume_reapplies_lead_role():
         await engine.close()
     assert not project_post.called
     assert role_post.called
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_create_project_adopts_live_key_missing_from_state():
+    """A crash after POST /project and before persist leaves the key in Jira.
+    Re-running adopts that project instead of creating a duplicate."""
+    respx.get(f"{CLOUD_ROOT}/project/BUG").mock(return_value=httpx.Response(200, json={"id": "p-1", "key": "BUG"}))
+    project_post = respx.post(f"{CLOUD_ROOT}/project")
+    state = StateFile(env="dev", jira_url=BASE)
+    engine = _cloud_engine()
+    try:
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.create_project(
+                alias="bug_tracker",
+                key="BUG",
+                name="Bug Tracker",
+                project_type_key="software",
+                lead="acc-123",
+            ),
+        )
+    finally:
+        await engine.close()
+    assert not project_post.called
+    assert state.projects["bug_tracker"].id == "p-1"
 
 
 @pytest.mark.asyncio

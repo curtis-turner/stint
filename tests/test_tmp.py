@@ -129,6 +129,7 @@ def test_project_mapping_from_dict_defaults_style():
 @pytest.mark.asyncio
 @respx.mock
 async def test_create_project_records_default_style():
+    respx.get(f"{CLOUD_ROOT}/project/BUG").mock(return_value=httpx.Response(404, json={}))
     respx.post(f"{CLOUD_ROOT}/project").mock(
         return_value=httpx.Response(201, json={"id": "p-1"}),
     )
@@ -157,6 +158,7 @@ async def test_create_project_records_default_style():
 async def test_create_project_team_managed_defaults_template():
     """TMP creates need a projectTemplateKey; create_project picks the
     next-gen Kanban template when the caller omits it."""
+    respx.get(f"{CLOUD_ROOT}/project/GRW").mock(return_value=httpx.Response(404, json={}))
     respx.get(f"{CLOUD_ROOT}/serverInfo").mock(
         return_value=httpx.Response(
             200,
