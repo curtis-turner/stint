@@ -68,6 +68,7 @@ from stint.fields import (
 )
 from stint.query._meta import custom_field_meta as _custom_field_meta
 from stint.query.adf import SYSTEM_TEXT_FIELDS, wrap_plain_text
+from stint.query.fields import missing_custom_field_message, project_key_from_issue_key, resolve_custom_field_id
 from stint.registry import registry
 from stint.state.file import SimpleMapping
 
@@ -82,6 +83,7 @@ def build_fields_payload(
     state: StateFile,
     *,
     only: set[str] | None = None,
+    project_key: str | None = None,
 ) -> dict[str, Any]:
     """Return the ``fields`` mapping. Caller wraps as ``{"fields": ...}``.
 
@@ -114,11 +116,15 @@ def build_fields_payload(
             key, val = _emit_system_field(attr_name, value)
             payload[key] = val
             continue
-        mapping = state.custom_fields.get(cf.alias)
-        if mapping is None:
+        field_id = resolve_custom_field_id(state, cf.alias, project_key=project_key, model=model)
+        if field_id is None:
+            message_project = project_key
+            if message_project is None:
+                projects = tuple(getattr(model, "__projects__", ()) or ())
+                if len(projects) == 1:
+                    message_project = projects[0]
             raise ConfigurationError(
-                f"build_fields_payload: custom-field alias {cf.alias!r} "
-                f"is not in state. Run `stint stamp` or `stint upgrade` first."
+                "build_fields_payload: " + missing_custom_field_message(state, cf.alias, project_key=message_project)
             )
         if issubclass(cf.type, ReadOnlyField) and (value is not None or only is not None):
             # Live-verified 2026-12-12 (scripts/probe_write_traps.py): Jira
@@ -135,7 +141,7 @@ def build_fields_payload(
                 "text fields (even with the field on the edit screen). It is "
                 "hydrated on reads; its values are managed out-of-band."
             )
-        payload[mapping.id] = _emit_custom_field(cf.type, value)
+        payload[field_id] = _emit_custom_field(cf.type, value)
     return payload
 
 
@@ -207,7 +213,7 @@ def build_insert_payload(
     (creator is dropped on updates as well; Jira never accepts it).
     """
     model = type(instance)
-    fields = build_fields_payload(instance, state)
+    fields = build_fields_payload(instance, state, project_key=project_key)
     fields.pop("reporter", None)
     fields.pop("creator", None)
 
@@ -271,7 +277,12 @@ def build_update_payload(
             "cannot edit status via PUT. Move the issue through its workflow "
             "instead: session.transition(issue, to_status=...)."
         )
-    fields = build_fields_payload(instance, state, only=dirty)
+    fields = build_fields_payload(
+        instance,
+        state,
+        only=dirty,
+        project_key=project_key_from_issue_key(getattr(instance, "key", None)),
+    )
     # creator is never settable on Cloud -- not on create screens
     # (live-verified 2026-12-12: "Field 'creator' cannot be set", same
     # error class as reporter) and not in editmeta either. The attribute
