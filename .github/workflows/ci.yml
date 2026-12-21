@@ -30,7 +30,7 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run ty check
-      - run: uv run pytest
+      - run: uv run pytest --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100
 
   floors:
     # Guards that the declared dependency minimums actually install and pass, so
@@ -47,4 +47,4 @@ jobs:
           python-version: "3.11"
           enable-cache: true
       - run: uv sync --resolution lowest-direct --all-extras --dev
-      - run: uv run --no-sync pytest
+      - run: uv run --no-sync pytest --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100

@@ -3354,11 +3354,7 @@ async def _scheme_transition_parameters(
     scheme = await dialect.get_workflow_scheme(scheme_id)
     workflow_names = {scheme.default_workflow} | set(scheme.mappings.values())
     workflow_names.discard("")
-    seen: set[str] = set()
     for wf_name in sorted(workflow_names):
-        if wf_name in seen:
-            continue
-        seen.add(wf_name)
         workflow = await dialect.read_workflow_by_name(wf_name)
         if workflow is None:
             continue

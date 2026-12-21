@@ -1115,45 +1115,45 @@ def build_guard_payload(
             }
         )
 
-    actions: list[dict[str, Any]] = []
-    if operations or advanced_fields is not None:
-        actions.append(
-            {
-                "component": "ACTION",
-                "parentId": None,
-                "conditionParentId": None,
-                "schemaVersion": 12,
-                "type": ACTION_EDIT_ISSUE,
-                "value": {
-                    "operations": operations,
-                    "advancedFields": advanced_fields_payload_json(advanced_fields) if advanced_fields else None,
-                    "sendNotifications": False,
-                },
-                "children": [],
-                "conditions": [],
-                "connectionId": None,
-            }
-        )
-        if guard.conditional_comment and "comment" in guard.on_violation:
-            # The compare condition between the restore and the comment:
-            # the field's CURRENT value (read back off the issue) vs the
-            # value the restore writes. NOT_EQUALS keeps the run going
-            # only when the restore did not land, so the comment fires
-            # exactly then; a successful restore stops the run here.
-            # EXPERIMENTAL: accepted at create on build
-            # 1001.0.0-SNAPSHOT (8/8 echo passes) but runtime semantics
-            # and the per-type rendering of the current-value side are
-            # unpinned — scripts/probe_conditional_comment.py pins them.
-            #
-            # A Re-fetch issue action MUST precede the compare: inside a
-            # rule run {{issue.<field>}} reflects the EVENT-TIME snapshot
-            # (the violating value), not the post-restore state (pinned
-            # live 2026-12-09: the ladder comment rendered the violating
-            # value AFTER the restore had landed) — without the re-fetch
-            # the compare is NOT_EQUALS on every run and never gates.
-            # Shape verified: create + echo with delayMs null canonical.
-            actions.append(_refresh_issue_action())
-            actions.append(_comment_compare_condition(ref, field_obj, operations))
+    # Labels restore through advancedFields; every other field restores
+    # through an operation. One of those two is always populated.
+    actions: list[dict[str, Any]] = [
+        {
+            "component": "ACTION",
+            "parentId": None,
+            "conditionParentId": None,
+            "schemaVersion": 12,
+            "type": ACTION_EDIT_ISSUE,
+            "value": {
+                "operations": operations,
+                "advancedFields": advanced_fields_payload_json(advanced_fields) if advanced_fields else None,
+                "sendNotifications": False,
+            },
+            "children": [],
+            "conditions": [],
+            "connectionId": None,
+        }
+    ]
+    if guard.conditional_comment and "comment" in guard.on_violation:
+        # The compare condition between the restore and the comment:
+        # the field's CURRENT value (read back off the issue) vs the
+        # value the restore writes. NOT_EQUALS keeps the run going
+        # only when the restore did not land, so the comment fires
+        # exactly then; a successful restore stops the run here.
+        # EXPERIMENTAL: accepted at create on build
+        # 1001.0.0-SNAPSHOT (8/8 echo passes) but runtime semantics
+        # and the per-type rendering of the current-value side are
+        # unpinned — scripts/probe_conditional_comment.py pins them.
+        #
+        # A Re-fetch issue action MUST precede the compare: inside a
+        # rule run {{issue.<field>}} reflects the EVENT-TIME snapshot
+        # (the violating value), not the post-restore state (pinned
+        # live 2026-12-09: the ladder comment rendered the violating
+        # value AFTER the restore had landed) — without the re-fetch
+        # the compare is NOT_EQUALS on every run and never gates.
+        # Shape verified: create + echo with delayMs null canonical.
+        actions.append(_refresh_issue_action())
+        actions.append(_comment_compare_condition(ref, field_obj, operations))
     if "comment" in guard.on_violation:
         visibility = None
         if guard.comment_visibility is not None:

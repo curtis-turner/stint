@@ -65,6 +65,15 @@ select = ["B", "E", "F", "I", "N", "W", "UP"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 
+[tool.coverage.run]
+branch = true
+source = ["stint"]
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
+skip_covered = true
+
 [dependency-groups]
 dev = [
   "pytest>=9.0.3",

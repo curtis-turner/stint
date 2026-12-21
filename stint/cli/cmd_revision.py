@@ -535,9 +535,7 @@ def _unmanaged_grant_lockout_problems(
             continue
         if not proj.permission_scheme_id or proj.permission_scheme_id not in affected_ids:
             continue
-        scheme_alias = scheme_alias_by_id.get(proj.permission_scheme_id)
-        if scheme_alias is None:
-            continue
+        scheme_alias = scheme_alias_by_id[proj.permission_scheme_id]
         scheme_snap = snapshot.permission_schemes.get(proj.permission_scheme_id)
         if scheme_snap is None:
             continue
