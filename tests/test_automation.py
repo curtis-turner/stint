@@ -52,7 +52,7 @@ from stint.autogen.diff import (
     UpdateAutomationRule,
     diff,
 )
-from stint.autogen.emit import sort_changes
+from stint.autogen.emit import _render_one, sort_changes
 from stint.dialects.jira.cloud import JiraCloudDialect
 from stint.migrations.context import MigrationContext, reset_context, set_context
 from stint.schema.automation import (
@@ -876,6 +876,37 @@ def test_diff_flags_payload_drift():
     assert any(isinstance(c, UpdateAutomationRule) for c in result.changes)
 
 
+def test_diff_content_update_keeps_a_disabled_rule_disabled():
+    """A payload update must carry the declared run state.
+
+    ``UpdateAutomationRule.enabled`` defaults to True, and the update op
+    writes that state. Omitting it re-enables a rule the schema leaves
+    disabled, which starts spending the tenant's paid automation steps.
+    """
+    _controlled_schema(enabled=False)
+    state = _state()
+    want = build_desired_snapshot().automation_rules["trk_control_guard"]
+    assert want.enabled is False
+    mapping_refs = {"severity": "customfield_10056", "writer0": "acct-svc", "writer1": "10360"}
+    resolved = {ref_placeholder(kind, name): mapping_refs[name] for name, kind, _value in want.refs}
+    reflected = substitute_refs(json.loads(json.dumps(want.payload)), resolved)
+    reflected["components"][0]["value"]["conditions"][0]["check"] = "USER_IS"
+    state.custom_fields["severity"] = CustomFieldMapping(id="customfield_10056")
+    state.automation_rules["trk_control_guard"] = AutomationRuleMapping(
+        id="uuid-1", name=want.name, enabled=False, refs=mapping_refs
+    )
+    snap = _snapshot()
+    snap.automation_rules["uuid-1"] = _rule_snapshot(want.name, reflected, state="DISABLED")
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=state)
+    (update,) = [c for c in result.changes if isinstance(c, UpdateAutomationRule)]
+    assert update.enabled is False
+    assert not [c for c in result.changes if isinstance(c, SetAutomationRuleState)]
+
+    rendered = _render_one(update)
+    assert "enabled=False" in rendered
+    assert "enabled=True" not in rendered
+
+
 def test_diff_state_flip_and_scope_drift():
     _controlled_schema()
     state = _state()
@@ -948,8 +979,6 @@ def test_render_automation_rule_roundtrips_through_compile():
     result = diff(desired=build_desired_snapshot(), snapshot=_snapshot(), state=_state())
     sources = []
     for change in result.changes:
-        from stint.autogen.emit import _render_one
-
         sources.append(_render_one(change))
     body = "\n".join(sources)
     compile(f"async def upgrade():\n{body}", "<gen>", "exec")  # syntax-valid op calls

@@ -2465,6 +2465,7 @@ def _diff_automation_rules(
                     payload=want.payload,
                     scope_projects=desired_scope or (),
                     refs=want.refs,
+                    enabled=want.enabled,
                     is_guard=want.is_guard,
                     allowed_writers=want.allowed_writers,
                     actor=want.actor,
