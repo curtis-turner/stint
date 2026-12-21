@@ -9,6 +9,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Offline tests cover the package, and CI fails when combined line and branch coverage falls below 100%.
+- The pre-commit hook runs the same 100% coverage gate when a commit changes `stint/`, `tests/`, or `pyproject.toml`. Install it with `uv run prek install`.
 
 ### Fixed
 

@@ -25,6 +25,7 @@ Use uv for all Python operations in this project.
 
 - Run tests: `uv run pytest`
 - Coverage gate: `uv run pytest --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100`
+- Install the commit hook once: `uv run prek install`. A commit that changes `stint/`, `tests/`, or `pyproject.toml` runs that coverage gate and fails below 100%.
 - Write tests in `tests/` following pytest conventions
 - Use `src/` layout imports: `from wordtools.counter import count_words`
 
