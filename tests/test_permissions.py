@@ -520,6 +520,34 @@ def test_permission_scheme_grant_diff_adds_missing_and_gates_removals():
     ]
 
 
+def test_permission_scheme_unresolved_role_grant_is_not_removed():
+    desired = _desired_scheme(grants=(DesiredPermissionGrant("BROWSE_PROJECTS", "projectRole", "Missing"),))
+    state = _state_with_project()
+    state.permission_schemes["perm"] = PermissionSchemeMapping(id="20000")
+    snapshot = _snapshot_with_project(
+        permission_scheme_id="20000",
+        permission_schemes={
+            "20000": PermissionSchemeSnapshot(
+                id="20000",
+                name="Perm",
+                grants=(
+                    PermissionGrantSnapshot(
+                        id="g1", permission="BROWSE_PROJECTS", holder_type="projectRole", holder_parameter="10360"
+                    ),
+                ),
+            )
+        },
+        project_roles={"Viewers": "10360"},
+    )
+    result = diff(desired=desired, snapshot=snapshot, state=state, allow_delete=True)
+    assert not any(isinstance(c, RemovePermissionGrant) for c in result.changes)
+    adds = [c for c in result.changes if isinstance(c, AddPermissionGrant)]
+    assert [(c.permission, c.holder_type, c.holder_parameter) for c in adds] == [
+        ("BROWSE_PROJECTS", "projectRole", "Missing")
+    ]
+    assert any("Missing" in w and "could not be resolved" in w for w in result.warnings)
+
+
 def test_permission_scheme_role_grant_matches_case_insensitively():
     desired = _desired_scheme(
         grants=(DesiredPermissionGrant("BROWSE_PROJECTS", "projectRole", "viewers"),),

@@ -896,8 +896,12 @@ async def _check_permission_scheme(
     scheme_snap = snapshot.permission_schemes.get(proj_snap.permission_scheme_id or "")
     if scheme_snap is None:
         return
-    live: set[tuple[str, str, str]] = {(g.permission, g.holder_type, g.holder_parameter) for g in scheme_snap.grants}
+    live_grants = list(scheme_snap.grants)
+    live: set[tuple[str, str, str]] = {
+        (g.permission, g.holder_type.casefold(), g.holder_parameter) for g in live_grants
+    }
     declared: set[tuple[str, str, str]] = set()
+    unresolved_role_permissions: set[str] = set()
     for permission, holders in scheme.grants.items():
         for holder in holders:
             from stint.schema.permissions import (
@@ -915,24 +919,31 @@ async def _check_permission_scheme(
                 report.warnings.append(
                     f"permission scheme {scheme.alias!r}: cannot resolve {holder_type} holder {declared_value!r}: {exc}"
                 )
+                if holder_type.casefold() == "projectrole":
+                    unresolved_role_permissions.add(permission)
                 continue
-            key = (permission, holder_type, resolved or "")
+            key = (permission, holder_type.casefold(), resolved or "")
             declared.add(key)
             if key not in live:
                 report.errors.append(
                     f"permission scheme {scheme.alias!r}: grant {permission} to {holder_type} "
                     f"{declared_value!r} is not in the live scheme ({_ROLE_LOCKOUT_NOTE})"
                 )
-    for permission, holder_type, holder_parameter in sorted(live - declared):
+    for grant in sorted(live_grants, key=lambda g: (g.permission, g.holder_type, g.holder_parameter)):
+        key = (grant.permission, grant.holder_type.casefold(), grant.holder_parameter)
+        if key in declared:
+            continue
+        if grant.holder_type.casefold() == "projectrole" and grant.permission in unresolved_role_permissions:
+            continue
         if scheme.copy_from is None:
             report.warnings.append(
-                f"permission scheme {scheme.alias!r}: grant {permission} to {holder_type} "
-                f"{holder_parameter!r} is in the live scheme but not declared in the schema"
+                f"permission scheme {scheme.alias!r}: grant {grant.permission} to {grant.holder_type} "
+                f"{grant.holder_parameter!r} is in the live scheme but not declared in the schema"
             )
         else:
             report.warnings.append(
-                f"permission scheme {scheme.alias!r}: grant {permission} to {holder_type} "
-                f"{holder_parameter!r} is inherited/unmanaged (copy_from={scheme.copy_from!r})"
+                f"permission scheme {scheme.alias!r}: grant {grant.permission} to {grant.holder_type} "
+                f"{grant.holder_parameter!r} is inherited/unmanaged (copy_from={scheme.copy_from!r})"
             )
 
 
