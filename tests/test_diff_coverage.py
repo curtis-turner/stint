@@ -1135,6 +1135,34 @@ def test_diff_automation_rules_create_adopt_update_refs_and_actor():
     skipped_payload = diff(desired=desired_unresolved, snapshot=snap_u, state=state_u)
     assert any("payload comparison skipped" in w for w in skipped_payload.warnings)
 
+    desired_unread = DesiredSnapshot()
+    desired_unread.automation_rules["live"] = DesiredAutomationRule(
+        alias="live",
+        name="Renamed",
+        description="",
+        payload={"name": "Renamed", "components": [{"changed": True}]},
+        enabled=False,
+        scope_projects=("SEC",),
+    )
+    state_unread = _state()
+    state_unread.automation_rules["live"] = AutomationRuleMapping(id="rule-live", name="Live")
+    snap_unread = _snap(
+        automation_rules={
+            "rule-live": AutomationRuleSnapshot(
+                uuid="rule-live",
+                name="Live",
+                state="ENABLED",
+                payload={},
+                unreadable=True,
+            )
+        }
+    )
+    unread = diff(desired=desired_unread, snapshot=snap_unread, state=state_unread)
+    assert not any(isinstance(c, UpdateAutomationRule) for c in unread.changes)
+    assert not any(isinstance(c, SetAutomationRuleState) for c in unread.changes)
+    assert not any(isinstance(c, SetAutomationRuleScope) for c in unread.changes)
+    assert any("could not be read" in w for w in unread.warnings)
+
 
 def test_diff_custom_field_description_and_screen_helpers():
     desired = DesiredSnapshot()

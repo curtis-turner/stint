@@ -270,12 +270,16 @@ class AutomationRuleClient:
         rules: dict[str, AutomationRuleSnapshot] = {}
         for (summary, uuid), result in zip(pairs, payloads, strict=True):
             payload: dict[str, Any] = {}
+            unreadable = False
             if isinstance(result, BaseException):
-                # summary without a readable body: keep the summary shape.
-                # Non-read-failure exceptions are not swallowed (same
-                # semantics as the serial form).
-                if not isinstance(result, (NotFoundError, TransportError)):
+                # A 404 means the summary listed a rule whose body is gone
+                # or hidden. Keep the summary and mark it unreadable so the
+                # diff does not plan a PUT against an empty payload. Any
+                # other failure is raised: a transport error is not an
+                # empty rule.
+                if not isinstance(result, NotFoundError):
                     raise result
+                unreadable = True
             else:
                 payload = result
             rules[uuid] = AutomationRuleSnapshot(
@@ -284,6 +288,7 @@ class AutomationRuleClient:
                 state=str(summary.get("state", payload.get("state", "")) or ""),
                 scope_apis=tuple(str(a) for a in summary.get("ruleScopeARIs") or []),
                 payload=payload,
+                unreadable=unreadable,
             )
         return rules
 

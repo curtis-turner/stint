@@ -19,7 +19,7 @@ from stint.dialects.jira.automation import (
     mint_rule_uuid,
 )
 from stint.dialects.jira.cloud import JiraCloudDialect
-from stint.exceptions import PermissionError, ReflectionError
+from stint.exceptions import PermissionError, ReflectionError, TransportError
 
 BASE = "https://jira.example.com"
 ROOT = f"{BASE}/rest/api/3"
@@ -521,7 +521,15 @@ async def test_reflect_automation_rules_degrades_and_keeps_unreadable_bodies():
     )
     rules = await dialect.reflect_automation_rules()
     assert rules["ok"].payload["name"] == "Ok"
+    assert rules["ok"].unreadable is False
     assert rules["missing"].payload == {}
+    assert rules["missing"].unreadable is True
+
+    respx.get("https://api.atlassian.com/automation/public/jira/cid/rest/v1/rule/missing").mock(
+        return_value=httpx.Response(500, json={"error": "unavailable"})
+    )
+    with pytest.raises(TransportError):
+        await dialect.reflect_automation_rules()
 
     respx.get("https://api.atlassian.com/automation/public/jira/cid/rest/v1/rule/missing").mock(
         return_value=httpx.Response(200, json={"not": "rule"})

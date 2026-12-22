@@ -2462,6 +2462,12 @@ def _diff_automation_rules(
                 f"is not present in Jira (out-of-band delete?)"
             )
             continue
+        if actual.unreadable:
+            r.warnings.append(
+                f"automation_rule {alias!r}: rule body for uuid {mapping.id!r} could not be "
+                f"read, so the payload, state, and scope are left unchanged."
+            )
+            continue
 
         comparison = _rule_payload_comparable(want, actual, state, member_params, snapshot)
         # The payload's name is dropped by the normalization (the op's name

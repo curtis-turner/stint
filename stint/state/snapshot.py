@@ -383,8 +383,9 @@ class AutomationRuleSnapshot:
     """One automation rule as reflected.
 
     ``payload`` is the full ``GET rule/{uuid}`` rule body verbatim (the
-    diff normalizes it); summaries that were never fetched in full carry
-    an empty payload.
+    diff normalizes it). ``unreadable`` is set when that GET returned 404:
+    the summary is kept, and the diff must not treat the empty payload as
+    the live rule.
     """
 
     uuid: str
@@ -392,6 +393,7 @@ class AutomationRuleSnapshot:
     state: str = "ENABLED"  # ENABLED | DISABLED
     scope_apis: tuple[str, ...] = ()  # ruleScopeARIs, as returned
     payload: dict[str, Any] = field(default_factory=dict)
+    unreadable: bool = False
 
 
 @dataclass
