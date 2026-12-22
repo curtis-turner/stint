@@ -299,7 +299,8 @@ async def test_v2_field_scheme_writes_batches_and_tolerances():
                 ],
             )
         )
-        await dialect.remove_fields_from_field_scheme("1", field_ids=["summary", "a", "b"])
+        with pytest.raises(ConfigurationError, match="b: denied"):
+            await dialect.remove_fields_from_field_scheme("1", field_ids=["summary", "a", "b"])
         respx.delete(f"{SCHEMES}/fields").mock(
             return_value=httpx.Response(
                 200,
