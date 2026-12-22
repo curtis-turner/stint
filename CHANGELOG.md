@@ -13,6 +13,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A field-scheme removal that Jira rejects now raises with the rejected field ids. Apply no longer records the field as removed while the association is still live. A repeat removal of a field that is already absent stays a no-op.
 - A failed custom-field search no longer caches a partial field-id set. Field-scheme reflection retries the lookup, so custom fields stay visible, and concurrent callers share one in-flight read.
 - An automation rule whose body returns 404 is marked unreadable, and the diff leaves that rule unchanged. A failed body read no longer looks like an empty rule, so autogenerate does not plan a PUT that would overwrite the live rule. Any other body-read failure raises.
 - A field configuration created after the tenant moves to Field Schemes associates every field, the same as a create that finds Field Schemes on the first probe. An update or delete that still holds a classic id stops and asks for `stint stamp` instead of sending that id to the Field Schemes API.

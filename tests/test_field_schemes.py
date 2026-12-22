@@ -585,7 +585,7 @@ async def test_update_field_configuration_refuses_to_reuse_classic_id_on_field_s
 # ── v2 removal body inspection (M14) ─────────────────────────────────
 @pytest.mark.asyncio
 @respx.mock
-async def test_remove_fields_warns_on_unexpected_per_field_failure():
+async def test_remove_fields_raises_on_unexpected_per_field_failure():
     _stub_probe(respx.mock, httpx.Response(200, json=_paginated([])))
     respx.delete(f"{SCHEMES}/fields").mock(
         return_value=httpx.Response(
@@ -604,7 +604,7 @@ async def test_remove_fields_warns_on_unexpected_per_field_failure():
         )
     )
     async with _engine() as eng:
-        with pytest.warns(UserWarning, match="customfield_3"):
+        with pytest.raises(ConfigurationError, match="customfield_3"):
             await eng.dialect.remove_fields_from_field_scheme(
                 "7", field_ids=["customfield_1", "customfield_2", "customfield_3"]
             )

@@ -1974,11 +1974,11 @@ class JiraCloudDialect(AutomationRuleClient):
 
         The 200 response body carries the per-field outcome (M14), so it is
         fetched and inspected: only "not associated" failures are tolerated
-        (that is the repeat-apply no-op); any other per-field failure is
-        reported as a warning listing the rejected field ids, because the
-        DELETE has already partially applied and the caller cannot unwind.
-        A field we asked to remove that is still associated afterwards
-        would silently keep the desired state wrong.
+        (that is the repeat-apply no-op). Any other per-field failure raises
+        with the rejected field ids. The DELETE may already have removed
+        some fields, and the caller cannot unwind that, but a warning would
+        let apply record the removal as done while the field stayed
+        associated.
         """
         if not field_ids:
             return
@@ -1989,7 +1989,7 @@ class JiraCloudDialect(AutomationRuleClient):
 
     @staticmethod
     def _raise_field_removal_failures(result: Any) -> None:
-        """Warn on per-field failures that are not the tolerated
+        """Raise on per-field failures that are not the tolerated
         ``"not associated"`` case, with the offending field ids."""
         if not isinstance(result, list):
             return
@@ -2007,10 +2007,7 @@ class JiraCloudDialect(AutomationRuleClient):
                 continue
             rejected.append(f"{field_id or '?'}: {'; '.join(messages)}")
         if rejected:
-            warnings.warn(
-                "field-scheme removal partially rejected: " + "; ".join(rejected),
-                stacklevel=3,
-            )
+            raise ConfigurationError("field-scheme removal rejected: " + "; ".join(rejected))
 
     async def set_field_scheme_field_parameters(
         self,
