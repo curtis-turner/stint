@@ -205,8 +205,9 @@ class JiraCloudDialect(AutomationRuleClient):
         tenants that predate the Field Schemes feature flag answer
         404/400 here, and a transient failure should not make every
         field-configuration read fail. If v1 has actually been retired,
-        the write paths detect the specific 400 and retry on v2 (see
-        ``_retry_v2_after_retired``).
+        a create retries on v2 (see ``_retry_v2_after_retired``). A write
+        that already holds a classic id refuses to reuse that id on
+        Field Schemes (see ``_refuse_classic_id_replay``).
         """
         if self._field_config_api_cache is not None and not force:
             return self._field_config_api_cache
@@ -1533,8 +1534,9 @@ class JiraCloudDialect(AutomationRuleClient):
             # between our probe and this write. Re-probe and retry on v2
             # before falling back to the actionable retirement error.
             if _is_retired_field_configuration_error(exc) and await self._probe_after_retired_error():
-                self._use_field_schemes()
-                return await self.create_field_scheme(name=name, description=description)
+                # Re-enter the v2 branch so the new scheme gets the same
+                # field associations a create that probed v2 up front gets.
+                return await self.create_field_configuration(name=name, description=description)
             raise _maybe_wrap_retired_field_configuration(exc) from exc
         return _expect_id(result, f"POST {self.api_root}/fieldconfiguration")
 
@@ -1543,15 +1545,31 @@ class JiraCloudDialect(AutomationRuleClient):
         exc: TransportError,
         v2: Callable[[], Awaitable[Any]],
     ) -> Any:
-        """Shared tail for a classic (v1) field-configuration write rejected
-        by the retired-API 400 (M15): re-probe; when the tenant actually
-        speaks Field Schemes, redo the write there; otherwise surface the
-        actionable retirement error. Every v1 write gets this, not just
-        create — a bare ``TransportError`` mid-apply leaves earlier steps
-        unrolled back.
+        """Retry a classic create on Field Schemes after the retired-API 400.
+
+        Create has no prior id, so the v2 write is a new object. Updates and
+        deletes must not come through here: a classic id is not a field
+        scheme id.
         """
         if _is_retired_field_configuration_error(exc) and await self._probe_after_retired_error():
             return await v2()
+        raise _maybe_wrap_retired_field_configuration(exc) from exc
+
+    async def _refuse_classic_id_replay(self, exc: TransportError, *, kind: str, object_id: str) -> None:
+        """Refuse to replay a classic id on Field Schemes.
+
+        The retired-API 400 means this tenant has moved. The id in state is
+        a classic field-configuration or field-configuration-scheme id, and
+        Field Schemes assigns its own ids. Re-probe so the next run routes
+        to v2, then stop. Stamp records the field scheme id.
+        """
+        if _is_retired_field_configuration_error(exc) and await self._probe_after_retired_error():
+            raise ConfigurationError(
+                f"{kind} {object_id!r} was sent to the classic field-configuration API, "
+                "and this tenant now answers the Field Schemes API. "
+                "stint does not reuse that classic id on Field Schemes. "
+                "Run stint stamp so state records the field scheme id, then re-run the migration."
+            ) from exc
         raise _maybe_wrap_retired_field_configuration(exc) from exc
 
     async def delete_field_configuration(self, fc_id: str) -> None:
@@ -1559,7 +1577,7 @@ class JiraCloudDialect(AutomationRuleClient):
             try:
                 await self.client.delete(f"{self.api_root}/fieldconfiguration/{fc_id}")
             except TransportError as exc:
-                await self._retry_v2_after_retired(exc, lambda: self.delete_field_configuration(fc_id))
+                await self._refuse_classic_id_replay(exc, kind="field configuration", object_id=fc_id)
             return
         await self.delete_field_scheme(fc_id)
 
@@ -1582,10 +1600,7 @@ class JiraCloudDialect(AutomationRuleClient):
             try:
                 await self.client.put_json(f"{self.api_root}/fieldconfiguration/{fc_id}", json=body)
             except TransportError as exc:
-                await self._retry_v2_after_retired(
-                    exc,
-                    lambda: self.update_field_configuration(fc_id, name=name, description=description),
-                )
+                await self._refuse_classic_id_replay(exc, kind="field configuration", object_id=fc_id)
             return
         await self.update_field_scheme(fc_id, name=name, description=description)
 
@@ -1614,16 +1629,7 @@ class JiraCloudDialect(AutomationRuleClient):
                     },
                 )
             except TransportError as exc:
-                await self._retry_v2_after_retired(
-                    exc,
-                    lambda: self.set_field_configuration_item(
-                        fc_id,
-                        field_id=field_id,
-                        required=required,
-                        hidden=hidden,
-                        description=description,
-                    ),
-                )
+                await self._refuse_classic_id_replay(exc, kind="field configuration", object_id=fc_id)
             return
         await self._set_field_scheme_item(
             fc_id,
@@ -1690,7 +1696,7 @@ class JiraCloudDialect(AutomationRuleClient):
             try:
                 await self.client.delete(f"{self.api_root}/fieldconfigurationscheme/{scheme_id}")
             except TransportError as exc:
-                await self._retry_v2_after_retired(exc, lambda: self.delete_field_configuration_scheme(scheme_id))
+                await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
             return
         await self.delete_field_scheme(scheme_id)
 
@@ -1715,10 +1721,7 @@ class JiraCloudDialect(AutomationRuleClient):
                     json=body,
                 )
             except TransportError as exc:
-                await self._retry_v2_after_retired(
-                    exc,
-                    lambda: self.update_field_configuration_scheme(scheme_id, name=name, description=description),
-                )
+                await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
             return
         await self.update_field_scheme(scheme_id, name=name, description=description)
 
@@ -1739,10 +1742,7 @@ class JiraCloudDialect(AutomationRuleClient):
                     json={"mappings": mappings},
                 )
             except TransportError as exc:
-                await self._retry_v2_after_retired(
-                    exc,
-                    lambda: self.set_field_configuration_scheme_mappings(scheme_id, mappings=mappings),
-                )
+                await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
             return
         await self._set_field_scheme_mappings(scheme_id, mappings=mappings)
 
@@ -1759,10 +1759,7 @@ class JiraCloudDialect(AutomationRuleClient):
                     json={"fieldConfigurationSchemeId": scheme_id, "projectId": project_id},
                 )
             except TransportError as exc:
-                await self._retry_v2_after_retired(
-                    exc,
-                    lambda: self.set_project_field_configuration_scheme(project_id=project_id, scheme_id=scheme_id),
-                )
+                await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
             return
         await self.associate_projects_with_field_scheme(
             scheme_id,
@@ -4084,8 +4081,10 @@ def _maybe_wrap_retired_field_configuration(exc: TransportError) -> BaseExceptio
     a real wire error.
 
     ``create_field_configuration`` already re-probes and retries on the v2
-    Field Schemes API before reaching this wrapper. This message is the
-    last resort for a tenant where the v2 probe also fails.
+    Field Schemes API before reaching this wrapper. Writes that already
+    hold a classic id refuse to reuse that id when the re-probe finds v2.
+    This message is the last resort for a tenant where the v2 probe also
+    fails.
     """
     if not _is_retired_field_configuration_error(exc):
         return exc

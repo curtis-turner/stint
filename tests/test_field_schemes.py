@@ -13,7 +13,7 @@ import httpx
 import pytest
 import respx
 
-from stint import APITokenAuth, create_engine
+from stint import APITokenAuth, ConfigurationError, create_engine
 
 BASE = "https://acme.atlassian.net"
 ROOT = f"{BASE}/rest/api/3"
@@ -114,12 +114,18 @@ async def test_create_retries_on_field_schemes_after_retired_400():
     create = respx.post(SCHEMES).mock(return_value=httpx.Response(200, json={"id": 10001}))
     respx.get(f"{ROOT}/field").mock(return_value=httpx.Response(200, json=[{"id": "summary"}]))
     respx.get(f"{ROOT}/field/search").mock(return_value=httpx.Response(200, json=_paginated([])))
-    respx.put(f"{SCHEMES}/fields").mock(return_value=httpx.Response(204))
+    associate = respx.put(
+        f"{SCHEMES}/fields",
+        json__eq={"summary": [{"schemeIds": [10001]}]},
+    ).mock(return_value=httpx.Response(204))
     async with _engine() as eng:
         new_id = await eng.dialect.create_field_configuration(name="Bug FC")
     assert new_id == "10001"
     assert probe.call_count == 2
     assert create.called
+    # The fallback has to associate fields the same way a v2 create does.
+    # A new field scheme otherwise keeps only the minimal seeded set.
+    assert associate.called
 
 
 @pytest.mark.asyncio
@@ -527,12 +533,12 @@ async def test_probe_caches_v1_on_a_real_absence_answer():
     assert probe.call_count == 1
 
 
-# ── Retired-error retry on the remaining v1 write paths (M15) ────────
+# ── Retired-error handling on classic writes that carry an id ────────
 @pytest.mark.asyncio
 @respx.mock
-async def test_delete_field_configuration_retries_on_field_schemes_after_retired_400():
-    """The create path got this recovery; every other classic write needs
-    it too (M15) -- a bare TransportError mid-apply strands the run."""
+async def test_delete_field_configuration_refuses_to_reuse_classic_id_on_field_schemes():
+    """A classic id is not a field scheme id. After the tenant moves, the
+    delete stops and asks for stamp instead of deleting /fieldschemes/9."""
     probe = respx.get(SCHEMES).mock(
         side_effect=[
             httpx.Response(404, json={"errorMessages": ["not enabled"]}),
@@ -547,14 +553,15 @@ async def test_delete_field_configuration_retries_on_field_schemes_after_retired
     )
     v2_delete = respx.delete(f"{SCHEMES}/9").mock(return_value=httpx.Response(204))
     async with _engine() as eng:
-        await eng.dialect.delete_field_configuration("9")
-    assert v2_delete.called
+        with pytest.raises(ConfigurationError, match="does not reuse that classic id"):
+            await eng.dialect.delete_field_configuration("9")
+    assert not v2_delete.called
     assert probe.call_count == 2
 
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_update_field_configuration_retries_on_field_schemes_after_retired_400():
+async def test_update_field_configuration_refuses_to_reuse_classic_id_on_field_schemes():
     probe = respx.get(SCHEMES).mock(
         side_effect=[
             httpx.Response(404, json={"errorMessages": ["not enabled"]}),
@@ -567,13 +574,11 @@ async def test_update_field_configuration_retries_on_field_schemes_after_retired
             json={"errorMessages": ["Cannot create a new field configuration. Please use Field Scheme instead."]},
         )
     )
-    v2_update = respx.put(
-        f"{SCHEMES}/9",
-        json__eq={"name": "Renamed", "description": ""},
-    ).mock(return_value=httpx.Response(204))
+    v2_update = respx.put(f"{SCHEMES}/9").mock(return_value=httpx.Response(204))
     async with _engine() as eng:
-        await eng.dialect.update_field_configuration("9", name="Renamed", description="")
-    assert v2_update.called
+        with pytest.raises(ConfigurationError, match="stint stamp"):
+            await eng.dialect.update_field_configuration("9", name="Renamed", description="")
+    assert not v2_update.called
     assert probe.call_count == 2
 
 

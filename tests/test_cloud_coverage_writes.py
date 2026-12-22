@@ -211,6 +211,14 @@ async def test_classic_field_config_writes_and_retired_retries():
         assert created == "77"
 
         dialect._field_config_api_cache = "v1"
+        respx.post(f"{ROOT}/fieldconfigurationscheme").mock(
+            return_value=httpx.Response(400, json={"errorMessages": [RETIRED]})
+        )
+        respx.get(SCHEMES).mock(return_value=httpx.Response(404, json={}))
+        with pytest.raises(ConfigurationError, match="retired classic"):
+            await dialect.create_field_configuration_scheme(name="FCS")
+
+        dialect._field_config_api_cache = "v1"
         respx.delete(f"{ROOT}/fieldconfigurationscheme/1").mock(
             return_value=httpx.Response(400, json={"errorMessages": [RETIRED]})
         )
@@ -237,16 +245,20 @@ async def test_classic_field_config_writes_and_retired_retries():
             return_value=httpx.Response(400, json={"errorMessages": [RETIRED]})
         )
         respx.get(SCHEMES).mock(return_value=httpx.Response(200, json=_paginated([])))
-        respx.put(f"{SCHEMES}/1").mock(return_value=httpx.Response(204))
-        await dialect.update_field_configuration("1", name="N")
+        v2_update = respx.put(f"{SCHEMES}/1").mock(return_value=httpx.Response(204))
+        with pytest.raises(ConfigurationError, match="does not reuse that classic id"):
+            await dialect.update_field_configuration("1", name="N")
+        assert not v2_update.called
 
         dialect._field_config_api_cache = "v1"
         respx.delete(f"{ROOT}/fieldconfiguration/1").mock(
             return_value=httpx.Response(400, json={"errorMessages": [RETIRED]})
         )
         respx.get(SCHEMES).mock(return_value=httpx.Response(200, json=_paginated([])))
-        respx.delete(f"{SCHEMES}/1").mock(return_value=httpx.Response(204))
-        await dialect.delete_field_configuration("1")
+        v2_delete = respx.delete(f"{SCHEMES}/1").mock(return_value=httpx.Response(204))
+        with pytest.raises(ConfigurationError, match="does not reuse that classic id"):
+            await dialect.delete_field_configuration("1")
+        assert not v2_delete.called
     finally:
         await _close(dialect)
 
