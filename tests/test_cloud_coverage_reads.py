@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import warnings
 from typing import Any
@@ -408,23 +409,39 @@ async def test_field_scheme_payloads_caches_and_lookups():
         found = [entry async for entry in dialect._iter_field_scheme_payloads(project_ids=["10"])]
         assert found
 
-        dialect._all_field_ids_cache = None
+        dialect._invalidate_all_field_ids()
         respx.get(f"{ROOT}/field").mock(side_effect=RuntimeError("nope"))
         assert await dialect._all_field_ids() == frozenset()
+        assert dialect._all_field_ids_cache is None
 
-        dialect._all_field_ids_cache = None
+        dialect._invalidate_all_field_ids()
         respx.get(f"{ROOT}/field").mock(return_value=httpx.Response(200, json={"not": "list"}))
         respx.get(f"{ROOT}/field/search").mock(side_effect=RuntimeError("search-down"))
         assert await dialect._all_field_ids() == frozenset()
+        assert dialect._all_field_ids_cache is None
 
-        dialect._all_field_ids_cache = None
-        respx.get(f"{ROOT}/field").mock(return_value=httpx.Response(200, json=[{"id": "summary"}, "skip", {}]))
+        dialect._invalidate_all_field_ids()
+        respx.get(f"{ROOT}/field").mock(return_value=httpx.Response(200, json=[{"id": "summary"}]))
+        respx.get(f"{ROOT}/field/search").mock(side_effect=RuntimeError("search-down"))
+        assert await dialect._all_field_ids() == frozenset()
+        assert dialect._all_field_ids_cache is None
+
+        dialect._invalidate_all_field_ids()
+        field_list = respx.get(f"{ROOT}/field").mock(
+            return_value=httpx.Response(200, json=[{"id": "summary"}, "skip", {}])
+        )
         respx.get(f"{ROOT}/field/search").mock(
             return_value=httpx.Response(200, json=_paginated([{"id": "customfield_1"}, {"no": "id"}]))
         )
-        ids = await dialect._all_field_ids()
-        assert "summary" in ids and "customfield_1" in ids
-        assert await dialect._all_field_ids() is ids
+        before = field_list.call_count
+        first, second = await asyncio.gather(dialect._all_field_ids(), dialect._all_field_ids())
+        assert first is second
+        assert "summary" in first and "customfield_1" in first
+        assert field_list.call_count == before + 1
+        assert await dialect._all_field_ids() is first
+        dialect._all_field_ids_cache = None
+        reloaded = await dialect._all_field_ids()
+        assert "customfield_1" in reloaded
 
         dialect._all_field_ids_cache = frozenset()
         await dialect._associate_all_fields_best_effort("1")

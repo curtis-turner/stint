@@ -13,6 +13,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A failed custom-field search no longer caches a partial field-id set. Field-scheme reflection retries the lookup, so custom fields stay visible, and concurrent callers share one in-flight read.
 - An automation rule whose body returns 404 is marked unreadable, and the diff leaves that rule unchanged. A failed body read no longer looks like an empty rule, so autogenerate does not plan a PUT that would overwrite the live rule. Any other body-read failure raises.
 - A field configuration created after the tenant moves to Field Schemes associates every field, the same as a create that finds Field Schemes on the first probe. An update or delete that still holds a classic id stops and asks for `stint stamp` instead of sending that id to the Field Schemes API.
 - A live workflow-scheme switch asks Jira which statuses need mapping. The check looks up each mapped workflow by alias, so the request carries the workflow id and a status the target scheme lacks is refused until `status_mappings` names its replacement.

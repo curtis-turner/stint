@@ -134,6 +134,7 @@ class JiraCloudDialect(AutomationRuleClient):
         self._user_cache: dict[str, str] = {}
         self._field_config_api_cache: str | None = None
         self._all_field_ids_cache: frozenset[str] | None = None
+        self._all_field_ids_task: asyncio.Task[frozenset[str]] | None = None
         self._work_type_ids_cache: frozenset[str] | None = None
         # Lockout-guard facts, cached for the life of the dialect instance.
         self._my_account_id_cache: str | None = None
@@ -1106,7 +1107,7 @@ class JiraCloudDialect(AutomationRuleClient):
         result = await self.client.post_json(f"{self.api_root}/field", json=body)
         if not isinstance(result, dict) or "id" not in result:
             raise ReflectionError(f"POST /field returned no id: {result!r}")
-        self._all_field_ids_cache = None
+        self._invalidate_all_field_ids()
         return str(result["id"])
 
     async def add_custom_field_option(
@@ -1140,7 +1141,7 @@ class JiraCloudDialect(AutomationRuleClient):
 
     async def delete_custom_field(self, field_id: str) -> None:
         await self.client.delete(f"{self.api_root}/field/{field_id}")
-        self._all_field_ids_cache = None
+        self._invalidate_all_field_ids()
 
     async def update_custom_field(
         self,
@@ -1793,33 +1794,46 @@ class JiraCloudDialect(AutomationRuleClient):
             ):
                 yield entry
 
+    def _invalidate_all_field_ids(self) -> None:
+        self._all_field_ids_cache = None
+        self._all_field_ids_task = None
+
     async def _all_field_ids(self) -> frozenset[str]:
         """Every system/custom field id, cached for the dialect session.
 
         ``GET /field`` omits custom fields that are not on a screen yet, so
         union it with the paginated custom-field search stint already uses
-        for reflection. A failed lookup returns an empty set: callers use
-        this only to *broaden* associations, never to validate a write.
+        for reflection. A failed lookup returns an empty set and is not
+        cached: callers treat an empty registry as "lookup unavailable",
+        and a later call retries. Concurrent callers share one in-flight
+        lookup.
         """
         if self._all_field_ids_cache is not None:
             return self._all_field_ids_cache
+        task = self._all_field_ids_task
+        if task is None or task.done():
+            task = asyncio.create_task(self._load_all_field_ids())
+            self._all_field_ids_task = task
+        try:
+            return await task
+        finally:
+            if self._all_field_ids_task is task and task.done() and self._all_field_ids_cache is None:
+                self._all_field_ids_task = None
+
+    async def _load_all_field_ids(self) -> frozenset[str]:
         try:
             raw = await self.client.get_json(f"{self.api_root}/field")
-        except Exception:  # noqa: BLE001 - broadening association is best-effort
-            return frozenset()
-        ids = (
-            {str(entry["id"]) for entry in raw if isinstance(entry, dict) and entry.get("id")}
-            if isinstance(raw, list)
-            else set()
-        )
-        try:
+            if not isinstance(raw, list):
+                return frozenset()
+            ids = {str(entry["id"]) for entry in raw if isinstance(entry, dict) and entry.get("id")}
             async for entry in self._iter_custom_field_payloads():
                 if entry.get("id"):
                     ids.add(str(entry["id"]))
-        except Exception:  # noqa: BLE001 - /field already gave the system fields
-            pass
-        self._all_field_ids_cache = frozenset(ids)
-        return self._all_field_ids_cache
+        except Exception:  # noqa: BLE001 - broadening association is best-effort
+            return frozenset()
+        result = frozenset(ids)
+        self._all_field_ids_cache = result
+        return result
 
     async def _associate_all_fields_best_effort(self, scheme_id: str) -> None:
         """Associate every field with a newly created field scheme.
