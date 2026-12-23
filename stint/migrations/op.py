@@ -1382,10 +1382,20 @@ async def create_issue_security_scheme(
     _require_alias(alias, "create_issue_security_scheme")
     existing = _existing_id_or_none(ctx.state.security_schemes, alias)
     if existing is not None:
-        declared = {entry["alias"]: entry for entry in levels or []}
-        known = ctx.state.security_schemes[alias].level_ids
+        mapping = ctx.state.security_schemes[alias]
+        declared_entries = list(levels or [])
+        declared = {entry["alias"]: entry for entry in declared_entries}
+        # A create persists the scheme id before level ids are captured.
+        # Re-read live levels first so a failed capture does not re-POST
+        # levels Jira already has.
+        await _capture_level_ids(
+            ctx,
+            alias,
+            mapping,
+            {e.get("alias", ""): e for e in declared_entries},
+        )
         for entry_alias, entry in declared.items():
-            if entry_alias not in known:
+            if entry_alias not in mapping.level_ids:
                 await _create_level_and_record(
                     ctx,
                     alias,
@@ -1463,16 +1473,17 @@ async def add_issue_security_level(
     mapping = _require_existing("add_issue_security_level", scheme_alias, ctx.state.security_schemes)
     if level_alias in mapping.level_ids:
         return  # idempotent re-run
+    declared = {level_alias: {"name": name, "description": description, "isDefault": is_default}}
+    # The add can succeed and the follow-up capture can fail. Re-read first
+    # so a resume records the live level instead of posting it again.
+    await _capture_level_ids(ctx, scheme_alias, mapping, declared)
+    if level_alias in mapping.level_ids:
+        return
     await ctx.engine.dialect.add_issue_security_levels(
         mapping.id,
         levels=[{"name": name, "description": description, "isDefault": is_default}],
     )
-    await _capture_level_ids(
-        ctx,
-        scheme_alias,
-        mapping,
-        {level_alias: {"name": name, "description": description, "isDefault": is_default}},
-    )
+    await _capture_level_ids(ctx, scheme_alias, mapping, declared)
 
 
 async def add_issue_security_level_member(
@@ -1996,17 +2007,15 @@ async def _create_level_and_record(
     is_default: bool,
 ) -> None:
     mapping = ctx.state.security_schemes[scheme_alias]
+    declared = {level_alias: {"name": name, "description": description, "isDefault": is_default}}
+    if level_alias not in mapping.level_ids:
+        await _capture_level_ids(ctx, scheme_alias, mapping, declared)
     if level_alias not in mapping.level_ids:
         await ctx.engine.dialect.add_issue_security_levels(
             mapping.id,
             levels=[{"name": name, "description": description, "isDefault": is_default}],
         )
-        await _capture_level_ids(
-            ctx,
-            scheme_alias,
-            mapping,
-            {level_alias: {"name": name, "description": description, "isDefault": is_default}},
-        )
+        await _capture_level_ids(ctx, scheme_alias, mapping, declared)
 
 
 # ── Permission schemes ───────────────────────────────────────────────

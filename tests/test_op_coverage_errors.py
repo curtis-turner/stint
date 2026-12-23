@@ -508,9 +508,15 @@ async def test_update_project_and_security_level_errors():
             state,
             lambda: op.add_issue_security_level(scheme_alias="sec", level_alias="pub", name="Public"),
         )
-        engine.dialect.get_issue_security_levels = AsyncMock(
-            return_value=[type("L", (), {"id": "9", "name": "New", "is_default": False})()]
-        )
+        reads = {"n": 0}
+
+        async def _levels(_scheme_id: str) -> list[Any]:
+            reads["n"] += 1
+            if reads["n"] == 1:
+                return []
+            return [type("L", (), {"id": "9", "name": "New", "is_default": False})()]
+
+        engine.dialect.get_issue_security_levels = AsyncMock(side_effect=_levels)
         await _run(
             engine,
             state,
