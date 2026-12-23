@@ -396,6 +396,31 @@ async def test_list_rule_summaries_cursor_empty_envelope_and_max_pages(monkeypat
     summaries = await dialect.list_rule_summaries()
     assert [s["uuid"] for s in summaries] == ["u1", "u2"]
 
+    encoded = respx.get(url).mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "data": [{"uuid": "u1", "name": "A"}],
+                    "links": {"next": "?cursor=a%2Fb%3Dc&limit=100"},
+                },
+            ),
+            httpx.Response(200, json={"data": [{"uuid": "u2", "name": "B"}], "links": {}}),
+        ]
+    )
+    summaries = await dialect.list_rule_summaries()
+    assert [s["uuid"] for s in summaries] == ["u1", "u2"]
+    assert encoded.calls[-1].request.url.params["cursor"] == "a/b=c"
+
+    respx.get(url).mock(
+        return_value=httpx.Response(
+            200,
+            json={"data": [{"uuid": "u"}], "links": {"next": "?cursor=loop"}},
+        )
+    )
+    with pytest.raises(ReflectionError, match="same cursor"):
+        await dialect.list_rule_summaries()
+
     respx.get(url).mock(return_value=httpx.Response(200, json={"nope": True}))
     with pytest.raises(ReflectionError, match="unrecognized"):
         await dialect.list_rule_summaries()
@@ -587,6 +612,9 @@ def test_next_cursor_shapes():
     assert _next_cursor({"next": "?cursor="}) is None
     assert _next_cursor({"next": "?cursor=abc&limit=1"}) == "abc"
     assert _next_cursor({"next": "?limit=1&cursor=zzz"}) == "zzz"
+    assert _next_cursor({"next": "?cursor=a%2Fb%3Dc&limit=1"}) == "a/b=c"
+    assert _next_cursor({"next": "https://x/rule/summary?cursor=a%2Fb"}) == "a/b"
+    assert _next_cursor({"next": "cursor=plain"}) == "plain"
 
 
 def test_mint_rule_uuid_fallback_and_native(monkeypatch: pytest.MonkeyPatch):
