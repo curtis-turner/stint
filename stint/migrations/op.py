@@ -233,10 +233,8 @@ async def remove_custom_field_option(
     if parent is not None:
         child_id = mapping.child_options.get(parent, {}).get(value)
         if child_id is None:
-            raise ConfigurationError(
-                f"remove_custom_field_option: field {field_alias!r} has no child "
-                f"option {value!r} under parent {parent!r}."
-            )
+            # Resume: a previous attempt deleted this child and persisted.
+            return
         await ctx.engine.dialect.delete_custom_field_option(mapping.id, child_id)
         del mapping.child_options[parent][value]
         if not mapping.child_options[parent]:
@@ -245,18 +243,17 @@ async def remove_custom_field_option(
         return
     opt_id = mapping.options.get(value)
     if opt_id is None:
-        raise ConfigurationError(
-            f"remove_custom_field_option: field {field_alias!r} has no option "
-            f"named {value!r}. Known: {sorted(mapping.options)}"
-        )
+        # Resume: a previous attempt deleted this option and persisted.
+        return
     # Children first: Jira rejects deleting a parent that still has cascading
-    # options. Delete only the children tracked in state; if any are missing
-    # from state they were removed out-of-band and Jira's rejection would
-    # surface then.
-    for child_id in list(mapping.child_options.get(value, {}).values()):
+    # options. Persist after each child so a later failure does not leave
+    # state pointing at children Jira already deleted.
+    for child_value, child_id in list(mapping.child_options.get(value, {}).items()):
         await ctx.engine.dialect.delete_custom_field_option(mapping.id, child_id)
-    if value in mapping.child_options:
-        del mapping.child_options[value]
+        del mapping.child_options[value][child_value]
+        if not mapping.child_options[value]:
+            del mapping.child_options[value]
+        ctx.persist()
     await ctx.engine.dialect.delete_custom_field_option(mapping.id, opt_id)
     del mapping.options[value]
     ctx.persist()
