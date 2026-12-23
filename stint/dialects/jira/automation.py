@@ -19,6 +19,7 @@ import secrets
 import time
 import warnings
 from typing import Any, ClassVar
+from urllib.parse import parse_qs
 
 from stint.client.http import JiraHTTPClient
 from stint.dialects.jira import common
@@ -99,6 +100,7 @@ class AutomationRuleClient:
         cloud_id = await self.get_cloud_id()
         summaries: list[dict[str, Any]] = []
         cursor: str | None = None
+        seen_cursors: set[str] = set()
         for _ in range(_MAX_AUTOMATION_PAGES):
             params: dict[str, Any] = {"limit": 100}
             if cursor:
@@ -110,6 +112,12 @@ class AutomationRuleClient:
             cursor = _next_cursor(page.get("links"))
             if not cursor:
                 return summaries
+            if cursor in seen_cursors:
+                raise ReflectionError(
+                    f"GET rule/summary returned the same cursor again: {cursor!r}. "
+                    "Refusing to loop on a repeated cursor."
+                )
+            seen_cursors.add(cursor)
         raise ReflectionError(f"GET rule/summary exceeded {_MAX_AUTOMATION_PAGES} pages")
 
     async def get_rule(self, rule_uuid: str) -> dict[str, Any]:
@@ -336,8 +344,9 @@ def _next_cursor(links: Any) -> str | None:
     """The cursor out of a summary page's ``links.next`` query string.
 
     The links field carries query parameters (``?cursor=...&limit=...``)
-    since the August 2025 shape change; parse the cursor out, None when
-    there is no next page.
+    since the August 2025 shape change. The cursor is percent-encoded in
+    that query string; ``parse_qs`` decodes it so the next request encodes
+    it once. None when there is no next page.
     """
     if not isinstance(links, dict):
         return None
@@ -345,13 +354,11 @@ def _next_cursor(links: Any) -> str | None:
     if not next_link:
         return None
     text = str(next_link)
-    marker = "cursor="
-    idx = text.find(marker)
-    if idx < 0:
+    query = text.split("?", 1)[1] if "?" in text else text
+    values = parse_qs(query, keep_blank_values=True).get("cursor")
+    if not values or not values[0]:
         return None
-    rest = text[idx + len(marker) :]
-    cursor = rest.split("&", 1)[0]
-    return cursor or None
+    return values[0]
 
 
 def mint_rule_uuid() -> str:
