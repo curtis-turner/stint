@@ -78,6 +78,8 @@ async def test_custom_field_and_option_write_errors():
         await dialect.delete_custom_field("2")
         respx.delete(f"{ROOT}/field/2/context/c2/option/99").mock(return_value=httpx.Response(204))
         await dialect.delete_custom_field_option("2", "99")
+        respx.delete(f"{ROOT}/field/2/context/c2/option/99").mock(return_value=httpx.Response(404, json={}))
+        await dialect.delete_custom_field_option("2", "99")
     finally:
         await _close(dialect)
 

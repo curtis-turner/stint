@@ -157,25 +157,54 @@ async def test_remove_custom_field_option_error_and_cascade_paths():
     )
     engine.dialect.delete_custom_field_option = AsyncMock()
     try:
-        with pytest.raises(ConfigurationError, match="no child option"):
-            await _run(
-                engine,
-                state,
-                lambda: op.remove_custom_field_option(field_alias="sev", value="ghost", parent="A"),
-            )
+        await _run(
+            engine,
+            state,
+            lambda: op.remove_custom_field_option(field_alias="sev", value="ghost", parent="A"),
+        )
         await _run(engine, state, lambda: op.remove_custom_field_option(field_alias="sev", value="c1", parent="A"))
         assert state.custom_fields["sev"].child_options["A"] == {"c2": "11"}
         await _run(engine, state, lambda: op.remove_custom_field_option(field_alias="sev", value="c2", parent="A"))
         assert "A" not in state.custom_fields["sev"].child_options
-        with pytest.raises(ConfigurationError, match="no option"):
-            await _run(engine, state, lambda: op.remove_custom_field_option(field_alias="sev", value="Z"))
+        await _run(engine, state, lambda: op.remove_custom_field_option(field_alias="sev", value="Z"))
         state.custom_fields["sev"].child_options["A"] = {"left": "12"}
         await _run(engine, state, lambda: op.remove_custom_field_option(field_alias="sev", value="A"))
         await _run(engine, state, lambda: op.remove_custom_field_option(field_alias="sev", value="B"))
+        await _run(engine, state, lambda: op.remove_custom_field_option(field_alias="sev", value="A"))
     finally:
         await engine.close()
     assert "A" not in state.custom_fields["sev"].options
     assert "B" not in state.custom_fields["sev"].options
+
+
+@pytest.mark.asyncio
+async def test_remove_parent_option_persists_each_child_before_the_next_delete(tmp_path):
+    engine = _engine()
+    state = StateFile(env="dev", jira_url=BASE)
+    state.custom_fields["sev"] = CustomFieldMapping(
+        id="cf-1",
+        options={"A": "1"},
+        child_options={"A": {"c1": "10", "c2": "11"}},
+    )
+    state_path = tmp_path / "state.yaml"
+    state.save(state_path)
+
+    async def _delete(_field_id: str, option_id: str) -> None:
+        if option_id == "11":
+            raise RuntimeError("second child failed")
+
+    engine.dialect.delete_custom_field_option = AsyncMock(side_effect=_delete)
+    ctx = MigrationContext(engine=engine, state=state, direction="upgrade", state_path=state_path)
+    token = set_context(ctx)
+    try:
+        with pytest.raises(RuntimeError, match="second child failed"):
+            await op.remove_custom_field_option(field_alias="sev", value="A")
+    finally:
+        reset_context(token)
+        await engine.close()
+    saved = StateFile.load(state_path)
+    assert saved.custom_fields["sev"].child_options["A"] == {"c2": "11"}
+    assert saved.custom_fields["sev"].options["A"] == "1"
 
 
 @pytest.mark.asyncio

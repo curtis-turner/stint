@@ -1171,7 +1171,10 @@ class JiraCloudDialect(AutomationRuleClient):
         ctx_id = await self._default_context_id(field_id)
         if not ctx_id:
             raise ReflectionError(f"Cloud field {field_id} has no context; cannot delete option {option_id!r}")
-        await self.client.delete(f"{self.api_root}/field/{field_id}/context/{ctx_id}/option/{option_id}")
+        try:
+            await self.client.delete(f"{self.api_root}/field/{field_id}/context/{ctx_id}/option/{option_id}")
+        except NotFoundError:
+            return
 
     async def _default_context_id(self, field_id: str) -> str | None:
         contexts: list[dict[str, Any]] = []
