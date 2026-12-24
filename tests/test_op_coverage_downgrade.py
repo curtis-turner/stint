@@ -215,7 +215,7 @@ async def test_security_task_poll_branches(monkeypatch):
     engine = _engine()
     dialect = engine.dialect
     monkeypatch.setattr(op_mod, "_ASSOCIATE_POLL_DELAY", 0)
-    monkeypatch.setattr(op_mod, "_ASSOCIATE_POLL_ATTEMPTS", 2)
+    monkeypatch.setattr(op_mod, "_TASK_POLL_TIMEOUT", 0.05)
     try:
         await op_mod._await_security_task(dialect, "not-a-dict")
         await op_mod._await_security_task(dialect, {"status": "COMPLETE"})
@@ -223,18 +223,32 @@ async def test_security_task_poll_branches(monkeypatch):
             await op_mod._await_security_task(dialect, {"status": "FAILED"})
         with pytest.raises(MigrationError, match="no self/location"):
             await op_mod._await_security_task(dialect, {"status": "RUNNING"})
-        dialect.client.get_json = AsyncMock(
-            side_effect=[
-                "not-a-dict",
-                {"status": "RUNNING"},
-            ]
-        )
+        dialect.client.get_json = AsyncMock(return_value={"status": "RUNNING", "self": "/task/1"})
         with pytest.raises(MigrationError, match="did not finish"):
             await op_mod._await_security_task(dialect, {"status": "ENQUEUED", "self": "/task/1"})
         dialect.client.get_json = AsyncMock(return_value={"status": "FAILED"})
         with pytest.raises(MigrationError, match="task failed"):
             await op_mod._await_security_task(dialect, {"status": "ENQUEUED", "location": "/task/1"})
-        dialect.client.get_json = AsyncMock(return_value={"status": "COMPLETE"})
+        dialect.client.get_json = AsyncMock(side_effect=["not-a-dict", {"status": "COMPLETE"}])
+        await op_mod._await_security_task(dialect, {"status": "RUNNING", "self": "/task/1"})
+        with pytest.raises(MigrationError, match="no self/location"):
+            await op_mod._await_security_task(dialect, {"id": "1"})
+        dialect.client.get_json = AsyncMock(side_effect=[{"id": "1"}, {"status": "COMPLETE"}])
+        await op_mod._await_security_task(dialect, {"self": "/task/1"})
+        dialect.client.get_json = AsyncMock(
+            side_effect=[
+                {"status": "CANCEL_REQUESTED", "self": "/task/1"},
+                {"status": "CANCELLED", "self": "/task/1"},
+            ]
+        )
+        with pytest.raises(MigrationError, match="task failed"):
+            await op_mod._await_security_task(dialect, {"status": "CANCEL_REQUESTED", "self": "/task/1"})
+        with pytest.raises(MigrationError, match="unexpected status"):
+            await op_mod._await_security_task(dialect, {"status": "WEIRD", "self": "/task/1"})
+        monkeypatch.setattr(op_mod, "_TASK_POLL_TIMEOUT", 600.0)
+        dialect.client.get_json = AsyncMock(
+            side_effect=[{"status": "RUNNING", "self": "/task/1"}] * 40 + [{"status": "COMPLETE"}]
+        )
         await op_mod._await_security_task(dialect, {"status": "RUNNING", "self": "/task/1"})
     finally:
         await engine.close()
