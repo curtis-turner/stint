@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -1907,49 +1908,61 @@ async def set_project_issue_security_scheme(*, project_alias: str, scheme_alias:
     await _await_security_task(ctx.engine.dialect, task)
 
 
-_ASSOCIATE_POLL_ATTEMPTS = 30
+_TASK_POLL_TIMEOUT = 600.0
 _ASSOCIATE_POLL_DELAY = 2.0
-_TASK_TERMINAL_FAILURE = ("FAILED", "CANCELLED", "KILLED", "ERROR", "DEAD")
+_TASK_IN_PROGRESS = frozenset({"ENQUEUED", "RUNNING", "CANCEL_REQUESTED"})
+_TASK_TERMINAL_FAILURE = frozenset({"FAILED", "CANCELLED", "KILLED", "ERROR", "DEAD"})
+
+
+def _task_status(task: dict[str, Any]) -> str | None:
+    """Uppercased task status, or None when the bean omitted it."""
+    raw = task.get("status")
+    if raw is None or raw == "":
+        return None
+    return str(raw).upper()
+
+
+async def _await_task(dialect: Any, task: Any, what: str) -> dict[str, Any]:
+    """Poll a Jira task bean until COMPLETE, a terminal failure, or timeout.
+
+    Missing status is not treated as COMPLETE. CANCEL_REQUESTED stays in
+    progress until the task reaches CANCELLED or another terminal state.
+    The deadline is wall-clock so a scheme switch that migrates issues can
+    outlast the old 60s attempt cap.
+    """
+    if not isinstance(task, dict):
+        return {}
+    deadline = time.monotonic() + _TASK_POLL_TIMEOUT
+    poll_path = task.get("self") or task.get("location")
+    while True:
+        status = _task_status(task)
+        if status == "COMPLETE":
+            return task
+        if status in _TASK_TERMINAL_FAILURE:
+            raise MigrationError(f"{what} task failed: {str(task)[:300]}")
+        if not poll_path:
+            detail = status or "no status"
+            raise MigrationError(
+                f"{what} is not complete ({detail}) and the response carries no "
+                f"self/location link to poll; the task status must be checked "
+                f"manually: {str(task)[:300]}"
+            )
+        if status is not None and status not in _TASK_IN_PROGRESS:
+            raise MigrationError(f"{what} task failed: unexpected status {status}: {str(task)[:300]}")
+        if time.monotonic() >= deadline:
+            raise MigrationError(
+                f"{what} task did not finish within {_TASK_POLL_TIMEOUT:.0f}s; check its "
+                f"status at {poll_path} and re-run the migration if it failed."
+            )
+        await asyncio.sleep(_ASSOCIATE_POLL_DELAY)
+        nxt = await dialect.client.get_json(str(poll_path))
+        if isinstance(nxt, dict):
+            task = nxt
 
 
 async def _await_security_task(dialect: Any, task: Any) -> None:
-    """Poll an associate task bean to a terminal state, bounded.
-
-    An immediate COMPLETE (common for small projects) never polls. A terminal
-    failure raises. Runs out of attempts → a MigrationError telling the operator
-    where the task endpoint lives, so the run is visibly wrong rather than
-    silently-green on an unbound project.
-    """
-
-    if not isinstance(task, dict):
-        return  # defensive: mock/stub responses without a task bean
-    status = str(task.get("status", "COMPLETE")).upper()
-    if status in _TASK_TERMINAL_FAILURE:
-        raise MigrationError(f"security-scheme association task failed: {str(task)[:200]}")
-    if status not in ("ENQUEUED", "RUNNING"):
-        return
-    poll_path = task.get("self") or task.get("location")
-    if not poll_path:
-        raise MigrationError(
-            f"security-scheme association is not complete ({status}) and the "
-            f"response carries no self/location link to poll; the task status "
-            f"must be checked manually: {str(task)[:200]}"
-        )
-    for _ in range(_ASSOCIATE_POLL_ATTEMPTS):
-        await asyncio.sleep(_ASSOCIATE_POLL_DELAY)
-        task = await dialect.client.get_json(str(poll_path))
-        if not isinstance(task, dict):
-            continue
-        status = str(task.get("status", "")).upper()
-        if status in _TASK_TERMINAL_FAILURE:
-            raise MigrationError(f"security-scheme association task failed: {str(task)[:200]}")
-        if status not in ("ENQUEUED", "RUNNING"):
-            return
-    raise MigrationError(
-        f"security-scheme association task did not finish within "
-        f"{_ASSOCIATE_POLL_ATTEMPTS * _ASSOCIATE_POLL_DELAY:.0f}s; check its "
-        f"status at {poll_path} and re-run the migration if it failed."
-    )
+    """Poll an associate task bean to a terminal state, bounded."""
+    await _await_task(dialect, task, "security-scheme association")
 
 
 async def delete_issue_security_scheme(*, alias: str) -> None:
@@ -2435,42 +2448,8 @@ def _resolve_scheme_mappings(
 
 # ── Workflows / workflow schemes ─────────────────────────────────────
 async def _await_workflow_task(dialect: Any, task: Any, what: str) -> dict[str, Any]:
-    """Poll a workflow-family task bean to a terminal state, bounded.
-
-    Mirrors ``_await_security_task`` for the 303-task endpoints (project
-    scheme switch, draft publish, scheme update with issue migrations): an
-    immediate terminal state never polls; a terminal failure raises with
-    the bean; running out of attempts points the operator at the task
-    endpoint instead of going silently green."""
-
-    if not isinstance(task, dict):
-        return {}
-    status = str(task.get("status", "COMPLETE")).upper()
-    if status in _TASK_TERMINAL_FAILURE:
-        raise MigrationError(f"{what} task failed: {str(task)[:300]}")
-    if status not in ("ENQUEUED", "RUNNING"):
-        return task
-    poll_path = task.get("self") or task.get("location")
-    if not poll_path:
-        raise MigrationError(
-            f"{what} is not complete ({status}) and the response carries no "
-            f"self/location link to poll; the task status must be checked "
-            f"manually: {str(task)[:300]}"
-        )
-    for _ in range(_ASSOCIATE_POLL_ATTEMPTS):
-        await asyncio.sleep(_ASSOCIATE_POLL_DELAY)
-        task = await dialect.client.get_json(str(poll_path))
-        if not isinstance(task, dict):
-            continue
-        status = str(task.get("status", "")).upper()
-        if status in _TASK_TERMINAL_FAILURE:
-            raise MigrationError(f"{what} task failed: {str(task)[:300]}")
-        if status not in ("ENQUEUED", "RUNNING"):
-            return task
-    raise MigrationError(
-        f"{what} task did not finish within {_ASSOCIATE_POLL_ATTEMPTS * _ASSOCIATE_POLL_DELAY:.0f}s; "
-        f"check its status at {poll_path} and re-run the migration if it failed."
-    )
+    """Poll a workflow-family task bean to a terminal state, bounded."""
+    return await _await_task(dialect, task, what)
 
 
 def _category_to_jira(category: str) -> str:

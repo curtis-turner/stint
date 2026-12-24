@@ -539,7 +539,7 @@ async def test_workflow_task_poll_and_scheme_transition_helpers(monkeypatch):
     engine = _engine()
     dialect = engine.dialect
     monkeypatch.setattr(op_mod, "_ASSOCIATE_POLL_DELAY", 0)
-    monkeypatch.setattr(op_mod, "_ASSOCIATE_POLL_ATTEMPTS", 2)
+    monkeypatch.setattr(op_mod, "_TASK_POLL_TIMEOUT", 0.05)
     try:
         assert await op_mod._await_workflow_task(dialect, None, "update") == {}
         complete = await op_mod._await_workflow_task(dialect, {"status": "COMPLETE", "id": "1"}, "update")
@@ -548,13 +548,29 @@ async def test_workflow_task_poll_and_scheme_transition_helpers(monkeypatch):
             await op_mod._await_workflow_task(dialect, {"status": "FAILED"}, "update")
         with pytest.raises(MigrationError, match="no self/location"):
             await op_mod._await_workflow_task(dialect, {"status": "RUNNING"}, "update")
-        dialect.client.get_json = AsyncMock(side_effect=["x", {"status": "RUNNING"}])
+        dialect.client.get_json = AsyncMock(return_value={"status": "RUNNING", "self": "/t"})
         with pytest.raises(MigrationError, match="did not finish"):
             await op_mod._await_workflow_task(dialect, {"status": "ENQUEUED", "self": "/t"}, "update")
         dialect.client.get_json = AsyncMock(return_value={"status": "KILLED"})
         with pytest.raises(MigrationError, match="task failed"):
             await op_mod._await_workflow_task(dialect, {"status": "ENQUEUED", "location": "/t"}, "update")
-        dialect.client.get_json = AsyncMock(return_value={"status": "COMPLETE", "ok": True})
+        dialect.client.get_json = AsyncMock(side_effect=["x", {"status": "COMPLETE", "ok": True}])
+        done = await op_mod._await_workflow_task(dialect, {"status": "RUNNING", "self": "/t"}, "update")
+        assert done["ok"] is True
+        with pytest.raises(MigrationError, match="no self/location"):
+            await op_mod._await_workflow_task(dialect, {"id": "1"}, "update")
+        dialect.client.get_json = AsyncMock(
+            side_effect=[
+                {"status": "CANCEL_REQUESTED", "self": "/t"},
+                {"status": "CANCELLED", "self": "/t"},
+            ]
+        )
+        with pytest.raises(MigrationError, match="task failed"):
+            await op_mod._await_workflow_task(dialect, {"status": "CANCEL_REQUESTED", "self": "/t"}, "update")
+        monkeypatch.setattr(op_mod, "_TASK_POLL_TIMEOUT", 600.0)
+        dialect.client.get_json = AsyncMock(
+            side_effect=[{"status": "RUNNING", "self": "/t"}] * 40 + [{"status": "COMPLETE", "ok": True}]
+        )
         done = await op_mod._await_workflow_task(dialect, {"status": "RUNNING", "self": "/t"}, "update")
         assert done["ok"] is True
 
