@@ -324,6 +324,9 @@ async def test_create_and_update_workflow_scheme_record_mappings():
     state.workflows["wf"] = WorkflowMapping(id="wf-1", name="Flow")
     dialect = engine.dialect
     dialect.find_workflow_scheme_id_by_name = AsyncMock(side_effect=["adopted-scheme", None])
+    dialect.get_workflow_scheme = AsyncMock(
+        return_value=type("S", (), {"default_workflow": "Flow", "mappings": {"1": "Flow"}})()
+    )
     dialect.create_workflow_scheme = AsyncMock(return_value="88")
     dialect.update_workflow_scheme = AsyncMock()
     try:
@@ -379,6 +382,82 @@ async def test_create_and_update_workflow_scheme_record_mappings():
     assert adopted == "adopted-scheme"
     assert sid == "88"
     assert state.workflow_schemes["wfs"].default_workflow == "wf"
+
+
+@pytest.mark.asyncio
+async def test_create_workflow_scheme_adopt_records_live_mappings():
+    engine = _engine()
+    state = StateFile(env="dev", jira_url=BASE)
+    state.issuetypes["bug"] = SimpleMapping(id="1")
+    state.issuetypes["task"] = SimpleMapping(id="2")
+    state.workflows["wf"] = WorkflowMapping(id="wf-1", name="Flow")
+    state.workflows["old"] = WorkflowMapping(id="wf-old", name="Old Flow")
+    dialect = engine.dialect
+    dialect.find_workflow_scheme_id_by_name = AsyncMock(return_value="adopted-scheme")
+    dialect.get_workflow_scheme = AsyncMock(
+        return_value=type(
+            "S",
+            (),
+            {
+                "default_workflow": "Old Flow",
+                "mappings": {"1": "Old Flow", "2": "Ghost Flow", "99": "Old Flow"},
+            },
+        )()
+    )
+    dialect.create_workflow_scheme = AsyncMock()
+    dialect.update_workflow_scheme = AsyncMock()
+    try:
+        adopted = await _run(
+            engine,
+            state,
+            lambda: op.create_workflow_scheme(
+                alias="adopted",
+                name="Existing Scheme",
+                default_workflow="wf",
+                mappings=[{"issuetype": "bug", "workflow": "wf"}],
+            ),
+        )
+        dialect.find_workflow_scheme_id_by_name = AsyncMock(return_value="bare-scheme")
+        dialect.get_workflow_scheme = AsyncMock(return_value=type("S", (), {"default_workflow": "", "mappings": {}})())
+        bare = await _run(
+            engine,
+            state,
+            lambda: op.create_workflow_scheme(
+                alias="bare",
+                name="Bare Scheme",
+                default_workflow="wf",
+                mappings=[{"issuetype": "bug", "workflow": "wf"}],
+            ),
+        )
+        dialect.find_workflow_scheme_id_by_name = AsyncMock(return_value="unknown-default")
+        dialect.get_workflow_scheme = AsyncMock(
+            return_value=type("S", (), {"default_workflow": "Missing Flow", "mappings": {}})()
+        )
+        unknown_default = await _run(
+            engine,
+            state,
+            lambda: op.create_workflow_scheme(
+                alias="unknown",
+                name="Unknown Default",
+                default_workflow="wf",
+                mappings=[],
+            ),
+        )
+    finally:
+        await engine.close()
+    assert adopted == "adopted-scheme"
+    mapping = state.workflow_schemes["adopted"]
+    assert mapping.mappings == {"bug": "old"}
+    assert mapping.default_workflow == "old"
+    assert mapping.workflows == {"old": "wf-old"}
+    assert mapping.issue_type_ids == {"bug": "1"}
+    assert bare == "bare-scheme"
+    assert state.workflow_schemes["bare"].mappings == {}
+    assert state.workflow_schemes["bare"].default_workflow == ""
+    assert unknown_default == "unknown-default"
+    assert state.workflow_schemes["unknown"].default_workflow == ""
+    dialect.create_workflow_scheme.assert_not_called()
+    dialect.update_workflow_scheme.assert_not_called()
 
 
 @pytest.mark.asyncio
