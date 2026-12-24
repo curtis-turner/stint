@@ -3513,13 +3513,18 @@ async def _automation_create_core(
         state.automation_rules[alias] = AutomationRuleMapping(id=live_uuid, name=name)
         persist()
         return live_uuid
+    # Callers may pass generators. Materialize once so the guard check,
+    # scope resolution, and state record all see the same projects and refs.
+    scope_projects = tuple(scope_projects)
+    refs = tuple(refs)
+    allowed_writers = tuple(allowed_writers)
     writer_specs = [(str(w["kind"]), str(w["value"])) for w in allowed_writers]
     if is_guard:
         await _guard_allowed_writer_check(
             dialect,
             alias,
             writer_specs,
-            scope_projects=list(scope_projects),
+            scope_projects=scope_projects,
             state=state,
             allow_lockout=allow_lockout,
             actor=actor,
@@ -3635,13 +3640,18 @@ async def _automation_update_core(
     """The update body, context-free: shared with the team-managed apply path."""
     mapping = _require_existing("update_automation_rule", alias, state.automation_rules)
     await dialect.probe_rule_management()
+    # Same generator hazard as create: the guard check would otherwise
+    # consume scope_projects and the PUT would send the site ARI.
+    scope_projects = tuple(scope_projects)
+    refs = tuple(refs)
+    allowed_writers = tuple(allowed_writers)
     writer_specs = [(str(w["kind"]), str(w["value"])) for w in allowed_writers]
     if is_guard:
         await _guard_allowed_writer_check(
             dialect,
             alias,
             writer_specs,
-            scope_projects=list(scope_projects),
+            scope_projects=scope_projects,
             state=state,
             allow_lockout=allow_lockout,
             actor=actor,
@@ -3734,6 +3744,7 @@ async def set_automation_rule_scope(*, alias: str, scope_projects: Iterable[str]
     mapping = _require_existing("set_automation_rule_scope", alias, ctx.state.automation_rules)
     dialect = ctx.engine.dialect
     await dialect.probe_rule_management()
+    scope_projects = tuple(scope_projects)
     apis = await _scope_apis_for_keys(
         dialect, ctx.state, ctx.persist, scope_projects, op_name="set_automation_rule_scope"
     )

@@ -1085,6 +1085,46 @@ async def test_create_automation_rule_resolves_refs_and_records_state(tmp_path: 
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_create_guard_rule_keeps_generator_scope_projects(tmp_path: Any):
+    mock = respx.mock
+    _stub_automation(mock)
+    create_route = mock.post(f"{AUTOMATION_ROOT}/rule").mock(
+        return_value=httpx.Response(201, json={"ruleUuid": "uuid-guard"})
+    )
+    engine = _engine()
+    state = _state()
+    state.custom_fields["severity"] = CustomFieldMapping(id="customfield_10056")
+    rule = _rule(tmp_path)
+    async with engine:
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.create_automation_rule(
+                alias="trk_guard",
+                name="TRK guard",
+                payload=rule.payload_data,
+                scope_projects=(key for key in ["TRK"]),
+                refs=(
+                    spec
+                    for spec in [
+                        dict(ref="severity", kind="field", value="severity"),
+                        dict(ref="owner", kind="user", value="owner@example.com"),
+                    ]
+                ),
+                is_guard=True,
+                allowed_writers=(writer for writer in [{"kind": "user", "value": "someone-else@example.com"}]),
+                allow_lockout=True,
+            ),
+        )
+    payload = json.loads(create_route.calls.last.request.read())["rule"]
+    assert payload["ruleScopeARIs"] == [f"ari:cloud:jira:{CLOUD_ID}:project/10010"]
+    mapping = state.automation_rules["trk_guard"]
+    assert mapping.scope_projects == ["TRK"]
+    assert mapping.refs["severity"] == "customfield_10056"
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_create_automation_rule_adopts_name_collision(tmp_path: Any):
     mock = respx.mock
     _stub_automation(mock, summaries=[{"uuid": "existing", "name": "TRK: notify owner on close", "state": "ENABLED"}])
