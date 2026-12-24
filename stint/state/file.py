@@ -37,6 +37,15 @@ def _drop_empty(d: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v not in ({}, [], "")}
 
 
+def _heads_from_raw(raw: Any) -> list[str]:
+    """Parse the optional multi-head list. Missing means a single ``revision``."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(item, str) and item for item in raw):
+        raise StateFileCorruptError("state file is corrupt: heads must be a list of revision ids")
+    return [str(item) for item in raw]
+
+
 def _required(raw: dict[str, Any], key: str, where: str) -> Any:
     """Read a required key from a state-file mapping (M8).
 
@@ -458,6 +467,9 @@ class StateFile:
     last_applied: str | None = None
     schema_version: int = SCHEMA_VERSION
     revision: str | None = None  # current migration revision id, None = base
+    # Present only while a merge downgrade has left more than one applied head.
+    # Empty means ``revision`` is the single applied head (or base).
+    heads: list[str] = field(default_factory=list)
     custom_fields: dict[str, CustomFieldMapping] = field(default_factory=dict)
     issuetypes: dict[str, SimpleMapping] = field(default_factory=dict)
     projects: dict[str, ProjectMapping] = field(default_factory=dict)
@@ -501,7 +513,7 @@ class StateFile:
                 "tmp_projects": {a: m.to_dict() for a, m in self.tmp_projects.items()},
             }
         )
-        return {
+        payload = {
             "schema_version": self.schema_version,
             "env": self.env,
             "jira_url": self.jira_url,
@@ -512,6 +524,36 @@ class StateFile:
             "last_applied": self.last_applied,
             "mappings": mappings,
         }
+        if self.heads:
+            payload["heads"] = list(self.heads)
+        return payload
+
+    def applied_heads(self) -> tuple[str, ...]:
+        """Applied graph heads. ``heads`` wins when a merge left several."""
+        if self.heads:
+            return tuple(self.heads)
+        if self.revision:
+            return (self.revision,)
+        return ()
+
+    def set_applied_heads(self, heads: tuple[str, ...] | list[str]) -> None:
+        """Record the applied heads after one upgrade or downgrade step."""
+        ordered = tuple(sorted(heads))
+        if len(ordered) <= 1:
+            self.revision = ordered[0] if ordered else None
+            self.heads = []
+            return
+        self.revision = None
+        self.heads = list(ordered)
+
+    def applied_revision_label(self) -> str | None:
+        """CLI label for the recorded heads. ``None`` means base."""
+        heads = self.applied_heads()
+        if not heads:
+            return None
+        if len(heads) == 1:
+            return heads[0]
+        return " ".join(heads)
 
     @classmethod
     def from_yaml(cls, text: str) -> StateFile:
@@ -533,6 +575,7 @@ class StateFile:
             cloud_id=raw.get("cloud_id", ""),
             last_applied=raw.get("last_applied"),
             revision=raw.get("revision"),
+            heads=_heads_from_raw(raw.get("heads")),
             schema_version=sv,
             custom_fields={
                 a: CustomFieldMapping.from_dict(d, where=f"mappings.custom_fields[{a!r}]")

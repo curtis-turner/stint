@@ -36,14 +36,15 @@ async def upgrade(
     *,
     target: str | None = None,
 ) -> list[Migration]:
-    """Apply migrations from state.revision → target (or head if target is None).
+    """Apply migrations from the recorded heads → target (or head if target is None).
 
     Returns the list of migrations that ran. Empty list means already at target.
     Persists state file after each successful migration.
     """
-    pending = graph.chain_from(state.revision)
+    heads = state.applied_heads()
+    pending = graph.chain_from_heads(heads)
     if target is not None:
-        if target == state.revision:
+        if heads == (target,):
             # Alembic-style no-op: upgrade --to <current revision> has
             # nothing to do instead of erroring (L15).
             return []
@@ -52,6 +53,7 @@ async def upgrade(
         return []
     # Fail (before any Jira write) if the state file path cannot be recorded.
     StateFile.ensure_writable(state_path)
+    applied_revisions = graph.applied_revisions(heads)
     applied: list[Migration] = []
     for migration in pending:
         await _run_one(
@@ -61,7 +63,8 @@ async def upgrade(
             direction="upgrade",
             state_path=state_path,
         )
-        state.revision = migration.revision
+        applied_revisions.add(migration.revision)
+        state.set_applied_heads(graph.heads_for(applied_revisions))
         state.last_applied = _now_iso()
         state.save(state_path)
         applied.append(migration)
@@ -85,22 +88,24 @@ async def downgrade(
     *,
     target: str | None,
 ) -> list[Migration]:
-    """Roll back from state.revision → target (None means all the way to base).
+    """Roll back from the recorded heads → target (None means all the way to base).
 
-    Walks backward through the chain. After each migration's downgrade body
-    runs, state.revision is set to that migration's parent (down_revision),
-    which may be None at the base. State is persisted after each step.
+    Walks backward through every applied branch. After a merge is reversed,
+    both parents stay recorded as heads until each branch that the target
+    does not keep is reversed. State is persisted after each step.
 
-    target must be a revision that is an ancestor of state.revision, or None.
+    target must be a revision that is an ancestor of the current heads, or None.
     Returns the migrations that were reversed, in the order they ran.
     """
-    if state.revision is None:
+    heads = state.applied_heads()
+    if not heads:
         return []
-    if target == state.revision:
+    if target is not None and heads == (target,):
         return []
-    chain = _build_downgrade_chain(graph, state.revision, target)
+    chain = _build_downgrade_chain(graph, heads, target)
     # Fail (before any Jira write) if the state file path cannot be recorded.
     StateFile.ensure_writable(state_path)
+    applied_revisions = graph.applied_revisions(heads)
     reversed_migrations: list[Migration] = []
     for migration in chain:
         await _run_one(
@@ -110,44 +115,45 @@ async def downgrade(
             direction="downgrade",
             state_path=state_path,
         )
-        # For merge migrations (tuple parents), pick the first parent. The
-        # other branch's migrations remain in Jira but are unreachable from
-        # state.revision until upgrade re-walks them. Documented limitation.
-        state.revision = _first_parent(migration)
+        applied_revisions.discard(migration.revision)
+        state.set_applied_heads(graph.heads_for(applied_revisions))
         state.last_applied = _now_iso()
         state.save(state_path)
         reversed_migrations.append(migration)
     return reversed_migrations
 
 
-def _first_parent(migration: Migration) -> str | None:
-    parents = migration.parents()
-    return parents[0] if parents else None
-
-
 def _build_downgrade_chain(
     graph: RevisionGraph,
-    current: str,
+    current: str | tuple[str, ...],
     target: str | None,
 ) -> list[Migration]:
-    """Walk from current back toward target, returning migrations in
-    head→base order. Each one's downgrade() will be called in turn."""
-    if current not in graph.by_revision:
-        from stint.migrations.exceptions import MigrationGraphError
+    """Migrations to reverse, heads first, to go from current to target.
 
-        raise MigrationGraphError(f"current revision {current!r} is not in the migration graph")
-    chain: list[Migration] = []
-    m: Migration | None = graph.by_revision[current]
-    while m is not None:
-        chain.append(m)
-        parent = _first_parent(m)
-        if parent == target:
-            return chain
-        if parent is None:
-            from stint.migrations.exceptions import MigrationGraphError
-
+    A merge contributes every parent. ``target`` is kept, along with its
+    ancestors. ``target=None`` reverses every applied revision."""
+    heads = (current,) if isinstance(current, str) else tuple(current)
+    applied = graph.applied_revisions(heads)
+    if target is not None:
+        if target not in applied:
             raise MigrationGraphError(f"target revision {target!r} is not an ancestor of current revision {current!r}")
-        m = graph.by_revision.get(parent)
+        keep = graph.applied_revisions((target,))
+    else:
+        keep = set()
+    remaining = set(applied - keep)
+    chain: list[Migration] = []
+    while remaining:
+        ready = [
+            graph.by_revision[revision]
+            for revision in remaining
+            if not any(revision in graph.by_revision[other].parents() for other in remaining)
+        ]
+        if not ready:
+            raise MigrationGraphError(f"deadlock walking downgrade graph from {heads!r}; remaining={sorted(remaining)}")
+        ready.sort(key=lambda m: m.revision)
+        migration = ready[0]
+        chain.append(migration)
+        remaining.remove(migration.revision)
     return chain
 
 

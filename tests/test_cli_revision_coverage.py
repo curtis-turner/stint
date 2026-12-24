@@ -169,8 +169,8 @@ def test_current_head_parents_edge_cases(tmp_path):
     with pytest.raises(MigrationGraphError):
         _current_head_parents(broken)
 
-    assert _pending_migrations(missing, None) == []
-    assert _pending_migrations(empty, None) == []
+    assert _pending_migrations(missing, ()) == []
+    assert _pending_migrations(empty, ()) == []
 
 
 def test_write_migration_refuses_existing_file(tmp_path, monkeypatch, capsys):
@@ -232,6 +232,26 @@ def test_autogenerate_pending_without_state_revision(tmp_path, monkeypatch, caps
     out = capsys.readouterr().out
     assert "pending migration" in out
     assert "state at base" in out
+
+
+def test_autogenerate_pending_names_the_recorded_revision(tmp_path, monkeypatch, capsys):
+    mig = tmp_path / "migrations"
+    mig.mkdir()
+    (mig / "seed.py").write_text(
+        "revision = 'seedrev01'\ndown_revision = None\nasync def upgrade(): pass\nasync def downgrade(): pass\n",
+        encoding="utf-8",
+    )
+    (mig / "next.py").write_text(
+        "revision = 'nextrev02'\ndown_revision = 'seedrev01'\nasync def upgrade(): pass\nasync def downgrade(): pass\n",
+        encoding="utf-8",
+    )
+    StateFile(env="dev", jira_url=BASE, revision="seedrev01").save(tmp_path / "state.yaml")
+    monkeypatch.setenv("STINT_TOKEN", "tok")
+    rc = main(_autogen_args(tmp_path, "examples.company_managed.platform_schema"))
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "pending migration" in out
+    assert "state at seedrev0" in out
 
 
 @respx.mock

@@ -75,11 +75,11 @@ async def upgrade(
     finally:
         await engine.close()
     if not applied:
-        print(f"already at revision {state_file.revision!r}; nothing to do")
+        print(f"already at revision {state_file.applied_revision_label()!r}; nothing to do")
         return 0
     for m in applied:
         print(f"applied {m.revision[:8]} ({m.description})")
-    print(f"now at revision {state_file.revision!r}")
+    print(f"now at revision {state_file.applied_revision_label()!r}")
     return 0
 
 
@@ -139,11 +139,11 @@ async def downgrade(
     finally:
         await engine.close()
     if not reversed_migrations:
-        print(f"already at revision {state_file.revision!r}; nothing to do")
+        print(f"already at revision {state_file.applied_revision_label()!r}; nothing to do")
         return 0
     for m in reversed_migrations:
         print(f"reversed {m.revision[:8]} ({m.description})")
-    print(f"now at revision {state_file.revision!r}")
+    print(f"now at revision {state_file.applied_revision_label()!r}")
     return 0
 
 
@@ -155,7 +155,13 @@ def current(*, state: Annotated[str | None, Parameter(help="Path to the state fi
         print("(no state file; treat as base / before any migrations)")
         return 0
     state_file = StateFile.load(state_path)
-    print(state_file.revision if state_file.revision else "(base)")
+    heads = state_file.applied_heads()
+    if not heads:
+        print("(base)")
+    elif len(heads) == 1:
+        print(heads[0])
+    else:
+        print(" ".join(heads))
     return 0
 
 

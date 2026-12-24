@@ -418,7 +418,9 @@ def test_stamp_loads_existing_state_records_revision_and_skipped(tmp_path, monke
     _stub_stamp_empty(respx.mock)
     schema = _write(tmp_path, _CMP_SCHEMA)
     state_path = tmp_path / "state.yaml"
-    StateFile(env="prod", jira_url=STAMP_BASE).save(state_path)
+    seeded = StateFile(env="prod", jira_url=STAMP_BASE)
+    seeded.set_applied_heads(("left", "right"))
+    seeded.save(state_path)
     monkeypatch.setenv("STINT_TOKEN", "tok")
     rc = main(
         [
@@ -442,6 +444,7 @@ def test_stamp_loads_existing_state_records_revision_and_skipped(tmp_path, monke
     assert "unmatched" in out
     loaded = StateFile.load(state_path)
     assert loaded.revision == "abc12345"
+    assert loaded.heads == []
 
 
 def test_stamp_tmp_requires_project_key(tmp_path, monkeypatch):

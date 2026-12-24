@@ -7,6 +7,7 @@ import pytest
 import respx
 import yaml
 
+from stint import StateFile
 from stint.cli.main import main
 from stint.exceptions import ConfigurationError
 
@@ -178,14 +179,65 @@ def test_current_with_no_state_file(tmp_path, capsys):
 
 
 def test_current_reads_revision_from_state_file(tmp_path, capsys):
-    from stint import StateFile
-
     sf = StateFile(env="dev", jira_url="https://x", revision="abc12345")
     p = tmp_path / "state.yaml"
     sf.save(p)
     rc = main(["current", "--state", str(p)])
     assert rc == 0
     assert "abc12345" in capsys.readouterr().out
+
+
+def test_current_prints_base_and_both_recorded_heads(tmp_path, capsys):
+    base = tmp_path / "base.yaml"
+    StateFile(env="dev", jira_url="https://x").save(base)
+    assert main(["current", "--state", str(base)]) == 0
+    assert capsys.readouterr().out.strip() == "(base)"
+
+    both = tmp_path / "both.yaml"
+    state = StateFile(env="dev", jira_url="https://x")
+    state.set_applied_heads(("left", "right"))
+    state.save(both)
+    assert main(["current", "--state", str(both)]) == 0
+    assert capsys.readouterr().out.strip() == "left right"
+
+
+def test_cli_upgrade_to_one_branch_records_both_heads(tmp_path, monkeypatch, capsys):
+    mig = tmp_path / "migrations"
+    mig.mkdir()
+    for name, down in (
+        ("base", "None"),
+        ("left", "'base'"),
+        ("right", "'base'"),
+        ("merge", "('left', 'right')"),
+    ):
+        (mig / f"{name}.py").write_text(
+            f"revision = {name!r}\ndown_revision = {down}\nasync def upgrade(): pass\nasync def downgrade(): pass\n",
+            encoding="utf-8",
+        )
+    state_path = tmp_path / "state.yaml"
+    monkeypatch.setenv("STINT_TOKEN", "tok")
+    rc = main(
+        [
+            "upgrade",
+            "--migrations-dir",
+            str(mig),
+            "--state",
+            str(state_path),
+            "--env",
+            "dev",
+            "--url",
+            "jira_cloud+https://jira.example.com",
+            "--auth",
+            "pat",
+            "--to",
+            "right",
+        ]
+    )
+    assert rc == 0
+    assert "left right" in capsys.readouterr().out
+    loaded = StateFile.load(state_path)
+    assert loaded.heads == ["left", "right"]
+    assert loaded.revision is None
 
 
 def test_history_lists_migrations_in_order(capsys):

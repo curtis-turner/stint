@@ -126,7 +126,7 @@ async def stamp(
                 await engine.close()
             report = run_stamp_alg(state_file, snapshot)
         if revision:
-            state_file.revision = revision
+            state_file.set_applied_heads((revision,))
         state_file.save(state_path)
 
     for kind, alias, jira_id in report.matched:

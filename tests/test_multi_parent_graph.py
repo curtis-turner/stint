@@ -93,6 +93,27 @@ def test_chain_from_intermediate_branch_includes_other_branch_and_merge(tmp_path
     assert revs[-1] == "m"
 
 
+def test_chain_from_both_branch_heads_applies_only_the_merge(tmp_path):
+    (tmp_path / "base.py").write_text(
+        "revision = 'base'\ndown_revision = None\nasync def upgrade(): pass\nasync def downgrade(): pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "a.py").write_text(
+        "revision = 'a'\ndown_revision = 'base'\nasync def upgrade(): pass\nasync def downgrade(): pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "b.py").write_text(
+        "revision = 'b'\ndown_revision = 'base'\nasync def upgrade(): pass\nasync def downgrade(): pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "m.py").write_text(
+        "revision = 'm'\ndown_revision = ('a', 'b')\nasync def upgrade(): pass\nasync def downgrade(): pass\n",
+        encoding="utf-8",
+    )
+    graph = load_migrations(tmp_path)
+    assert [m.revision for m in graph.chain_from_heads(("a", "b"))] == ["m"]
+
+
 def test_graph_with_orphan_parent_in_tuple_rejected(tmp_path):
     (tmp_path / "m.py").write_text(
         "revision = 'm'\ndown_revision = ('a', 'b')\nasync def upgrade(): pass\nasync def downgrade(): pass\n",
