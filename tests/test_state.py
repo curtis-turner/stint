@@ -130,6 +130,27 @@ def test_state_file_garbage_input_rejected():
         StateFile.from_yaml("[ this is not a mapping ]")
 
 
+def test_state_file_heads_round_trip_and_reject_corrupt_values():
+    sf = StateFile(env="dev", jira_url="https://dev.example.com")
+    sf.set_applied_heads(("right", "left"))
+    parsed = StateFile.from_yaml(sf.to_yaml())
+    assert parsed.revision is None
+    assert parsed.heads == ["left", "right"]
+    assert parsed.applied_heads() == ("left", "right")
+    assert parsed.applied_revision_label() == "left right"
+    parsed.set_applied_heads(("left",))
+    assert parsed.revision == "left"
+    assert parsed.heads == []
+    assert "heads:" not in parsed.to_yaml()
+
+    bad = "schema_version: 1\nenv: dev\njira_url: https://x\nheads: left\nmappings: {}\n"
+    with pytest.raises(StateFileCorruptError, match="heads must be a list"):
+        StateFile.from_yaml(bad)
+    bad_item = "schema_version: 1\nenv: dev\njira_url: https://x\nheads: ['']\nmappings: {}\n"
+    with pytest.raises(StateFileCorruptError, match="heads must be a list"):
+        StateFile.from_yaml(bad_item)
+
+
 def test_empty_custom_fields_round_trips():
     sf = StateFile(env="dev", jira_url="https://dev.example.com")
     text = sf.to_yaml()

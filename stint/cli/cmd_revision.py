@@ -224,10 +224,16 @@ def _run_autogenerate(
     # are already written but not applied, the tenant is unchanged and the diff
     # repeats them. Refuse unless --force. Checked before reflect so it fails
     # fast with no network call.
-    pending = _pending_migrations(mig_dir, state_file.revision)
+    pending = _pending_migrations(mig_dir, state_file.applied_heads())
     if pending and not force:
         head = pending[-1].revision
-        at = state_file.revision[:8] if state_file.revision else "base"
+        recorded = state_file.applied_heads()
+        if not recorded:
+            at = "base"
+        elif len(recorded) == 1:
+            at = recorded[0][:8]
+        else:
+            at = " ".join(head[:8] for head in recorded)
         print(
             f"ERROR: {len(pending)} pending migration(s) not yet applied "
             f"(head {head[:8]}, state at {at}). They likely already create "
@@ -653,13 +659,13 @@ def _security_member_lockout_problems(
     return problems
 
 
-def _pending_migrations(mig_dir: Path, applied_revision: str | None) -> list:
+def _pending_migrations(mig_dir: Path, applied_heads: tuple[str, ...]) -> list:
     """Migrations written but not yet applied, in apply order. Empty when the
     state's revision is already at head or there are no migrations."""
     if not mig_dir.exists() or not any(mig_dir.glob("*.py")):
         return []
     graph = load_migrations(mig_dir)
-    return graph.chain_from(applied_revision)
+    return graph.chain_from_heads(applied_heads)
 
 
 def _current_head_parents(mig_dir: Path) -> tuple[str, ...] | None:

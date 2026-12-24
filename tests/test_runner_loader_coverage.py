@@ -218,7 +218,89 @@ def test_downgrade_chain_stops_when_parent_missing_from_graph():
 
 
 @pytest.mark.asyncio
-async def test_downgrade_merge_picks_first_parent(tmp_path):
+async def test_downgrade_merge_reverses_the_other_branch(tmp_path):
+    ran: list[str] = []
+
+    def _tracked(revision: str, down_revision: str | tuple[str, ...] | None) -> Migration:
+        async def upgrade() -> None:
+            ran.append(f"upgrade:{revision}")
+
+        async def downgrade() -> None:
+            ran.append(f"downgrade:{revision}")
+
+        return Migration(
+            revision=revision,
+            down_revision=down_revision,
+            description=revision,
+            source_path=f"{revision}.py",
+            upgrade=upgrade,
+            downgrade=downgrade,
+        )
+
+    graph = RevisionGraph.from_migrations(
+        [
+            _tracked("base", None),
+            _tracked("left", "base"),
+            _tracked("right", "base"),
+            _tracked("merge", ("left", "right")),
+        ]
+    )
+    state = StateFile(env="dev", jira_url=BASE, revision="merge")
+    state_path = tmp_path / "state.yaml"
+    engine = _engine()
+    try:
+        reversed_migrations = await run_downgrade(engine, state, graph, state_path, target="left")
+        assert [m.revision for m in reversed_migrations] == ["merge", "right"]
+        assert state.revision == "left"
+        ran.clear()
+        applied = await run_upgrade(engine, state, graph, state_path)
+    finally:
+        await engine.close()
+    assert [m.revision for m in applied] == ["right", "merge"]
+    assert ran == ["upgrade:right", "upgrade:merge"]
+    assert state.revision == "merge"
+
+
+@pytest.mark.asyncio
+async def test_upgrade_crash_before_merge_records_both_heads(tmp_path):
+    async def boom() -> None:
+        raise RuntimeError("merge failed")
+
+    graph = RevisionGraph.from_migrations(
+        [
+            _migration("base", None),
+            _migration("left", "base"),
+            _migration("right", "base"),
+            Migration(
+                revision="merge",
+                down_revision=("left", "right"),
+                description="merge",
+                source_path="merge.py",
+                upgrade=boom,
+                downgrade=_noop,
+            ),
+        ]
+    )
+    state = StateFile(env="dev", jira_url=BASE)
+    state_path = tmp_path / "state.yaml"
+    engine = _engine()
+    try:
+        with pytest.raises(RuntimeError, match="merge failed"):
+            await run_upgrade(engine, state, graph, state_path)
+        on_disk = StateFile.load(state_path)
+        assert on_disk.revision is None
+        assert on_disk.heads == ["left", "right"]
+        graph.by_revision["merge"] = _migration("merge", ("left", "right"))
+        applied = await run_upgrade(engine, on_disk, graph, state_path)
+    finally:
+        await engine.close()
+    assert [m.revision for m in applied] == ["merge"]
+    assert on_disk.revision == "merge"
+    assert on_disk.heads == []
+
+
+@pytest.mark.asyncio
+async def test_downgrade_merge_to_the_other_parent_and_to_base(tmp_path):
     graph = RevisionGraph.from_migrations(
         [
             _migration("base", None),
@@ -231,11 +313,49 @@ async def test_downgrade_merge_picks_first_parent(tmp_path):
     state_path = tmp_path / "state.yaml"
     engine = _engine()
     try:
+        reversed_migrations = await run_downgrade(engine, state, graph, state_path, target="right")
+        assert [m.revision for m in reversed_migrations] == ["merge", "left"]
+        assert state.revision == "right"
+        state.set_applied_heads(("merge",))
+        reversed_migrations = await run_downgrade(engine, state, graph, state_path, target=None)
+    finally:
+        await engine.close()
+    assert [m.revision for m in reversed_migrations] == ["merge", "left", "right", "base"]
+    assert state.revision is None
+    assert state.heads == []
+
+
+@pytest.mark.asyncio
+async def test_downgrade_from_both_branch_heads_reverses_the_unkept_branch(tmp_path):
+    graph = RevisionGraph.from_migrations(
+        [
+            _migration("base", None),
+            _migration("left", "base"),
+            _migration("right", "base"),
+            _migration("merge", ("left", "right")),
+        ]
+    )
+    state = StateFile(env="dev", jira_url=BASE)
+    state.set_applied_heads(("left", "right"))
+    state_path = tmp_path / "state.yaml"
+    engine = _engine()
+    try:
         reversed_migrations = await run_downgrade(engine, state, graph, state_path, target="left")
     finally:
         await engine.close()
-    assert [m.revision for m in reversed_migrations] == ["merge"]
+    assert [m.revision for m in reversed_migrations] == ["right"]
     assert state.revision == "left"
+
+
+def test_downgrade_chain_deadlocks_on_cycle():
+    graph = RevisionGraph(
+        by_revision={
+            "a": _migration("a", "b"),
+            "b": _migration("b", "a"),
+        }
+    )
+    with pytest.raises(MigrationGraphError, match="deadlock"):
+        _build_downgrade_chain(graph, ("a",), None)
 
 
 @pytest.mark.asyncio

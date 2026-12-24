@@ -96,7 +96,11 @@ class RevisionGraph:
         return out
 
     def chain_from(self, current: str | None) -> list[Migration]:
-        """Return migrations to apply, in order, to go from current → single head.
+        """Return migrations to apply, in order, to go from current → single head."""
+        return self.chain_from_heads(() if current is None else (current,))
+
+    def chain_from_heads(self, current_heads: tuple[str, ...] | list[str]) -> list[Migration]:
+        """Return migrations to apply from the recorded heads to the single graph head.
 
         Walks the DAG topologically. At each step, picks the unique unapplied
         migration whose parents are all applied. Errors if multiple heads exist
@@ -111,15 +115,7 @@ class RevisionGraph:
             raise MigrationGraphError(
                 f"multiple heads exist: {head_revs}. Run 'stint revision --merge <head1> <head2> -m ...' to merge."
             )
-        if current is not None and current not in self.by_revision:
-            raise MigrationGraphError(
-                f"current revision {current!r} is not in the migration graph. "
-                f"State file may be from a different repo or out of sync."
-            )
-
-        applied: set[str] = set()
-        if current is not None:
-            applied = self._ancestors(current) | {current}
+        applied = self.applied_revisions(current_heads)
 
         chain: list[Migration] = []
         remaining = {r: m for r, m in self.by_revision.items() if r not in applied}
@@ -128,7 +124,7 @@ class RevisionGraph:
             if not ready:
                 # Should be unreachable given the head-count check above.
                 raise MigrationGraphError(
-                    f"deadlock walking migration graph from {current!r}; remaining={sorted(remaining)}"
+                    f"deadlock walking migration graph from {tuple(current_heads)!r}; remaining={sorted(remaining)}"
                 )
             # If multiple are ready, both branches of a fork are unblocked.
             # That's expected when a merge migration sits ahead — heads()==1
@@ -144,6 +140,24 @@ class RevisionGraph:
     def all_ordered(self) -> list[Migration]:
         """All migrations from base → head, for `stint history`. Assumes single head."""
         return self.chain_from(None)
+
+    def applied_revisions(self, current_heads: tuple[str, ...] | list[str]) -> set[str]:
+        """Revisions applied when the recorded heads are ``current_heads``."""
+        applied: set[str] = set()
+        for current in current_heads:
+            if current not in self.by_revision:
+                raise MigrationGraphError(
+                    f"current revision {current!r} is not in the migration graph. "
+                    f"State file may be from a different repo or out of sync."
+                )
+            applied.add(current)
+            applied |= {revision for revision in self._ancestors(current) if revision in self.by_revision}
+        return applied
+
+    def heads_for(self, applied: set[str]) -> tuple[str, ...]:
+        """Applied revisions that no other applied revision names as a parent."""
+        covered = {parent for revision in applied for parent in self.by_revision[revision].parents()}
+        return tuple(sorted(revision for revision in applied if revision not in covered))
 
     def _ancestors(self, revision: str) -> set[str]:
         """All revisions reachable by walking parents from the given revision."""

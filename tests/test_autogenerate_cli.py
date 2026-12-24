@@ -246,6 +246,50 @@ def test_autogenerate_refuses_to_stack_pending_migrations(tmp_path, monkeypatch,
     assert len(list(mig_dir.glob("*.py"))) == 2
 
 
+def test_autogenerate_pending_message_lists_both_recorded_heads(tmp_path, monkeypatch, capsys):
+    mig_dir = tmp_path / "migrations"
+    mig_dir.mkdir()
+    for name, down in (
+        ("base", "None"),
+        ("left", "'base'"),
+        ("right", "'base'"),
+        ("merge", "('left', 'right')"),
+    ):
+        (mig_dir / f"{name}.py").write_text(
+            f"revision = {name!r}\ndown_revision = {down}\nasync def upgrade(): pass\nasync def downgrade(): pass\n",
+            encoding="utf-8",
+        )
+    state_path = tmp_path / "state.yaml"
+    state = StateFile(env="dev", jira_url=BASE)
+    state.set_applied_heads(("left", "right"))
+    state.save(state_path)
+    monkeypatch.setenv("STINT_TOKEN", "tok")
+    rc = main(
+        [
+            "revision",
+            "--migrations-dir",
+            str(mig_dir),
+            "-m",
+            "should refuse",
+            "--autogenerate",
+            "--schema",
+            "examples.company_managed.platform_schema",
+            "--state",
+            str(state_path),
+            "--env",
+            "dev",
+            "--url",
+            f"jira_cloud+{BASE}",
+            "--auth",
+            "pat",
+        ]
+    )
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "state at left right" in out
+    assert len(list(mig_dir.glob("*.py"))) == 4
+
+
 @respx.mock
 def test_autogenerate_in_sync_writes_nothing(tmp_path, monkeypatch, capsys):
     """If state already matches schema (or schema is empty), no file is written."""
