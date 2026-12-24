@@ -3064,7 +3064,11 @@ async def create_workflow_scheme(
     dialect = ctx.engine.dialect
     adopted = await dialect.find_workflow_scheme_id_by_name(name)
     if adopted is not None:
-        _record_workflow_scheme_mapping(ctx, alias, adopted, mappings)
+        # The live scheme may predate this create, or the POST may have
+        # landed and persist failed. Record what Jira actually has.
+        live = await dialect.get_workflow_scheme(adopted)
+        live_mappings, live_default = _scheme_aliases_from_live(ctx, live)
+        _record_workflow_scheme_mapping(ctx, alias, adopted, live_mappings, default_workflow=live_default)
         return adopted
     issue_type_mappings = {
         _require_existing("create_workflow_scheme", m["issuetype"], ctx.state.issuetypes).id: (
@@ -3081,6 +3085,24 @@ async def create_workflow_scheme(
     )
     _record_workflow_scheme_mapping(ctx, alias, scheme_id, mappings, default_workflow=default_workflow)
     return scheme_id
+
+
+def _scheme_aliases_from_live(ctx: Any, live: Any) -> tuple[list[dict[str, str]], str]:
+    """Translate a reflected scheme into issuetype/workflow aliases in state.
+
+    Live mappings whose issuetype id or workflow name is not yet in state
+    are omitted; a later stamp or autogenerate can fill them."""
+    id_to_it = {mapping.id: alias for alias, mapping in ctx.state.issuetypes.items()}
+    name_to_wf = {mapping.name.casefold(): alias for alias, mapping in ctx.state.workflows.items() if mapping.name}
+    mappings: list[dict[str, str]] = []
+    for issue_type_id, workflow_name in (getattr(live, "mappings", None) or {}).items():
+        it_alias = id_to_it.get(str(issue_type_id))
+        wf_alias = name_to_wf.get(str(workflow_name).casefold())
+        if it_alias is not None and wf_alias is not None:
+            mappings.append({"issuetype": it_alias, "workflow": wf_alias})
+    default_name = str(getattr(live, "default_workflow", "") or "")
+    default_alias = name_to_wf.get(default_name.casefold(), "") if default_name else ""
+    return mappings, default_alias
 
 
 def _record_workflow_scheme_mapping(
