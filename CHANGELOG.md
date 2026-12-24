@@ -13,6 +13,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Creating or updating an automation rule from generator inputs keeps the declared project scope. A guard create no longer consumes the scope once and then posts the rule as site-wide.
 - Creating a workflow scheme that already exists in Jira records the live mappings and default workflow. State no longer claims declared mappings that the adopt path never wrote.
 - A live workflow-scheme switch reads the project's current scheme from Jira when state has no scheme id. If Jira also reports none, the lockout guard stops the switch instead of skipping the transition check.
 - Re-running an issue-security scheme create or level add records levels that already exist in Jira. A failed level-id capture no longer posts those levels again.
