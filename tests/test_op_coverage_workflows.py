@@ -13,8 +13,13 @@ from stint.exceptions import ConfigurationError
 from stint.migrations import op as op_mod
 from stint.migrations.context import MigrationContext, reset_context, set_context
 from stint.migrations.exceptions import MigrationError
-from stint.state.file import ProjectMapping, SimpleMapping, WorkflowMapping, WorkflowSchemeMapping
+from stint.state.file import PendingCreate, ProjectMapping, SimpleMapping, WorkflowMapping, WorkflowSchemeMapping
 from stint.state.snapshot import TransitionSnapshot, WorkflowSnapshot, WorkflowStatusSnapshot
+
+
+def _mark(state: StateFile, kind: str, alias: str, name: str) -> None:
+    state.pending_creates[f"{kind}:{alias}"] = PendingCreate(kind=kind, alias=alias, name=name)
+
 
 BASE = "https://jira.example.com"
 
@@ -322,6 +327,7 @@ async def test_create_and_update_workflow_scheme_record_mappings():
     state = StateFile(env="dev", jira_url=BASE)
     state.issuetypes["bug"] = SimpleMapping(id="1")
     state.workflows["wf"] = WorkflowMapping(id="wf-1", name="Flow")
+    _mark(state, "workflow_scheme", "adopted", "Existing Scheme")
     dialect = engine.dialect
     dialect.find_workflow_scheme_id_by_name = AsyncMock(side_effect=["adopted-scheme", None])
     dialect.get_workflow_scheme = AsyncMock(
@@ -392,6 +398,9 @@ async def test_create_workflow_scheme_adopt_records_live_mappings():
     state.issuetypes["task"] = SimpleMapping(id="2")
     state.workflows["wf"] = WorkflowMapping(id="wf-1", name="Flow")
     state.workflows["old"] = WorkflowMapping(id="wf-old", name="Old Flow")
+    _mark(state, "workflow_scheme", "adopted", "Existing Scheme")
+    _mark(state, "workflow_scheme", "bare", "Bare Scheme")
+    _mark(state, "workflow_scheme", "unknown", "Unknown Default")
     dialect = engine.dialect
     dialect.find_workflow_scheme_id_by_name = AsyncMock(return_value="adopted-scheme")
     dialect.get_workflow_scheme = AsyncMock(

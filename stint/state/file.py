@@ -46,6 +46,20 @@ def _heads_from_raw(raw: Any) -> list[str]:
     return [str(item) for item in raw]
 
 
+def _pending_from_raw(raw: Any) -> dict[str, PendingCreate]:
+    """Parse optional in-flight create markers. Missing means none are pending."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise StateFileCorruptError("state file is corrupt: pending_creates must be a mapping")
+    pending: dict[str, PendingCreate] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key:
+            raise StateFileCorruptError("state file is corrupt: pending_creates keys must be non-empty strings")
+        pending[key] = PendingCreate.from_dict(value, where=f"pending_creates[{key!r}]")
+    return pending
+
+
 def _required(raw: dict[str, Any], key: str, where: str) -> Any:
     """Read a required key from a state-file mapping (M8).
 
@@ -97,6 +111,34 @@ class ScreenMapping:
     @classmethod
     def from_dict(cls, raw: dict[str, Any], *, where: str = "<screen mapping>") -> ScreenMapping:
         return cls(id=_required(raw, "id", where), tab_ids=dict(raw.get("tab_ids", {})))
+
+
+@dataclass
+class PendingCreate:
+    """In-flight create: written before the Jira POST so a crash can resume.
+
+    ``token`` holds a client-minted id when the create has one (automation
+    rule UUID). Empty for name- or key-matched objects.
+    """
+
+    kind: str
+    alias: str
+    name: str
+    token: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return _drop_empty({"kind": self.kind, "alias": self.alias, "name": self.name, "token": self.token})
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any], *, where: str = "<pending create>") -> PendingCreate:
+        if not isinstance(raw, dict):
+            raise StateFileCorruptError(f"state file is corrupt: {where} must be a mapping")
+        return cls(
+            kind=str(_required(raw, "kind", where)),
+            alias=str(_required(raw, "alias", where)),
+            name=str(_required(raw, "name", where)),
+            token=str(raw.get("token") or ""),
+        )
 
 
 @dataclass
@@ -470,6 +512,10 @@ class StateFile:
     # Present only while a merge downgrade has left more than one applied head.
     # Empty means ``revision`` is the single applied head (or base).
     heads: list[str] = field(default_factory=list)
+    # Create attempts that have not yet recorded an alias mapping. Keyed
+    # ``{kind}:{alias}``. A create adopts a live object only when its marker
+    # was already present at the start of the call.
+    pending_creates: dict[str, PendingCreate] = field(default_factory=dict)
     custom_fields: dict[str, CustomFieldMapping] = field(default_factory=dict)
     issuetypes: dict[str, SimpleMapping] = field(default_factory=dict)
     projects: dict[str, ProjectMapping] = field(default_factory=dict)
@@ -526,6 +572,8 @@ class StateFile:
         }
         if self.heads:
             payload["heads"] = list(self.heads)
+        if self.pending_creates:
+            payload["pending_creates"] = {key: marker.to_dict() for key, marker in self.pending_creates.items()}
         return payload
 
     def applied_heads(self) -> tuple[str, ...]:
@@ -576,6 +624,7 @@ class StateFile:
             last_applied=raw.get("last_applied"),
             revision=raw.get("revision"),
             heads=_heads_from_raw(raw.get("heads")),
+            pending_creates=_pending_from_raw(raw.get("pending_creates")),
             schema_version=sv,
             custom_fields={
                 a: CustomFieldMapping.from_dict(d, where=f"mappings.custom_fields[{a!r}]")

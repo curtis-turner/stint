@@ -293,7 +293,9 @@ Role(alias="service_desk", name="Service Desk", description="Customer-facing age
 ```
 
 Apply creates the role with no default actors. If the name already exists
-(Jira seeds `Administrators`), apply adopts that id. An empty description
+(Jira seeds `Administrators`), autogenerate emits `adopt_project_role`
+rather than create. A create adopts a live role only when a pending marker
+from a prior create attempt is already in state. An empty description
 is left alone, so adopting a seeded role does not clear its text. Deletion
 is not emitted. A role the schema drops stays in Jira.
 

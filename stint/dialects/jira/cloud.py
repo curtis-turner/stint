@@ -2605,24 +2605,14 @@ class JiraCloudDialect(AutomationRuleClient):
     async def create_project_role(self, *, name: str, description: str = "") -> str:
         """Create a project role with no default actors.
 
-        ``POST /rest/api/3/role``. A 409 (or a 400 that says the name
-        already exists) adopts the existing role instead of failing.
+        ``POST /rest/api/3/role``. A name conflict surfaces to the caller.
+        ``create_project_role`` adopts a live role only when a pending
+        marker from a prior attempt is already in state.
         """
-        try:
-            result = await self.client.post_json(
-                f"{self.api_root}/role",
-                json={"name": name, "description": description},
-            )
-        except TransportError as exc:
-            # 409 is the documented name conflict. Some tenants answer 400
-            # with an "already exists" body for the same case. Adopt that
-            # role instead of failing the migration. Anything else is a
-            # real rejection and must surface.
-            body = f"{exc} {(exc.body or '')}".lower()
-            if exc.status_code != 409 and not (exc.status_code == 400 and "exist" in body):
-                raise
-            self._global_roles_cache = None
-            return await self.get_global_role_id(name)
+        result = await self.client.post_json(
+            f"{self.api_root}/role",
+            json={"name": name, "description": description},
+        )
         self._global_roles_cache = None
         return _expect_id(result, f"POST {self.api_root}/role")
 

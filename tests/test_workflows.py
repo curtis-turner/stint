@@ -52,7 +52,7 @@ from stint.dialects.jira import common
 from stint.engine import Engine
 from stint.lockout import account_can_transition, lost_transitions, restrict_rule_parameters
 from stint.migrations.context import MigrationContext, reset_context, set_context
-from stint.state.file import ProjectMapping, WorkflowMapping, WorkflowSchemeMapping
+from stint.state.file import PendingCreate, ProjectMapping, WorkflowMapping, WorkflowSchemeMapping
 from stint.state.snapshot import (
     ProjectSnapshot,
     ServerInfoSnapshot,
@@ -1022,6 +1022,9 @@ async def test_create_workflow_adopts_name_collision():
     )
     engine = _engine()
     state = _state()
+    state.pending_creates["workflow:tracker_flow"] = PendingCreate(
+        kind="workflow", alias="tracker_flow", name="Tracker Workflow"
+    )
     async with engine:
         await _run_in_ctx(
             engine,

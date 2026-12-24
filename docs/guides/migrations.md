@@ -50,7 +50,11 @@ $ stint downgrade --revision base --env dev
 
 ## The `op` namespace
 
-Inside `upgrade()` / `downgrade()` the `op` module carries the whole operation vocabulary. Every op resolves objects through the **state file's alias → id maps**, which is what makes ops idempotent and safe to re-run. Highlights:
+Inside `upgrade()` / `downgrade()` the `op` module carries the whole operation vocabulary. Every op resolves objects through the **state file's alias → id maps**, which is what makes ops idempotent and safe to re-run.
+
+Creates adopt a live object only when a pending marker for that alias was already in state. The marker is written before the Jira POST. A first create does not bind a same-named object that was already in the tenant; use `adopt_*` or `stint stamp`. Deletes treat a Jira 404 as already done and still drop the mapping.
+
+Highlights:
 
 | Area | Operations |
 |---|---|

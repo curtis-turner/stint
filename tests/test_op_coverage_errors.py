@@ -16,6 +16,7 @@ from stint.migrations.exceptions import MigrationError
 from stint.state.file import (
     CustomFieldMapping,
     FieldConfigurationMapping,
+    PendingCreate,
     ProjectMapping,
     ScreenMapping,
     SecuritySchemeMapping,
@@ -406,6 +407,7 @@ async def test_create_project_existing_key_under_another_alias():
     engine = _engine()
     state = StateFile(env="dev", jira_url=BASE)
     state.projects["other"] = ProjectMapping(id="100", key="BUG")
+    state.pending_creates["project:bug"] = PendingCreate(kind="project", alias="bug", name="Bug", token="BUG")
     engine.dialect.resolve_lead = AsyncMock(return_value="acc")
     engine.dialect.get_project = AsyncMock(return_value={"id": "100"})
     try:

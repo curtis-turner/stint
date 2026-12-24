@@ -11,7 +11,12 @@ import pytest
 from stint import PATAuth, StateFile, create_engine, op
 from stint.fields import SelectField, TextField
 from stint.migrations.context import MigrationContext, reset_context, set_context
-from stint.state.file import FieldConfigurationMapping, ScreenMapping, SimpleMapping
+from stint.state.file import FieldConfigurationMapping, PendingCreate, ScreenMapping, SimpleMapping
+
+
+def _mark(state: StateFile, kind: str, alias: str, name: str) -> None:
+    state.pending_creates[f"{kind}:{alias}"] = PendingCreate(kind=kind, alias=alias, name=name)
+
 
 BASE = "https://jira.example.com"
 
@@ -33,6 +38,7 @@ async def _run(engine, state, body: Callable[[], Awaitable[Any]]) -> Any:
 async def test_create_custom_field_adopts_live_name_and_fills_options():
     engine = _engine()
     state = StateFile(env="dev", jira_url=BASE)
+    _mark(state, "custom_field", "sev", "Severity")
     engine.dialect.find_named_id = AsyncMock(return_value="cf-live")
     engine.dialect.field_option_maps = AsyncMock(return_value=({"S1": "10"}, {"S1": {"c": "11"}}))
     engine.dialect.update_custom_field = AsyncMock()
@@ -65,6 +71,7 @@ async def test_create_custom_field_adopts_live_name_and_fills_options():
 async def test_create_custom_field_adopt_without_option_reader_or_description():
     engine = _engine()
     state = StateFile(env="dev", jira_url=BASE)
+    _mark(state, "custom_field", "note", "Note")
     engine.dialect.find_named_id = AsyncMock(return_value="cf-live")
     engine.dialect.field_option_maps = None  # type: ignore[assignment]
     try:
@@ -116,6 +123,7 @@ async def test_adopt_named_returns_none_when_dialect_has_no_finder():
 async def test_create_screen_adopt_without_tab_reader():
     engine = _engine()
     state = StateFile(env="dev", jira_url=BASE)
+    _mark(state, "screen", "s", "Screen")
     engine.dialect.find_named_id = AsyncMock(return_value="scr-live")
     engine.dialect.screen_tab_ids = None  # type: ignore[assignment]
     try:
@@ -134,6 +142,11 @@ async def test_adopt_screen_schemes_and_field_configs():
     state = StateFile(env="dev", jira_url=BASE)
     state.screens["s"] = ScreenMapping(id="scr-1")
     state.field_configurations["fc"] = FieldConfigurationMapping(id="fc-1")
+    _mark(state, "screen_scheme", "ss", "SS")
+    _mark(state, "issuetype_screen_scheme", "itss", "ITSS")
+    _mark(state, "field_configuration", "fc2", "FC")
+    _mark(state, "field_configuration_scheme", "fcs", "FCS")
+    _mark(state, "issuetype_scheme", "its", "ITS")
     engine.dialect.find_named_id = AsyncMock(side_effect=["ss-live", "itss-live", "fc-live", "fcs-live", "its-live"])
     engine.dialect.set_field_configuration_scheme_mappings = AsyncMock()
     state.issuetypes["bug"] = SimpleMapping(id="1")
@@ -182,6 +195,8 @@ async def test_adopt_screen_schemes_and_field_configs():
 async def test_adopt_security_and_permission_schemes():
     engine = _engine()
     state = StateFile(env="dev", jira_url=BASE)
+    _mark(state, "security_scheme", "sec", "Sec")
+    _mark(state, "permission_scheme", "perm", "Perm")
     engine.dialect.find_named_id = AsyncMock(side_effect=["sec-live", "perm-live"])
     engine.dialect.get_issue_security_levels = AsyncMock(
         return_value=[
@@ -349,6 +364,7 @@ async def test_create_project_defaults_tmp_template_and_resume_without_lead_role
     from stint.state.file import ProjectMapping
 
     state = StateFile(env="dev", jira_url=BASE)
+    _mark(state, "project", "tmp", "Tmp")
     engine.dialect.resolve_lead = AsyncMock(return_value="acc")
     engine.dialect.get_project = AsyncMock(return_value={"id": "55"})
     engine.dialect.create_project = AsyncMock(return_value="should-not")
