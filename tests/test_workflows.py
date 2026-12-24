@@ -1202,6 +1202,12 @@ async def test_live_switch_refuses_unmapped_statuses():
 def _stub_switch_flow(mock: respx.MockRouter) -> respx.Route:
     """Live-switch flow: current scheme + required mappings + task polling."""
     _stub_scheme_facts(mock)
+    mock.get(f"{CLOUD_ROOT}/workflowscheme/project").mock(
+        return_value=httpx.Response(
+            200,
+            json=paginated([{"workflowScheme": {"id": 20000}, "projectIds": ["10010"]}]),
+        )
+    )
     # Current (old) scheme: default = the live workflow read below.
     mock.get(f"{CLOUD_ROOT}/workflowscheme/20000").mock(
         return_value=httpx.Response(
@@ -1282,6 +1288,7 @@ async def test_live_switch_polls_task_and_records_binding():
                 scheme_alias="tracker_wfs",
                 live=True,
                 status_mappings={"Legacy Status": "Done"},
+                allow_lockout=True,
             ),
         )
     assert switch.called
@@ -1325,6 +1332,7 @@ async def test_live_switch_asks_required_mappings_by_workflow_id():
                 scheme_alias="tracker_wfs",
                 live=True,
                 status_mappings={"Legacy Status": "Done"},
+                allow_lockout=True,
             ),
         )
     body = json.loads(mappings.calls.last.request.read())
