@@ -13,6 +13,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Re-running an issue-security scheme create or level add records levels that already exist in Jira. A failed level-id capture no longer posts those levels again.
 - Re-running a custom-field option removal succeeds when the option is already gone. A parent removal records each child as it is deleted, and a delete that Jira answers with 404 is treated as already done.
 - Automation rule listing decodes the summary cursor once and stops when the same cursor comes back. A percent-encoded cursor is no longer encoded a second time, and a repeated cursor raises instead of paging until the page limit.
 - A field-scheme removal that Jira rejects now raises with the rejected field ids. Apply no longer records the field as removed while the association is still live. A repeat removal of a field that is already absent stays a no-op.

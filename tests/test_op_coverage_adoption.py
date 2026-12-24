@@ -263,9 +263,16 @@ async def test_create_issue_security_scheme_resume_skips_known_levels():
     state = StateFile(env="dev", jira_url=BASE)
     state.security_schemes["sec"] = SecuritySchemeMapping(id="sc-1", level_ids={"pub": "1"})
     engine.dialect.add_issue_security_levels = AsyncMock()
-    engine.dialect.get_issue_security_levels = AsyncMock(
-        return_value=[type("L", (), {"id": "2", "name": "Internal", "is_default": False})()]
-    )
+    reads = {"n": 0}
+
+    async def _levels(_scheme_id: str) -> list[Any]:
+        reads["n"] += 1
+        public = type("L", (), {"id": "1", "name": "Public", "is_default": False})()
+        if reads["n"] == 1:
+            return [public]
+        return [public, type("L", (), {"id": "2", "name": "Internal", "is_default": False})()]
+
+    engine.dialect.get_issue_security_levels = AsyncMock(side_effect=_levels)
     try:
         sid = await _run(
             engine,
@@ -283,6 +290,57 @@ async def test_create_issue_security_scheme_resume_skips_known_levels():
         await engine.close()
     assert sid == "sc-1"
     assert state.security_schemes["sec"].level_ids["int"] == "2"
+
+
+@pytest.mark.asyncio
+async def test_create_issue_security_scheme_resume_recaptures_live_levels_before_repost():
+    engine = _engine()
+    from stint.state.file import SecuritySchemeMapping
+
+    state = StateFile(env="dev", jira_url=BASE)
+    state.security_schemes["sec"] = SecuritySchemeMapping(id="sc-1", level_ids={})
+    engine.dialect.add_issue_security_levels = AsyncMock()
+    engine.dialect.get_issue_security_levels = AsyncMock(
+        return_value=[type("L", (), {"id": "1", "name": "Public", "is_default": True})()]
+    )
+    try:
+        sid = await _run(
+            engine,
+            state,
+            lambda: op.create_issue_security_scheme(
+                alias="sec",
+                name="Sec",
+                levels=[dict(alias="pub", name="Public", is_default=True)],
+            ),
+        )
+    finally:
+        await engine.close()
+    assert sid == "sc-1"
+    assert state.security_schemes["sec"].level_ids["pub"] == "1"
+    engine.dialect.add_issue_security_levels.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_add_issue_security_level_resume_recaptures_live_level_before_repost():
+    engine = _engine()
+    from stint.state.file import SecuritySchemeMapping
+
+    state = StateFile(env="dev", jira_url=BASE)
+    state.security_schemes["sec"] = SecuritySchemeMapping(id="sc-1", level_ids={})
+    engine.dialect.add_issue_security_levels = AsyncMock()
+    engine.dialect.get_issue_security_levels = AsyncMock(
+        return_value=[type("L", (), {"id": "9", "name": "New", "is_default": False})()]
+    )
+    try:
+        await _run(
+            engine,
+            state,
+            lambda: op.add_issue_security_level(scheme_alias="sec", level_alias="new", name="New"),
+        )
+    finally:
+        await engine.close()
+    assert state.security_schemes["sec"].level_ids["new"] == "9"
+    engine.dialect.add_issue_security_levels.assert_not_called()
 
 
 @pytest.mark.asyncio
