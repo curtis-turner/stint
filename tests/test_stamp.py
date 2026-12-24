@@ -153,6 +153,39 @@ def test_stamp_matches_project_by_key():
     assert state.projects["SEC"].id == "p-1"
 
 
+def test_stamp_project_backfill_preserves_role_actors_and_workflow_scheme_id():
+    """Re-stamping a project whose style/key need filling must keep the
+    role actors and workflow scheme id already recorded in state."""
+    from stint.schema.issuetype import IssueType
+    from stint.schema.project import Project
+    from stint.state.file import ProjectMapping
+
+    class Bug(IssueType):
+        __alias__ = "bug"
+
+    class Plat(Project):
+        __key__ = "PLAT"
+        __issuetypes__ = [Bug]
+
+    state = StateFile(env="dev", jira_url="x")
+    actors = {"Administrators": [{"type": "user", "parameter": "acc-1"}]}
+    state.projects["PLAT"] = ProjectMapping(
+        id="p-plat",
+        style="wrong",
+        key="",
+        role_actors=actors,
+        workflow_scheme_id="wfs-9",
+    )
+    snap = _empty_snapshot()
+    snap.projects["PLAT"] = ProjectSnapshot(id="p-plat", key="PLAT", name="Platform", style="classic")
+    stamp(state, snap)
+    mapping = state.projects["PLAT"]
+    assert mapping.style == "company-managed"
+    assert mapping.key == "PLAT"
+    assert mapping.role_actors == actors
+    assert mapping.workflow_scheme_id == "wfs-9"
+
+
 # ── Unmatched ────────────────────────────────────────────────────────
 def test_stamp_records_unmatched():
     from stint.fields import CustomField

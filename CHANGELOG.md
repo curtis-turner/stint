@@ -13,6 +13,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `stint stamp --revision` refuses an id that is not in the migrations graph. Re-stamping a project keeps the recorded role actors and workflow scheme id when it fills in style or key.
 - Create ops adopt a live object only when a pending marker for that alias is already in state. A first create no longer binds a same-named object that was already in the tenant. Deletes treat a Jira 404 as already done and still drop the mapping.
 - Creating or updating an automation rule from generator inputs keeps the declared project scope. A guard create no longer consumes the scope once and then posts the rule as site-wide.
 - Creating a workflow scheme that already exists in Jira records the live mappings and default workflow. State no longer claims declared mappings that the adopt path never wrote.

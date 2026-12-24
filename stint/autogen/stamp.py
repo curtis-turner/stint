@@ -383,6 +383,8 @@ def _stamp_projects(state, snapshot, desired, report) -> None:
                     id=existing.id,
                     style=style,
                     key=match.key,
+                    role_actors=existing.role_actors,
+                    workflow_scheme_id=existing.workflow_scheme_id,
                 )
             continue
         state.projects[alias] = ProjectMapping(

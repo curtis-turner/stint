@@ -107,6 +107,8 @@ Adopting an existing Jira workspace? `stint stamp` populates the state by matchi
 $ stint stamp --schema schemas.platform --state state/dev.yaml --env dev
 ```
 
+`--revision` marks the state file at a migration that already exists in `--migrations-dir` (default `migrations/`). An unknown id is refused before any Jira read. Re-stamping a project fills in style and key and keeps the role actors and workflow scheme id already recorded in state.
+
 ## Honest limitations
 
 - Jira admin REST has **no transactions**; a partially-failing `upgrade` leaves earlier ops applied. Re-running converges (ops are idempotent), but read the error output first.

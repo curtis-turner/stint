@@ -413,10 +413,21 @@ def test_apply_automation_warning_and_delete_rule(tmp_path, monkeypatch, capsys)
 
 
 # ── stamp ────────────────────────────────────────────────────────────
+def _write_migration(tmp_path: Path, revision: str) -> Path:
+    mig_dir = tmp_path / "migrations"
+    mig_dir.mkdir()
+    (mig_dir / f"{revision}.py").write_text(
+        f"revision = {revision!r}\ndown_revision = None\nasync def upgrade(): pass\nasync def downgrade(): pass\n",
+        encoding="utf-8",
+    )
+    return mig_dir
+
+
 @respx.mock
 def test_stamp_loads_existing_state_records_revision_and_skipped(tmp_path, monkeypatch, capsys):
     _stub_stamp_empty(respx.mock)
     schema = _write(tmp_path, _CMP_SCHEMA)
+    mig_dir = _write_migration(tmp_path, "abc12345")
     state_path = tmp_path / "state.yaml"
     seeded = StateFile(env="prod", jira_url=STAMP_BASE)
     seeded.set_applied_heads(("left", "right"))
@@ -435,6 +446,8 @@ def test_stamp_loads_existing_state_records_revision_and_skipped(tmp_path, monke
             f"jira_cloud+{STAMP_BASE}",
             "--auth",
             "pat",
+            "--migrations-dir",
+            str(mig_dir),
             "--revision",
             "abc12345",
         ]
@@ -445,6 +458,41 @@ def test_stamp_loads_existing_state_records_revision_and_skipped(tmp_path, monke
     loaded = StateFile.load(state_path)
     assert loaded.revision == "abc12345"
     assert loaded.heads == []
+
+
+def test_stamp_rejects_unknown_revision_before_reflect(tmp_path, monkeypatch, capsys):
+    """`--revision` must name a migration that exists. A typo must not
+    rewrite state, and must fail before any Jira read."""
+    schema = _write(tmp_path, _CMP_SCHEMA)
+    mig_dir = _write_migration(tmp_path, "abc12345")
+    state_path = tmp_path / "state.yaml"
+    seeded = StateFile(env="prod", jira_url=STAMP_BASE, revision="abc12345")
+    seeded.save(state_path)
+    monkeypatch.setenv("STINT_TOKEN", "tok")
+    rc = main(
+        [
+            "stamp",
+            "--schema",
+            schema,
+            "--state",
+            str(state_path),
+            "--env",
+            "prod",
+            "--url",
+            f"jira_cloud+{STAMP_BASE}",
+            "--auth",
+            "pat",
+            "--migrations-dir",
+            str(mig_dir),
+            "--revision",
+            "no-such-rev",
+        ]
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "no-such-rev" in err
+    loaded = StateFile.load(state_path)
+    assert loaded.revision == "abc12345"
 
 
 def test_stamp_tmp_requires_project_key(tmp_path, monkeypatch):

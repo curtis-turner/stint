@@ -15,8 +15,15 @@ from stint.autogen.loader import load_schema_module
 from stint.autogen.stamp import stamp as run_stamp_alg
 from stint.cli.app import app
 from stint.cli.cmd_reflect import _build_auth
-from stint.cli.env_config import default_state_path, require_resolved_connection, resolve_connection
+from stint.cli.env_config import (
+    DEFAULT_MIGRATIONS_DIR,
+    default_state_path,
+    require_resolved_connection,
+    resolve_connection,
+)
 from stint.engine import create_engine, create_tmp_engine, resolve_dialect_name
+from stint.exceptions import ConfigurationError
+from stint.migrations.loader import load_migrations
 from stint.registry import registry
 from stint.state.file import StateFile
 from stint.state.lock import StateLock
@@ -50,12 +57,19 @@ async def stamp(
     ] = None,
     no_verify_ssl: Annotated[bool, Parameter(negative=())] = False,
     project_key: Annotated[str | None, Parameter(help="Project key for tmp dialect")] = None,
+    migrations_dir: Annotated[
+        str, Parameter(help="Path to the migrations directory (used to validate --revision).")
+    ] = DEFAULT_MIGRATIONS_DIR,
     revision: Annotated[
         str | None,
         Parameter(help="Mark the state file at this revision id (default: leave unchanged)."),
     ] = None,
 ) -> int:
     """Brownfield: populate state by matching schema declarations to existing Jira objects."""
+    if revision:
+        graph = load_migrations(migrations_dir)
+        if revision not in graph.by_revision:
+            raise ConfigurationError(f"stamp --revision {revision!r} is not in the migrations graph")
     state = default_state_path(state, env)
     url, auth, dialect, token_env, user_env, no_verify_ssl = resolve_connection(
         env=env,
