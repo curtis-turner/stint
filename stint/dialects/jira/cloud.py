@@ -3815,6 +3815,19 @@ class JiraCloudDialect(AutomationRuleClient):
                 return str(entry["id"])
         return None
 
+    async def read_project_workflow_scheme_id(self, project_id: str) -> str:
+        """The workflow scheme currently bound to ``project_id``.
+
+        ``GET /workflowscheme/project`` omits projects that sit on Jira's
+        default scheme. Those come back as ``""`` so the caller can fail
+        closed instead of treating the current transitions as empty."""
+        bound = await self._reflect_project_scheme_bindings(
+            f"{self.api_root}/workflowscheme/project",
+            project_ids=[project_id],
+            scheme_key="workflowScheme",
+        )
+        return bound.get(project_id, "")
+
     async def get_workflow_scheme(self, scheme_id: str) -> WorkflowSchemeSnapshot:
         """One workflow scheme (``GET /workflowscheme/{id}``) — the classic
         shape (workflows referenced by name), used to evaluate the

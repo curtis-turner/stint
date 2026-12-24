@@ -3286,10 +3286,21 @@ async def set_project_workflow_scheme(
             f"applying — stint never guesses a mapping."
         )
     if not allow_lockout:
+        current_scheme_id = project.workflow_scheme_id
+        if not current_scheme_id:
+            # Stamped and older state files can omit the bound scheme.
+            # Read it live so the lockout guard still compares transitions.
+            current_scheme_id = await dialect.read_project_workflow_scheme_id(project.id)
+        if not current_scheme_id:
+            raise MigrationError(
+                f"set_project_workflow_scheme: project {project_alias!r} has no recorded "
+                f"workflow scheme, and Jira did not report one. The lockout guard cannot "
+                f"compare transitions. Pass allow_lockout=True to force the switch."
+            )
         await _guard_project_scheme_switch(
             dialect,
             project_id=project.id,
-            current_scheme_id=project.workflow_scheme_id,
+            current_scheme_id=current_scheme_id,
             target_scheme_id=scheme.id,
         )
     task = await dialect.switch_project_workflow_scheme(

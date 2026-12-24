@@ -772,6 +772,15 @@ async def test_permission_workflow_named_and_search_reads(monkeypatch: pytest.Mo
         )
         assert await dialect.find_workflow_scheme_id_by_name("s") == "3"
         assert await dialect.find_workflow_scheme_id_by_name("missing") is None
+        respx.get(f"{ROOT}/workflowscheme/project").mock(
+            return_value=httpx.Response(
+                200,
+                json=_paginated([{"workflowScheme": {"id": 8}, "projectIds": ["100"]}]),
+            )
+        )
+        assert await dialect.read_project_workflow_scheme_id("100") == "8"
+        respx.get(f"{ROOT}/workflowscheme/project").mock(return_value=httpx.Response(200, json=_paginated([])))
+        assert await dialect.read_project_workflow_scheme_id("100") == ""
         respx.get(f"{ROOT}/workflowscheme/3").mock(return_value=httpx.Response(200, json=["nope"]))
         with pytest.raises(ReflectionError):
             await dialect.get_workflow_scheme("3")

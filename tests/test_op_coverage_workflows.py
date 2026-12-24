@@ -514,6 +514,94 @@ async def test_workflow_task_poll_and_scheme_transition_helpers(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_live_scheme_switch_reads_current_scheme_when_state_id_is_empty():
+    engine = _engine()
+    state = StateFile(env="dev", jira_url=BASE)
+    state.projects["p"] = ProjectMapping(id="100", key="P", workflow_scheme_id="")
+    state.workflows["wf"] = WorkflowMapping(id="wf-1", name="New", status_ids={"Done": "2"})
+    state.workflow_schemes["wfs"] = WorkflowSchemeMapping(
+        id="9",
+        default_workflow="wf",
+        workflows={"wf": "wf-1"},
+        issue_type_ids={"bug": "1"},
+        mappings={"bug": "wf"},
+    )
+    dialect = engine.dialect
+    dialect.get_required_scheme_mappings = AsyncMock(return_value={"statusMappingsByIssueTypes": []})
+    dialect.read_project_workflow_scheme_id = AsyncMock(return_value="old")
+    dialect.switch_project_workflow_scheme = AsyncMock(return_value={"status": "COMPLETE"})
+    dialect.my_account_id = AsyncMock(return_value="acct")
+    dialect.user_groups = AsyncMock(return_value=[])
+    dialect.project_role_memberships = AsyncMock(return_value=set())
+    dialect.global_project_role_ids = AsyncMock(return_value={})
+    dialect.my_project_permissions = AsyncMock(return_value={"TRANSITION_ISSUES": False})
+    current = _live_workflow(
+        name="Old",
+        transitions=(TransitionSnapshot(id="1", name="Close", to_status="Done"),),
+    )
+    target = _live_workflow(
+        name="New",
+        transitions=(
+            TransitionSnapshot(
+                id="1",
+                name="Close",
+                to_status="Done",
+                conditions={
+                    "conditions": [
+                        {
+                            "ruleKey": "system:restrict-issue-transition",
+                            "parameters": {"permissionKeys": "TRANSITION_ISSUES", "accountIds": "other"},
+                        }
+                    ]
+                },
+            ),
+        ),
+    )
+
+    async def read(name: str):
+        return current if name == "Old" else target
+
+    dialect.get_workflow_scheme = AsyncMock(
+        side_effect=[
+            type("S", (), {"default_workflow": "Old", "mappings": {}})(),
+            type("S", (), {"default_workflow": "New", "mappings": {}})(),
+        ]
+    )
+    dialect.read_workflow_by_name = AsyncMock(side_effect=read)
+    try:
+        with pytest.raises(MigrationError, match="would take away"):
+            await _run(
+                engine,
+                state,
+                lambda: op.set_project_workflow_scheme(project_alias="p", scheme_alias="wfs", live=True),
+            )
+        dialect.read_project_workflow_scheme_id = AsyncMock(return_value="")
+        with pytest.raises(MigrationError, match="no recorded workflow scheme"):
+            await _run(
+                engine,
+                state,
+                lambda: op.set_project_workflow_scheme(project_alias="p", scheme_alias="wfs", live=True),
+            )
+        dialect.read_project_workflow_scheme_id = AsyncMock(return_value="old")
+        dialect.get_workflow_scheme = AsyncMock(
+            side_effect=[
+                type("S", (), {"default_workflow": "Old", "mappings": {}})(),
+                type("S", (), {"default_workflow": "Old", "mappings": {}})(),
+            ]
+        )
+        dialect.read_workflow_by_name = AsyncMock(return_value=current)
+        await _run(
+            engine,
+            state,
+            lambda: op.set_project_workflow_scheme(project_alias="p", scheme_alias="wfs", live=True),
+        )
+    finally:
+        await engine.close()
+    dialect.switch_project_workflow_scheme.assert_awaited()
+    assert state.projects["p"].workflow_scheme_id == "9"
+
+
+@pytest.mark.asyncio
 async def test_scheme_switch_guard_refuses_lost_transition():
     engine = _engine()
     dialect = engine.dialect
