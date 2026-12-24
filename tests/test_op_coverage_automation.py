@@ -12,7 +12,7 @@ from stint import PATAuth, StateFile, create_engine, op
 from stint.exceptions import ConfigurationError
 from stint.migrations import op as op_mod
 from stint.migrations.context import MigrationContext, reset_context, set_context
-from stint.state.file import AutomationRuleMapping, CustomFieldMapping, ProjectMapping
+from stint.state.file import AutomationRuleMapping, CustomFieldMapping, PendingCreate, ProjectMapping
 
 BASE = "https://jira.example.com"
 
@@ -35,6 +35,9 @@ async def test_create_automation_rule_resume_and_adopt_paths():
     engine = _engine()
     state = StateFile(env="dev", jira_url=BASE)
     state.automation_rules["r"] = AutomationRuleMapping(id="uuid-1", name="R")
+    state.pending_creates["automation_rule:live"] = PendingCreate(
+        kind="automation_rule", alias="live", name="Live", token=""
+    )
     dialect = engine.dialect
     dialect.probe_rule_management = AsyncMock()
     dialect.find_rule_uuid_by_name = AsyncMock(return_value="uuid-live")

@@ -22,10 +22,16 @@ from stint.migrations.exceptions import MigrationError
 from stint.state.file import (
     CustomFieldMapping,
     FieldConfigurationMapping,
+    PendingCreate,
     ProjectMapping,
     ScreenMapping,
     SimpleMapping,
 )
+
+
+def _mark(state: StateFile, kind: str, alias: str, name: str) -> None:
+    state.pending_creates[f"{kind}:{alias}"] = PendingCreate(kind=kind, alias=alias, name=name)
+
 
 BASE = "https://jira.example.com"
 CLOUD_ROOT = f"{BASE}/rest/api/3"
@@ -685,8 +691,8 @@ async def test_create_issuetype_subtask_sends_subtask_type():
 @pytest.mark.asyncio
 @respx.mock
 async def test_create_issuetype_adopts_existing_by_name():
-    """When Jira already has a same-named issue type (e.g. the built-in 'Bug'),
-    create_issuetype adopts its id into state instead of POSTing a 409 (#8)."""
+    """A crash after POST /issuetype and before persist leaves the type live.
+    Re-running adopts that id when the pending marker is already in state."""
     respx.get(f"{CLOUD_ROOT}/issuetype").mock(
         return_value=httpx.Response(
             200,
@@ -698,6 +704,7 @@ async def test_create_issuetype_adopts_existing_by_name():
     )
     create_route = respx.post(f"{CLOUD_ROOT}/issuetype").mock(return_value=httpx.Response(201, json={"id": "nope"}))
     state = StateFile(env="dev", jira_url=BASE)
+    _mark(state, "issuetype", "bug", "Bug")
     engine = _cloud_engine()
     try:
         await _run_in_ctx(
@@ -733,6 +740,7 @@ async def test_create_issuetype_ignores_project_scoped_same_name():
         )
     )
     state = StateFile(env="dev", jira_url=BASE)
+    _mark(state, "issuetype", "bug", "Bug")
     engine = _cloud_engine()
     try:
         await _run_in_ctx(
@@ -1636,7 +1644,8 @@ async def test_create_project_role_records_id_and_sends_no_actors():
 @pytest.mark.asyncio
 @respx.mock
 async def test_create_project_role_adopts_on_conflict():
-    respx.post(f"{CLOUD_ROOT}/role").mock(
+    """A pending marker from a prior create lets resume adopt the live role."""
+    role_post = respx.post(f"{CLOUD_ROOT}/role").mock(
         return_value=httpx.Response(409, json={"errorMessages": ["A project role with that name already exists."]})
     )
     respx.get(f"{CLOUD_ROOT}/role").mock(
@@ -1646,6 +1655,7 @@ async def test_create_project_role_adopts_on_conflict():
         )
     )
     state = StateFile(env="dev", jira_url=BASE)
+    _mark(state, "project_role", "admins", "Administrators")
     engine = _cloud_engine()
     try:
         role_id = await _run_in_ctx(
@@ -1657,6 +1667,7 @@ async def test_create_project_role_adopts_on_conflict():
         await engine.close()
     assert role_id == "10002"
     assert state.project_roles["admins"].id == "10002"
+    assert not role_post.called
 
 
 @pytest.mark.asyncio
@@ -1921,6 +1932,7 @@ async def test_create_project_adopts_live_key_missing_from_state():
     respx.get(f"{CLOUD_ROOT}/project/BUG").mock(return_value=httpx.Response(200, json={"id": "p-1", "key": "BUG"}))
     project_post = respx.post(f"{CLOUD_ROOT}/project")
     state = StateFile(env="dev", jira_url=BASE)
+    _mark(state, "project", "bug_tracker", "Bug Tracker")
     engine = _cloud_engine()
     try:
         await _run_in_ctx(
@@ -1957,6 +1969,7 @@ async def test_create_screen_adopts_existing_name_and_records_tabs():
     respx.get(f"{CLOUD_ROOT}/screens/scr-9/tabs/tab-3/fields").mock(return_value=httpx.Response(200, json=[]))
     create_post = respx.post(f"{CLOUD_ROOT}/screens")
     state = StateFile(env="dev", jira_url=BASE)
+    _mark(state, "screen", "bug_screen", "Bug Screen")
     engine = _cloud_engine()
     try:
         await _run_in_ctx(

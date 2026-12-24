@@ -66,7 +66,7 @@ from stint.schema.automation import (
     substitute_refs,
     unresolved_refs,
 )
-from stint.state.file import AutomationRuleMapping, CustomFieldMapping, ProjectMapping, SimpleMapping
+from stint.state.file import AutomationRuleMapping, CustomFieldMapping, PendingCreate, ProjectMapping, SimpleMapping
 from stint.state.snapshot import (
     AutomationRuleSnapshot,
     PermissionGrantSnapshot,
@@ -1130,6 +1130,9 @@ async def test_create_automation_rule_adopts_name_collision(tmp_path: Any):
     _stub_automation(mock, summaries=[{"uuid": "existing", "name": "TRK: notify owner on close", "state": "ENABLED"}])
     engine = _engine()
     state = _state()
+    state.pending_creates["automation_rule:trk_notify_on_close"] = PendingCreate(
+        kind="automation_rule", alias="trk_notify_on_close", name="TRK: notify owner on close"
+    )
     rule = _rule(tmp_path)
     async with engine:
         await _run_in_ctx(

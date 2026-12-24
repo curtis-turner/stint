@@ -556,14 +556,13 @@ async def test_project_role_issuetype_and_permission_writes():
         await dialect.remove_project_role_actor("10", role_id="5", user="acc")
 
         respx.post(f"{ROOT}/role").mock(return_value=httpx.Response(409, json={"errorMessages": ["exists"]}))
-        respx.get(f"{ROOT}/role").mock(return_value=httpx.Response(200, json=_paginated([{"name": "QA", "id": "8"}])))
-        dialect._global_roles_cache = None
-        assert await dialect.create_project_role(name="QA") == "8"
+        with pytest.raises(TransportError):
+            await dialect.create_project_role(name="QA")
         respx.post(f"{ROOT}/role").mock(
             return_value=httpx.Response(400, json={"errorMessages": ["Name already exists"]})
         )
-        dialect._global_roles_cache = None
-        assert await dialect.create_project_role(name="QA") == "8"
+        with pytest.raises(TransportError):
+            await dialect.create_project_role(name="QA")
         respx.post(f"{ROOT}/role").mock(return_value=httpx.Response(400, json={"errorMessages": ["invalid"]}))
         with pytest.raises(TransportError):
             await dialect.create_project_role(name="QA")

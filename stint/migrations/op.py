@@ -10,6 +10,19 @@ All ops are alias-keyed. The migration body never references a Jira ID
 directly; the op resolves parent aliases against state. This is what makes
 migrations portable across environments (dev's customfield_10042 may be
 prod's customfield_10501; the alias is the same).
+
+Idempotency policy
+------------------
+Creates adopt a live object only when a pending marker for that alias was
+already in state at the start of the call. The marker is written before the
+Jira POST. A first attempt does not adopt a same-named object that was
+already in the tenant; use the matching ``adopt_*`` op or ``stint stamp``.
+A re-run after a crash between POST and persist sees the marker, adopts the
+live object when it is present, and POSTs again when it is not. The marker
+is cleared in the same persist that records the alias mapping.
+
+Deletes treat a Jira 404 as already done and still drop the state mapping.
+An alias already absent from state is a no-op.
 """
 
 from __future__ import annotations
@@ -38,6 +51,7 @@ from stint.state.file import (
     AutomationRuleMapping,
     CustomFieldMapping,
     FieldConfigurationMapping,
+    PendingCreate,
     PermissionSchemeMapping,
     ProjectMapping,
     ScreenMapping,
@@ -78,7 +92,7 @@ async def create_custom_field(
         await _fill_missing_options(ctx, existing.id, existing, options, child_options)
         return existing.id
 
-    adopted = await _adopt_named(ctx, "custom_field", name)
+    adopted = await _resume_named(ctx, "custom_field", alias, name)
     if adopted is not None:
         mapping = CustomFieldMapping(id=adopted, options={})
         reader = getattr(ctx.engine.dialect, "field_option_maps", None)
@@ -87,6 +101,7 @@ async def create_custom_field(
             mapping.options = dict(parents)
             mapping.child_options = {parent: dict(values) for parent, values in children.items()}
         ctx.state.custom_fields[alias] = mapping
+        _clear_pending(ctx.state, "custom_field", alias)
         ctx.persist()
         if description:
             await ctx.engine.dialect.update_custom_field(adopted, description=description)
@@ -106,6 +121,7 @@ async def create_custom_field(
     # parent + already-created options on disk so a re-run gives the
     # alias-already-mapped error instead of silently duplicating the field.
     ctx.state.custom_fields[alias] = CustomFieldMapping(id=field_id, options={})
+    _clear_pending(ctx.state, "custom_field", alias)
     ctx.persist()
     # POST /field does not accept a `description` parameter (only name/type/
     # searcherKey), so Jira creates the field with an empty description even
@@ -271,7 +287,7 @@ async def delete_custom_field(*, alias: str) -> None:
     mapping = ctx.state.custom_fields.get(alias)
     if mapping is None:
         return
-    await ctx.engine.dialect.delete_custom_field(mapping.id)
+    await _delete_tolerate_404(ctx.engine.dialect.delete_custom_field(mapping.id))
     del ctx.state.custom_fields[alias]
     ctx.persist()
 
@@ -285,17 +301,19 @@ async def create_screen(*, alias: str, name: str, description: str = "") -> str:
     existing = _existing_id_or_none(ctx.state.screens, alias)
     if existing is not None:
         return existing
-    adopted = await _adopt_named(ctx, "screen", name)
+    adopted = await _resume_named(ctx, "screen", alias, name)
     if adopted is not None:
         tab_ids: dict[str, str] = {}
         reader = getattr(ctx.engine.dialect, "screen_tab_ids", None)
         if reader is not None:
             tab_ids = dict(await reader(adopted))
         ctx.state.screens[alias] = ScreenMapping(id=adopted, tab_ids=tab_ids)
+        _clear_pending(ctx.state, "screen", alias)
         ctx.persist()
         return adopted
     screen_id = await ctx.engine.dialect.create_screen(name=name, description=description)
     ctx.state.screens[alias] = ScreenMapping(id=screen_id, tab_ids={})
+    _clear_pending(ctx.state, "screen", alias)
     ctx.persist()
     return screen_id
 
@@ -306,7 +324,7 @@ async def delete_screen(*, alias: str) -> None:
     mapping = ctx.state.screens.get(alias)
     if mapping is None:
         return
-    await ctx.engine.dialect.delete_screen(mapping.id)
+    await _delete_tolerate_404(ctx.engine.dialect.delete_screen(mapping.id))
     del ctx.state.screens[alias]
     ctx.persist()
 
@@ -393,9 +411,10 @@ async def create_screen_scheme(
             ctx.state.screens,
         )
         resolved[screen_op] = screen.id
-    adopted = await _adopt_named(ctx, "screen_scheme", name)
+    adopted = await _resume_named(ctx, "screen_scheme", alias, name)
     if adopted is not None:
         ctx.state.screen_schemes[alias] = SimpleMapping(id=adopted)
+        _clear_pending(ctx.state, "screen_scheme", alias)
         ctx.persist()
         return adopted
     scheme_id = await ctx.engine.dialect.create_screen_scheme(
@@ -404,6 +423,7 @@ async def create_screen_scheme(
         screens=resolved,
     )
     ctx.state.screen_schemes[alias] = SimpleMapping(id=scheme_id)
+    _clear_pending(ctx.state, "screen_scheme", alias)
     ctx.persist()
     return scheme_id
 
@@ -414,7 +434,7 @@ async def delete_screen_scheme(*, alias: str) -> None:
     mapping = ctx.state.screen_schemes.get(alias)
     if mapping is None:
         return
-    await ctx.engine.dialect.delete_screen_scheme(mapping.id)
+    await _delete_tolerate_404(ctx.engine.dialect.delete_screen_scheme(mapping.id))
     del ctx.state.screen_schemes[alias]
     ctx.persist()
 
@@ -474,9 +494,10 @@ async def create_issuetype_screen_scheme(
         scheme_table=ctx.state.screen_schemes,
         scheme_key="screenSchemeId",
     )
-    adopted = await _adopt_named(ctx, "issuetype_screen_scheme", name)
+    adopted = await _resume_named(ctx, "issuetype_screen_scheme", alias, name)
     if adopted is not None:
         ctx.state.issuetype_screen_schemes[alias] = SimpleMapping(id=adopted)
+        _clear_pending(ctx.state, "issuetype_screen_scheme", alias)
         ctx.persist()
         return adopted
     scheme_id = await ctx.engine.dialect.create_issuetype_screen_scheme(
@@ -485,6 +506,7 @@ async def create_issuetype_screen_scheme(
         mappings=resolved,
     )
     ctx.state.issuetype_screen_schemes[alias] = SimpleMapping(id=scheme_id)
+    _clear_pending(ctx.state, "issuetype_screen_scheme", alias)
     ctx.persist()
     return scheme_id
 
@@ -495,7 +517,7 @@ async def delete_issuetype_screen_scheme(*, alias: str) -> None:
     mapping = ctx.state.issuetype_screen_schemes.get(alias)
     if mapping is None:
         return
-    await ctx.engine.dialect.delete_issuetype_screen_scheme(mapping.id)
+    await _delete_tolerate_404(ctx.engine.dialect.delete_issuetype_screen_scheme(mapping.id))
     del ctx.state.issuetype_screen_schemes[alias]
     ctx.persist()
 
@@ -548,9 +570,10 @@ async def create_field_configuration(
     existing = _existing_id_or_none(ctx.state.field_configurations, alias)
     if existing is not None:
         return existing
-    adopted = await _adopt_named(ctx, "field_configuration", name)
+    adopted = await _resume_named(ctx, "field_configuration", alias, name)
     if adopted is not None:
         ctx.state.field_configurations[alias] = FieldConfigurationMapping(id=adopted)
+        _clear_pending(ctx.state, "field_configuration", alias)
         ctx.persist()
         return adopted
     fc_id = await ctx.engine.dialect.create_field_configuration(
@@ -558,6 +581,7 @@ async def create_field_configuration(
         description=description,
     )
     ctx.state.field_configurations[alias] = FieldConfigurationMapping(id=fc_id)
+    _clear_pending(ctx.state, "field_configuration", alias)
     ctx.persist()
     return fc_id
 
@@ -568,7 +592,7 @@ async def delete_field_configuration(*, alias: str) -> None:
     mapping = ctx.state.field_configurations.get(alias)
     if mapping is None:
         return
-    await ctx.engine.dialect.delete_field_configuration(mapping.id)
+    await _delete_tolerate_404(ctx.engine.dialect.delete_field_configuration(mapping.id))
     del ctx.state.field_configurations[alias]
     ctx.persist()
 
@@ -699,9 +723,10 @@ async def create_field_configuration_scheme(
         scheme_table=ctx.state.field_configurations,
         scheme_key="fieldConfigurationId",
     )
-    adopted = await _adopt_named(ctx, "field_configuration_scheme", name)
+    adopted = await _resume_named(ctx, "field_configuration_scheme", alias, name)
     if adopted is not None:
         ctx.state.field_configuration_schemes[alias] = SimpleMapping(id=adopted)
+        _clear_pending(ctx.state, "field_configuration_scheme", alias)
         ctx.persist()
         await ctx.engine.dialect.set_field_configuration_scheme_mappings(adopted, mappings=resolved)
         return adopted
@@ -712,6 +737,7 @@ async def create_field_configuration_scheme(
     # Persist the FCS id before the mappings PUT so a network failure on the
     # PUT doesn't leak an untracked FCS into Jira.
     ctx.state.field_configuration_schemes[alias] = SimpleMapping(id=scheme_id)
+    _clear_pending(ctx.state, "field_configuration_scheme", alias)
     ctx.persist()
     await ctx.engine.dialect.set_field_configuration_scheme_mappings(
         scheme_id,
@@ -726,7 +752,7 @@ async def delete_field_configuration_scheme(*, alias: str) -> None:
     mapping = ctx.state.field_configuration_schemes.get(alias)
     if mapping is None:
         return
-    await ctx.engine.dialect.delete_field_configuration_scheme(mapping.id)
+    await _delete_tolerate_404(ctx.engine.dialect.delete_field_configuration_scheme(mapping.id))
     del ctx.state.field_configuration_schemes[alias]
     ctx.persist()
 
@@ -780,20 +806,24 @@ async def create_issuetype(
     existing = _existing_id_or_none(ctx.state.issuetypes, alias)
     if existing is not None:
         return existing
-    # Every Jira tenant ships built-in issue types (Bug, Task, Story, ...) and
-    # enforces globally-unique names, so POSTing a duplicate 409s. Adopt the
-    # existing type by name into state instead of recreating it (#8).
-    adopted = await ctx.engine.dialect.find_issuetype_id_by_name(name)
-    if adopted is not None:
-        ctx.state.issuetypes[alias] = SimpleMapping(id=adopted)
-        ctx.persist()
-        return adopted
+    # Built-in types (Bug, Task, ...) are adopted by stamp or adopt, not by a
+    # first create. A pending marker means a prior create already POSTed.
+    if _pending_marker(ctx.state, "issuetype", alias) is not None:
+        adopted = await ctx.engine.dialect.find_issuetype_id_by_name(name)
+        if adopted is not None:
+            ctx.state.issuetypes[alias] = SimpleMapping(id=adopted)
+            _clear_pending(ctx.state, "issuetype", alias)
+            ctx.persist()
+            return adopted
+    else:
+        _write_pending(ctx.state, ctx.persist, "issuetype", alias, name)
     it_id = await ctx.engine.dialect.create_issuetype(
         name=name,
         description=description,
         subtask=subtask,
     )
     ctx.state.issuetypes[alias] = SimpleMapping(id=it_id)
+    _clear_pending(ctx.state, "issuetype", alias)
     ctx.persist()
     return it_id
 
@@ -804,7 +834,7 @@ async def delete_issuetype(*, alias: str) -> None:
     mapping = ctx.state.issuetypes.get(alias)
     if mapping is None:
         return
-    await ctx.engine.dialect.delete_issuetype(mapping.id)
+    await _delete_tolerate_404(ctx.engine.dialect.delete_issuetype(mapping.id))
     del ctx.state.issuetypes[alias]
     ctx.persist()
 
@@ -896,10 +926,14 @@ async def create_project(
             f"e.g. '{_default_cmp_template_key}')."
         )
     resolved_lead = await ctx.engine.dialect.resolve_lead(lead)
-    # A crash between POST /project and persist leaves the project in Jira
-    # and absent from state. Project keys are unique, so adopt that project
-    # instead of POSTing the same key again.
-    proj_id = await _existing_project_id(ctx, key)
+    # Adopt by key only when a pending marker was already present: a crash
+    # between POST /project and persist leaves the key in Jira and the alias
+    # absent from state. A first attempt POSTs even if that key is live.
+    proj_id: str | None = None
+    if _pending_marker(ctx.state, "project", alias) is not None:
+        proj_id = await _existing_project_id(ctx, key)
+    else:
+        _write_pending(ctx.state, ctx.persist, "project", alias, name, token=key)
     if proj_id is None:
         proj_id = await ctx.engine.dialect.create_project(
             key=key,
@@ -914,6 +948,7 @@ async def create_project(
     # Persist before the lead-role add. If that add fails, the resume path
     # above sees the alias and re-applies the role.
     ctx.state.projects[alias] = ProjectMapping(id=proj_id, style=style, key=key)
+    _clear_pending(ctx.state, "project", alias)
     ctx.persist()
     if lead_role:
         await _add_lead_to_role(ctx, proj_id, lead_role, resolved_lead)
@@ -950,17 +985,28 @@ async def _add_lead_to_role(ctx: Any, project_id: str, role_name: str, account_i
 async def create_project_role(*, alias: str, name: str, description: str = "") -> str:
     """Create a tenant-global role with no default actors.
 
-    Idempotent. If the alias is already in state, return that id. If the
-    name already exists (seeded roles, or a 409 from a race), adopt it
-    instead of failing. Membership is not set here.
+    Idempotent. If the alias is already in state, return that id. A live
+    same-named role is adopted only when a pending marker was already
+    present. Seeded roles such as Administrators are recorded with
+    ``adopt_project_role``. Membership is not set here.
     """
     ctx = get_context()
     _require_alias(alias, "create_project_role")
     existing = _existing_id_or_none(ctx.state.project_roles, alias)
     if existing is not None:
         return existing
+    if _pending_marker(ctx.state, "project_role", alias) is not None:
+        adopted = await _live_role_id(ctx, name)
+        if adopted is not None:
+            ctx.state.project_roles[alias] = SimpleMapping(id=adopted)
+            _clear_pending(ctx.state, "project_role", alias)
+            ctx.persist()
+            return adopted
+    else:
+        _write_pending(ctx.state, ctx.persist, "project_role", alias, name)
     role_id = await ctx.engine.dialect.create_project_role(name=name, description=description)
     ctx.state.project_roles[alias] = SimpleMapping(id=role_id)
+    _clear_pending(ctx.state, "project_role", alias)
     ctx.persist()
     return role_id
 
@@ -1161,7 +1207,7 @@ async def delete_project(*, alias: str, key: str) -> None:
     mapping = ctx.state.projects.get(alias)
     if mapping is None:
         return
-    await ctx.engine.dialect.delete_project(project_id=mapping.id, project_key=key)
+    await _delete_tolerate_404(ctx.engine.dialect.delete_project(project_id=mapping.id, project_key=key))
     del ctx.state.projects[alias]
     ctx.persist()
 
@@ -1252,9 +1298,10 @@ async def create_issuetype_scheme(
         m = _require_existing("create_issuetype_scheme", it_alias, ctx.state.issuetypes)
         issuetype_ids.append(m.id)
     default_id = ctx.state.issuetypes[default_issuetype].id
-    adopted = await _adopt_named(ctx, "issuetype_scheme", name)
+    adopted = await _resume_named(ctx, "issuetype_scheme", alias, name)
     if adopted is not None:
         ctx.state.issuetype_schemes[alias] = SimpleMapping(id=adopted)
+        _clear_pending(ctx.state, "issuetype_scheme", alias)
         ctx.persist()
         return adopted
     scheme_id = await ctx.engine.dialect.create_issuetype_scheme(
@@ -1264,6 +1311,7 @@ async def create_issuetype_scheme(
         default_issuetype_id=default_id,
     )
     ctx.state.issuetype_schemes[alias] = SimpleMapping(id=scheme_id)
+    _clear_pending(ctx.state, "issuetype_scheme", alias)
     ctx.persist()
     return scheme_id
 
@@ -1326,7 +1374,7 @@ async def delete_issuetype_scheme(*, alias: str) -> None:
     mapping = ctx.state.issuetype_schemes.get(alias)
     if mapping is None:
         return
-    await ctx.engine.dialect.delete_issuetype_scheme(mapping.id)
+    await _delete_tolerate_404(ctx.engine.dialect.delete_issuetype_scheme(mapping.id))
     del ctx.state.issuetype_schemes[alias]
     ctx.persist()
 
@@ -1406,10 +1454,11 @@ async def create_issue_security_scheme(
                     is_default=bool(entry.get("is_default", False)),
                 )
         return existing
-    adopted = await _adopt_named(ctx, "security_scheme", name)
+    adopted = await _resume_named(ctx, "security_scheme", alias, name)
     if adopted is not None:
         mapping = SecuritySchemeMapping(id=adopted)
         ctx.state.security_schemes[alias] = mapping
+        _clear_pending(ctx.state, "security_scheme", alias)
         ctx.persist()
         await _capture_level_ids(ctx, alias, mapping, {e.get("alias", ""): e for e in levels or []})
         declared = {entry["alias"]: entry for entry in levels or []}
@@ -1440,6 +1489,7 @@ async def create_issue_security_scheme(
     )
     mapping = SecuritySchemeMapping(id=scheme_id)
     ctx.state.security_schemes[alias] = mapping
+    _clear_pending(ctx.state, "security_scheme", alias)
     ctx.persist()
     await _capture_level_ids(ctx, alias, mapping, {e.get("alias", ""): e for e in levels or []})
     return scheme_id
@@ -1976,7 +2026,7 @@ async def delete_issue_security_scheme(*, alias: str) -> None:
     mapping = ctx.state.security_schemes.get(alias)
     if mapping is None:
         return
-    await ctx.engine.dialect.delete_issue_security_scheme(mapping.id)
+    await _delete_tolerate_404(ctx.engine.dialect.delete_issue_security_scheme(mapping.id))
     del ctx.state.security_schemes[alias]
     ctx.persist()
 
@@ -2061,10 +2111,11 @@ async def create_permission_scheme(
     if existing is not None:
         await _fill_missing_grants(ctx, alias, grants or [])
         return existing
-    adopted = await _adopt_named(ctx, "permission_scheme", name)
+    adopted = await _resume_named(ctx, "permission_scheme", alias, name)
     if adopted is not None:
         mapping = PermissionSchemeMapping(id=adopted)
         ctx.state.permission_schemes[alias] = mapping
+        _clear_pending(ctx.state, "permission_scheme", alias)
         ctx.persist()
         await _capture_grant_state(ctx, alias, mapping, [])
         await _fill_missing_grants(ctx, alias, grants or [])
@@ -2098,6 +2149,7 @@ async def create_permission_scheme(
     )
     mapping = PermissionSchemeMapping(id=scheme_id)
     ctx.state.permission_schemes[alias] = mapping
+    _clear_pending(ctx.state, "permission_scheme", alias)
     ctx.persist()
     await _capture_grant_state(ctx, alias, mapping, resolved)
     return scheme_id
@@ -2284,7 +2336,7 @@ async def delete_permission_scheme(*, alias: str) -> None:
     mapping = ctx.state.permission_schemes.get(alias)
     if mapping is None:
         return
-    await ctx.engine.dialect.delete_permission_scheme(mapping.id)
+    await _delete_tolerate_404(ctx.engine.dialect.delete_permission_scheme(mapping.id))
     del ctx.state.permission_schemes[alias]
     ctx.persist()
 
@@ -2375,17 +2427,93 @@ def _existing_id_or_none(table: Mapping[str, Any], alias: str) -> str | None:
     return mapping.id if mapping is not None else None
 
 
+def _pending_key(kind: str, alias: str) -> str:
+    return f"{kind}:{alias}"
+
+
+def _pending_marker(state: Any, kind: str, alias: str) -> PendingCreate | None:
+    """Marker already in state at the start of this create, else None."""
+    return state.pending_creates.get(_pending_key(kind, alias))
+
+
+def _write_pending(state: Any, persist: Any, kind: str, alias: str, name: str, token: str = "") -> PendingCreate:
+    """Record the create attempt before the Jira POST."""
+    key = _pending_key(kind, alias)
+    marker = state.pending_creates.get(key)
+    if marker is None:
+        marker = PendingCreate(kind=kind, alias=alias, name=name, token=token)
+        state.pending_creates[key] = marker
+        persist()
+        return marker
+    if token and marker.token != token:
+        marker.token = token
+        persist()
+    return marker
+
+
+def _clear_pending(state: Any, kind: str, alias: str) -> None:
+    state.pending_creates.pop(_pending_key(kind, alias), None)
+
+
+async def _delete_tolerate_404(delete_call: Any) -> None:
+    """Run a dialect delete. A 404 means the object is already gone."""
+    try:
+        await delete_call
+    except NotFoundError:
+        return
+
+
+async def _resume_automation_uuid(dialect: Any, marker: PendingCreate, name: str) -> str | None:
+    """Live rule uuid for a pending create, preferring the minted token."""
+    if marker.token:
+        getter = getattr(dialect, "get_rule", None)
+        if getter is not None:
+            try:
+                await getter(marker.token)
+            except NotFoundError:
+                pass
+            else:
+                return marker.token
+    finder = getattr(dialect, "find_rule_uuid_by_name", None)
+    if finder is None:
+        return None
+    found = await finder(name)
+    return str(found) if found else None
+
+
 async def _adopt_named(ctx: MigrationContext, kind: str, name: str) -> str | None:
     """Live id for ``name`` when the dialect can look it up, else None.
 
-    A create that reached Jira and crashed before persist leaves the object
-    live and the alias absent from state. Re-running adopts that object
-    instead of creating a duplicate.
+    Callers adopt only when a pending marker for this create was already
+    in state. A first attempt must not bind a pre-existing same-named object.
     """
     finder = getattr(ctx.engine.dialect, "find_named_id", None)
     if finder is None:
         return None
     found = await finder(kind, name)
+    return str(found) if found else None
+
+
+async def _resume_named(ctx: MigrationContext, kind: str, alias: str, name: str) -> str | None:
+    """Adopt by name only when a pending marker was already present.
+
+    A first attempt writes the marker and returns None so the caller POSTs.
+    A resume looks up the live name and returns that id when Jira has it.
+    """
+    if _pending_marker(ctx.state, kind, alias) is not None:
+        return await _adopt_named(ctx, kind, name)
+    _write_pending(ctx.state, ctx.persist, kind, alias, name)
+    return None
+
+
+async def _live_role_id(ctx: MigrationContext, name: str) -> str | None:
+    getter = getattr(ctx.engine.dialect, "get_global_role_id", None)
+    if getter is None:
+        return None
+    try:
+        found = await getter(name)
+    except ConfigurationError:
+        return None
     return str(found) if found else None
 
 
@@ -2752,22 +2880,25 @@ async def create_workflow(
     if existing is not None:
         return existing
     dialect = ctx.engine.dialect
-    live = await dialect.read_workflow_by_name(name)
-    if live is not None:
-        # A crash after POST and before persist leaves the workflow in Jira.
-        # Adopt it so the same migration can resume. A name that already
-        # existed before this create is the same live object.
-        status_ids = {s.name: s.id for s in live.statuses if s.id}
-        _record_workflow_mapping(
-            ctx,
-            alias,
-            workflow_id=live.id,
-            name=live.name,
-            version_id=live.version_id,
-            version_number=live.version_number,
-            status_ids=status_ids,
-        )
-        return live.id
+    if _pending_marker(ctx.state, "workflow", alias) is not None:
+        live = await dialect.read_workflow_by_name(name)
+        if live is not None:
+            # A crash after POST and before persist leaves the workflow in Jira.
+            # Adopt it so the same migration can resume.
+            status_ids = {s.name: s.id for s in live.statuses if s.id}
+            _clear_pending(ctx.state, "workflow", alias)
+            _record_workflow_mapping(
+                ctx,
+                alias,
+                workflow_id=live.id,
+                name=live.name,
+                version_id=live.version_id,
+                version_number=live.version_number,
+                status_ids=status_ids,
+            )
+            return live.id
+    else:
+        _write_pending(ctx.state, ctx.persist, "workflow", alias, name)
     statuses = list(statuses)
     transitions = list(transitions)
     resolved_restrict: dict[str, dict[str, Any] | None] = {}
@@ -2795,6 +2926,7 @@ async def create_workflow(
         ),
     }
     response = await dialect.create_workflows(statuses=status_payload, workflows=[workflow_payload])
+    _clear_pending(ctx.state, "workflow", alias)
     workflow_id = _mapping_from_response(ctx, alias, response, name_hint=name)
     _reference_resolution_updates(ctx, alias, status_ids, response)
     return workflow_id
@@ -3041,14 +3173,17 @@ async def create_workflow_scheme(
     if existing is not None:
         return existing
     dialect = ctx.engine.dialect
-    adopted = await dialect.find_workflow_scheme_id_by_name(name)
-    if adopted is not None:
-        # The live scheme may predate this create, or the POST may have
-        # landed and persist failed. Record what Jira actually has.
-        live = await dialect.get_workflow_scheme(adopted)
-        live_mappings, live_default = _scheme_aliases_from_live(ctx, live)
-        _record_workflow_scheme_mapping(ctx, alias, adopted, live_mappings, default_workflow=live_default)
-        return adopted
+    if _pending_marker(ctx.state, "workflow_scheme", alias) is not None:
+        adopted = await dialect.find_workflow_scheme_id_by_name(name)
+        if adopted is not None:
+            # The POST landed and persist failed. Record what Jira actually has.
+            live = await dialect.get_workflow_scheme(adopted)
+            live_mappings, live_default = _scheme_aliases_from_live(ctx, live)
+            _clear_pending(ctx.state, "workflow_scheme", alias)
+            _record_workflow_scheme_mapping(ctx, alias, adopted, live_mappings, default_workflow=live_default)
+            return adopted
+    else:
+        _write_pending(ctx.state, ctx.persist, "workflow_scheme", alias, name)
     issue_type_mappings = {
         _require_existing("create_workflow_scheme", m["issuetype"], ctx.state.issuetypes).id: (
             _require_existing("create_workflow_scheme", m["workflow"], ctx.state.workflows).name
@@ -3062,6 +3197,7 @@ async def create_workflow_scheme(
         default_workflow=default_workflow_name,
         issue_type_mappings=issue_type_mappings,
     )
+    _clear_pending(ctx.state, "workflow_scheme", alias)
     _record_workflow_scheme_mapping(ctx, alias, scheme_id, mappings, default_workflow=default_workflow)
     return scheme_id
 
@@ -3485,13 +3621,15 @@ async def _automation_create_core(
     if existing is not None:
         return existing
     await dialect.probe_rule_management()
-    live_uuid = await dialect.find_rule_uuid_by_name(name)
-    if live_uuid is not None:
-        # Same resume case as the other creates: the rule exists in Jira and
-        # the alias is absent from state.
-        state.automation_rules[alias] = AutomationRuleMapping(id=live_uuid, name=name)
-        persist()
-        return live_uuid
+    marker = _pending_marker(state, "automation_rule", alias)
+    if marker is not None:
+        live_uuid = await _resume_automation_uuid(dialect, marker, name)
+        if live_uuid is not None:
+            # The POST landed and persist failed. Record the live rule.
+            state.automation_rules[alias] = AutomationRuleMapping(id=live_uuid, name=name)
+            _clear_pending(state, "automation_rule", alias)
+            persist()
+            return live_uuid
     # Callers may pass generators. Materialize once so the guard check,
     # scope resolution, and state record all see the same projects and refs.
     scope_projects = tuple(scope_projects)
@@ -3514,9 +3652,17 @@ async def _automation_create_core(
     rule_payload = substitute_refs(json.loads(json.dumps(dict(payload))), resolved)
     _check_unresolved(alias, rule_payload)
     scope_apis = await _scope_apis_for_keys(dialect, state, persist, scope_projects, op_name="create_automation_rule")
+    if marker is not None:
+        rule_uuid_for_create = marker.token or mint_rule_uuid()
+        if not marker.token:
+            marker.token = rule_uuid_for_create
+            persist()
+    else:
+        rule_uuid_for_create = mint_rule_uuid()
+        _write_pending(state, persist, "automation_rule", alias, name, token=rule_uuid_for_create)
     rule_payload = complete_rule_payload(
         rule_payload,
-        uuid=mint_rule_uuid(),
+        uuid=rule_uuid_for_create,
         name=name,
         description=description,
         state="ENABLED" if enabled else "DISABLED",
@@ -3533,6 +3679,7 @@ async def _automation_create_core(
         refs=dict(resolved_by_ref(refs, resolved)),
         allow_lockout=allow_lockout if is_guard else False,
     )
+    _clear_pending(state, "automation_rule", alias)
     persist()
     return rule_uuid
 
