@@ -210,6 +210,35 @@ async def test_add_screen_tab_field_sends_jira_system_field_wire_id():
 
 
 @pytest.mark.asyncio
+@respx.mock
+async def test_add_screen_tab_field_falls_back_to_first_stamped_tab():
+    """A stamped screen records Jira's tab name. Autogenerate still names
+    the implicit ``Fields`` tab, so apply must add onto the first recorded
+    tab when ``Fields`` is absent."""
+    route = respx.post(
+        f"{CLOUD_ROOT}/screens/scr-1/tabs/tab-7/fields",
+        json__eq={"fieldId": "customfield_10042"},
+    ).mock(return_value=httpx.Response(204))
+    state = StateFile(env="dev", jira_url=BASE)
+    state.screens["bug_screen"] = ScreenMapping(id="scr-1", tab_ids={"Field Tab": "tab-7"})
+    state.custom_fields["bug_severity"] = CustomFieldMapping(id="customfield_10042")
+    engine = _cloud_engine()
+    try:
+        await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.add_screen_tab_field(
+                screen_alias="bug_screen",
+                tab_name="Fields",
+                field_alias="bug_severity",
+            ),
+        )
+    finally:
+        await engine.close()
+    assert route.called
+
+
+@pytest.mark.asyncio
 async def test_add_screen_tab_field_rejects_unknown_tab():
     state = StateFile(env="dev", jira_url=BASE)
     state.screens["bug_screen"] = ScreenMapping(id="scr-1")
