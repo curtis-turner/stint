@@ -449,6 +449,9 @@ async def test_project_role_and_actor_error_paths():
     engine.dialect.update_project_role = AsyncMock()
     engine.dialect.resolve_user = AsyncMock(return_value="acc-1")
     engine.dialect.resolve_project_role_id = AsyncMock(return_value="10")
+    engine.dialect.get_project_role_actors = AsyncMock(
+        return_value=(type("A", (), {"type": "group", "parameter": "devs"})(),)
+    )
     engine.dialect.add_project_role_actors = AsyncMock()
     try:
         assert await _run(engine, state, lambda: op.create_project_role(alias="r", name="R")) == "10"
@@ -558,7 +561,10 @@ async def test_update_project_and_security_level_errors():
             )
         with pytest.raises(ConfigurationError, match="no tracked level"):
             await _run(engine, state, lambda: op.set_default_issue_security_level(scheme_alias="sec", level_alias="x"))
-        # idempotent member already recorded
+        # idempotent member already recorded and still live
+        engine.dialect.get_issue_security_level_members = AsyncMock(
+            return_value=[type("M", (), {"type": "group", "parameter": "g"})()]
+        )
         state.security_schemes["sec"].member_values["pub"] = ["g"]
         assert (
             await _run(

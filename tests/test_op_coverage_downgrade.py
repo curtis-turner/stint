@@ -179,6 +179,9 @@ async def test_security_member_add_parameterless_and_resolved_resume():
         id="sc", level_ids={"lv": "1"}, member_values={"lv": ["reporter"]}
     )
     engine.dialect.resolve_security_level_member = AsyncMock(return_value="")
+    engine.dialect.get_issue_security_level_members = AsyncMock(
+        return_value=[SecurityLevelMemberSnapshot(type="reporter", id="m-r", name="", parameter="")]
+    )
     try:
         value = await _run(
             engine,
@@ -193,6 +196,9 @@ async def test_security_member_add_parameterless_and_resolved_resume():
         )
         state.security_schemes["sec"].member_values["lv"] = ["acct-1"]
         engine.dialect.resolve_security_level_member = AsyncMock(return_value="acct-1")
+        engine.dialect.get_issue_security_level_members = AsyncMock(
+            return_value=[SecurityLevelMemberSnapshot(type="user", id="m-u", name="", parameter="acct-1")]
+        )
         resumed = await _run(
             engine,
             state,
@@ -335,6 +341,20 @@ async def test_permission_scheme_copy_from_and_grant_bookkeeping():
         )
         dialect.add_permission_grant = AsyncMock(return_value="")
         dialect.resolve_permission_holder = AsyncMock(return_value="admins")
+        dialect.get_permission_scheme = AsyncMock(
+            return_value=PermissionSchemeSnapshot(
+                id="ps-new",
+                name="Perm",
+                grants=(
+                    PermissionGrantSnapshot(
+                        id="g-browse",
+                        permission="BROWSE_PROJECTS",
+                        holder_type="group",
+                        holder_parameter="admins",
+                    ),
+                ),
+            )
+        )
         await _run(
             engine,
             state,

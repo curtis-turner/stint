@@ -1430,6 +1430,15 @@ async def test_add_issue_security_level_member_email_rerun_is_idempotent():
         )
     )
     put = respx.put(f"{CLOUD_ROOT}/issuesecurityschemes/sc-9/level/10022/member").mock(return_value=httpx.Response(204))
+    respx.get(f"{CLOUD_ROOT}/issuesecurityschemes/level/member").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "isLast": True,
+                "values": [{"id": "m-1", "holder": {"type": "user", "parameter": "5b10ac8b86e24b0016d46e0f"}}],
+            },
+        )
+    )
     state = StateFile(env="dev", jira_url=BASE)
     from stint.state.file import SecuritySchemeMapping
 

@@ -1068,9 +1068,17 @@ async def add_project_role_actor(
         )
     parameter = await ctx.engine.dialect.resolve_user(actor_value) if actor_type == "user" else actor_value
     recorded = project.role_actors.setdefault(role_name, [])
-    if any(m.get("type") == actor_type and m.get("parameter") == parameter for m in recorded):
-        return  # idempotent re-run
     role_id = await ctx.engine.dialect.resolve_project_role_id(project.id, role_name)
+    recorded_now = any(m.get("type") == actor_type and m.get("parameter") == parameter for m in recorded)
+    if recorded_now:
+        live = await ctx.engine.dialect.get_project_role_actors(project.id, role_id)
+        if any(actor.type == actor_type and actor.parameter == parameter for actor in live):
+            return  # recorded and still present in Jira
+        project.role_actors[role_name] = [
+            m for m in recorded if not (m.get("type") == actor_type and m.get("parameter") == parameter)
+        ]
+        recorded = project.role_actors[role_name]
+        ctx.persist()
     if actor_type == "user":
         await ctx.engine.dialect.add_project_role_actors(project.id, role_id=role_id, users=[parameter])
     else:
@@ -1555,8 +1563,6 @@ async def add_issue_security_level_member(
     ctx = get_context()
     mapping = _require_existing("add_issue_security_level_member", scheme_alias, ctx.state.security_schemes)
     members = mapping.member_values.setdefault(level_alias, [])
-    if member_value in members:
-        return member_value  # idempotent re-run with the resolved value
     level_id = mapping.level_ids.get(level_alias)
     if level_id is None:
         raise ConfigurationError(
@@ -1571,19 +1577,53 @@ async def add_issue_security_level_member(
         member_type=member_type,
         member_value=member_value,
     )
-    if parameter in members:
-        return parameter  # idempotent re-run with the declared value
-    if not parameter and member_type in members:
-        return parameter  # parameterless holder already recorded under its type
+    recorded_token = parameter or member_type
+    recorded_now = member_value in members or parameter in members or recorded_token in members
+    if recorded_now:
+        if await _security_member_is_live(
+            ctx.engine.dialect,
+            scheme_id=mapping.id,
+            level_id=level_id,
+            member_type=member_type,
+            parameter=parameter,
+        ):
+            return parameter
+        stale = {token for token in (member_value, parameter, recorded_token) if token}
+        mapping.member_values[level_alias] = [token for token in members if token not in stale]
+        members = mapping.member_values[level_alias]
+        ctx.persist()
     await ctx.engine.dialect.add_issue_security_level_member(
         scheme_id=mapping.id,
         level_id=level_id,
         member_type=member_type,
         member_id_or_name=parameter,
     )
-    members.append(parameter or member_type)
+    members.append(recorded_token)
     ctx.persist()
     return parameter
+
+
+async def _security_member_is_live(
+    dialect: Any,
+    *,
+    scheme_id: str,
+    level_id: str,
+    member_type: str,
+    parameter: str,
+) -> bool:
+    from stint.schema.security import canonical_security_member_type
+
+    want_type = (canonical_security_member_type(member_type) or member_type).lower()
+    live = await dialect.get_issue_security_level_members(scheme_id, level_id)
+    for member in live:
+        live_type = (canonical_security_member_type(member.type) or member.type).lower()
+        if live_type != want_type:
+            continue
+        if (member.parameter or "") == (parameter or ""):
+            return True
+        if not parameter:
+            return True
+    return False
 
 
 async def update_issue_security_level(
@@ -2202,16 +2242,11 @@ async def _capture_grant_state(
 
 
 async def _fill_missing_grants(ctx: Any, alias: str, grants: Iterable[Mapping[str, Any]]) -> None:
-    """Resume path: add declared grants that state has no record of."""
-    mapping = ctx.state.permission_schemes[alias]
-    recorded = {(g["permission"], g["type"], g["parameter"]) for g in mapping.grants}
+    """Resume path: add declared grants that are missing from Jira."""
     for entry in grants or []:
         holder_type = str(entry.get("holder_type", ""))
         holder_parameter = str(entry.get("holder_parameter", ""))
-        parameter = await _resolve_permission_holder(ctx.engine.dialect, holder_type, holder_parameter, project_id=None)
         permission = str(entry.get("permission", ""))
-        if (permission, holder_type, parameter) in recorded:
-            continue
         await add_permission_grant(
             scheme_alias=alias,
             permission=permission,
@@ -2258,7 +2293,21 @@ async def add_permission_grant(
     parameter = await _resolve_permission_holder(ctx.engine.dialect, holder_type, holder_parameter, project_id=None)
     recorded = {(g["permission"], g["type"], g["parameter"]) for g in mapping.grants}
     if (permission, holder_type, parameter) in recorded:
-        return parameter  # idempotent re-run
+        if await _permission_grant_is_live(
+            ctx.engine.dialect,
+            scheme_id=mapping.id,
+            permission=permission,
+            holder_type=holder_type,
+            parameter=parameter,
+        ):
+            return parameter  # recorded and still present in Jira
+        mapping.grants = [
+            g
+            for g in mapping.grants
+            if not (g["permission"] == permission and g["type"] == holder_type and g["parameter"] == parameter)
+        ]
+        mapping.grant_ids.pop(PermissionSchemeMapping.grant_key(permission, holder_type, parameter), None)
+        ctx.persist()
     # No lockout guard on adds: adding a grant can only widen access.
     grant_id = await ctx.engine.dialect.add_permission_grant(
         mapping.id,
@@ -2271,6 +2320,23 @@ async def add_permission_grant(
     mapping.grants.append({"permission": permission, "type": holder_type, "parameter": parameter})
     ctx.persist()
     return parameter
+
+
+async def _permission_grant_is_live(
+    dialect: Any,
+    *,
+    scheme_id: str,
+    permission: str,
+    holder_type: str,
+    parameter: str,
+) -> bool:
+    scheme = await dialect.get_permission_scheme(scheme_id)
+    return any(
+        grant.permission == permission
+        and grant.holder_type.casefold() == holder_type.casefold()
+        and grant.holder_parameter == parameter
+        for grant in scheme.grants
+    )
 
 
 async def remove_permission_grant(

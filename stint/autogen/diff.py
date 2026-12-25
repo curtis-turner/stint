@@ -1552,7 +1552,6 @@ def _diff_security_schemes(
                 level_name=found.name,
                 declared=level.members,
                 live=found.members,
-                recorded=set(mapping.member_values.get(level.alias, [])),
                 allow_delete=allow_delete,
                 member_params=member_params,
                 snapshot=snapshot,
@@ -1659,7 +1658,6 @@ def _diff_security_level_members(
     level_name: str,
     declared: Any,
     live: Any,
-    recorded: set[str],
     allow_delete: bool,
     member_params: dict[str, str] | None,
     snapshot: Snapshot,
@@ -1668,9 +1666,8 @@ def _diff_security_level_members(
 
     Comparison is on ``(type, parameter)``, the pair Jira's "already exists"
     dedupe keys on. A parameter-only match lets a ``projectRoles`` member
-    mask a declared user. Recorded ``member_values`` skip re-adds of a
-    member the op already sent (email → accountId), even when reflection
-    has not caught up.
+    mask a declared user. Presence is decided from the live level, not from
+    ``member_values`` recorded in state.
     """
     from stint.schema.security import canonical_security_member_type
 
@@ -1687,11 +1684,6 @@ def _diff_security_level_members(
             )
         else:
             declared_keys.add((canonical.lower(), parameter))
-        # Idempotency anchor: state stores the resolved parameter (or the
-        # canonical type name for parameterless holders).
-        recorded_token = parameter or canonical
-        if member.value in recorded or parameter in recorded or recorded_token in recorded:
-            continue
         live_keys = {(m.parameter, (canonical_security_member_type(m.type) or m.type).lower()) for m in live}
         if (parameter, canonical.lower()) in live_keys or (member.value, canonical.lower()) in live_keys:
             continue
@@ -1818,7 +1810,6 @@ def _diff_permission_schemes(
         if name_change is not None or desc_change is not None:
             r.changes.append(UpdatePermissionScheme(alias=alias, name=name_change, description=desc_change))
         actual_grants = {(g.permission, g.holder_type.casefold(), g.holder_parameter): g for g in actual.grants}
-        recorded = {(g["permission"], g["type"].casefold(), g["parameter"]) for g in mapping.grants}
         declared_resolved: set[tuple[str, str, str]] = set()
         unresolved_role_permissions: set[str] = set()
         for grant in want.grants:
@@ -1836,8 +1827,6 @@ def _diff_permission_schemes(
             else:
                 declared_resolved.add((grant.permission, grant.holder_type.casefold(), resolved))
                 if (grant.permission, grant.holder_type.casefold(), resolved) in actual_grants:
-                    continue
-                if (grant.permission, grant.holder_type.casefold(), resolved) in recorded:
                     continue
             r.changes.append(
                 AddPermissionGrant(

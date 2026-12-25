@@ -1342,7 +1342,17 @@ def test_diff_remaining_in_sync_and_partial_branches():
                 levels=[SecurityLevelSnapshot(id="lv-1", name="Public")],
             )
         },
-        permission_schemes={"ps-1": PermissionSchemeSnapshot(id="ps-1", name="Perm", grants=())},
+        permission_schemes={
+            "ps-1": PermissionSchemeSnapshot(
+                id="ps-1",
+                name="Perm",
+                grants=(
+                    PermissionGrantSnapshot(
+                        id="g1", permission="BROWSE_PROJECTS", holder_type="group", holder_parameter="ops"
+                    ),
+                ),
+            )
+        },
         workflows={
             "WF": WorkflowSnapshot(
                 id="wf-1",
