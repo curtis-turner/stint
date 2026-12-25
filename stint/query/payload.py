@@ -19,7 +19,7 @@ Per-field-type rules:
   - ProjectPicker: ``{"key": "KEY"}``
   - Number:        bare number
   - Date:          ``"YYYY-MM-DD"``
-  - DateTime:      ``"YYYY-MM-DDTHH:MM:SS+00:00"``
+  - DateTime:      ``"YYYY-MM-DDTHH:MM:SS.sss+0000"`` (UTC)
   - System fields (summary, reporter, assignee, priority, description,
     environment, duedate, parent): per-attr
 
@@ -36,7 +36,7 @@ from inserts (Jira sets it from the caller identity; see the insert builder).
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
 from stint.exceptions import ConfigurationError
@@ -294,6 +294,20 @@ def build_update_payload(
 
 
 # ── Internal: per-type emission ──────────────────────────────────────
+def _jira_datetime(value: datetime) -> str:
+    """Jira Cloud datetime wire format: UTC with milliseconds and ``+0000``.
+
+    Naive values are treated as UTC. Aware values convert to UTC so the
+    stored instant does not depend on the caller's offset notation.
+    """
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    else:
+        value = value.astimezone(UTC)
+    millis = value.microsecond // 1000
+    return f"{value.strftime('%Y-%m-%dT%H:%M:%S')}.{millis:03d}+0000"
+
+
 def _emit_custom_field(field_type: type[_FieldType], value: Any) -> Any:
     if value is None:
         # Null clears the field server-side; never wrap None in a shape
@@ -352,7 +366,7 @@ def _emit_custom_field(field_type: type[_FieldType], value: Any) -> Any:
         return str(value)
     if field_type is DateTimeField:
         if isinstance(value, datetime):
-            return value.isoformat()
+            return _jira_datetime(value)
         return str(value)
     if field_type is NumberField:
         return value
@@ -428,8 +442,11 @@ def _emit_system_field(attr_name: str, value: Any) -> tuple[str, Any]:
         if isinstance(value, (list, tuple)):
             return wire, [{"name": str(v)} for v in value]
         return wire, [{"name": str(value)}]
+    if attr_name == "duedate" and isinstance(value, datetime):
+        # duedate is a date field; a timestamp 400s.
+        return wire, value.date().isoformat()
     if isinstance(value, datetime):
-        return wire, value.isoformat()
+        return wire, _jira_datetime(value)
     if isinstance(value, date):
         return wire, value.isoformat()
     return wire, value

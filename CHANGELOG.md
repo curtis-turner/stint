@@ -14,6 +14,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Datetime values compile to Jira's `yyyy/MM/dd HH:mm` JQL form. DateTime writes convert to UTC and emit `YYYY-MM-DDTHH:MM:SS.sss+0000`. A datetime `duedate` is sent as `YYYY-MM-DD`.
 - Ordering comparisons and text `contains()` reject `None` instead of emitting `created > EMPTY` or `summary ~ EMPTY`. `field == None` still compiles to `is EMPTY`, including on text fields.
 - `Select.where`, `limit`, and `order_by` return a new query. Branching from one base `select()` no longer mutates the shared original.
 - Hydration skips a null or missing system field and keeps the model default, the same as a null custom field. A Jira `components: null` no longer crashes on a `list[str]` attribute.

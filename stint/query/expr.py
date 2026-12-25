@@ -9,6 +9,7 @@ custom-field aliases to ids).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
 from stint.exceptions import ConfigurationError
@@ -37,6 +38,12 @@ def _quote(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return str(value)
+    # JQL date literals: yyyy/MM/dd[ HH:mm]. Python's str(datetime) includes
+    # seconds and a timezone offset, which Jira rejects.
+    if isinstance(value, datetime):
+        return '"' + value.strftime("%Y/%m/%d %H:%M") + '"'
+    if isinstance(value, date):
+        return '"' + value.isoformat() + '"'
     s = str(value)
     s = s.replace("\\", "\\\\").replace('"', '\\"')
     # JQL string literals want explicit escape sequences; raw control

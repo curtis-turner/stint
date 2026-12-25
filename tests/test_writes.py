@@ -11,6 +11,7 @@ import examples.adf.schema as p
 from stint import (
     AsyncSession,
     CustomField,
+    DateTimeField,
     IssueType,
     PartialCommitError,
     PATAuth,
@@ -514,6 +515,62 @@ def _workitem_state() -> StateFile:
     state = _platform_state()
     state.issuetypes["workitem"] = SimpleMapping(id="10012")
     return state
+
+
+def test_insert_payload_sends_duedate_datetime_as_date():
+    """Jira's duedate is a date. A datetime value must emit YYYY-MM-DD,
+    not an ISO timestamp.
+    """
+    from datetime import UTC, datetime
+
+    import examples.company_managed.platform_schema as p
+
+    class WorkItem(p.IssueType):
+        __alias__ = "workitem"
+        summary: str
+        duedate: datetime | None = None
+
+    state = _workitem_state()
+    item = WorkItem(summary="x", duedate=datetime(2026, 12, 1, 15, 30, tzinfo=UTC))
+    body = build_insert_payload(item, state, project_key="SEC")
+    assert body["fields"]["duedate"] == "2026-12-01"
+
+
+def test_datetime_writes_are_utc_normalized_jira_format():
+    """DateTime writes must be timezone-aware Jira wire format:
+    ``YYYY-MM-DDTHH:MM:SS.sss+0000``. Naive values are treated as UTC;
+    aware non-UTC values convert to UTC.
+    """
+    from datetime import UTC, datetime, timedelta, timezone
+
+    import examples.company_managed.platform_schema as p
+
+    due_cf = CustomField(alias="due_at", name="Due At", type=DateTimeField)
+
+    class Timed(p.IssueType):
+        __alias__ = "timed"
+        summary: str
+        due_at: Annotated[datetime | None, due_cf] = None
+
+    state = _platform_state()
+    state.custom_fields["due_at"] = CustomFieldMapping(id="customfield_10050")
+    state.issuetypes["timed"] = SimpleMapping(id="10013")
+
+    utc = Timed(summary="x", due_at=datetime(2026, 1, 2, 3, 4, 5, 123000, tzinfo=UTC))
+    assert build_insert_payload(utc, state, project_key="SEC")["fields"]["customfield_10050"] == (
+        "2026-01-02T03:04:05.123+0000"
+    )
+
+    naive = Timed(summary="x", due_at=datetime(2026, 1, 2, 3, 4, 5))
+    assert build_insert_payload(naive, state, project_key="SEC")["fields"]["customfield_10050"] == (
+        "2026-01-02T03:04:05.000+0000"
+    )
+
+    pacific = timezone(timedelta(hours=-8))
+    local = Timed(summary="x", due_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=pacific))
+    assert build_insert_payload(local, state, project_key="SEC")["fields"]["customfield_10050"] == (
+        "2026-01-02T11:04:05.000+0000"
+    )
 
 
 def test_insert_payload_sends_duedate_isoformat():
