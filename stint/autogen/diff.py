@@ -2139,9 +2139,12 @@ def _diff_workflows(
             )
             continue
         mapping = state.workflows[alias]
-        actual = snapshot.workflows.get(want.name) or next(
-            (w for w in snapshot.workflows.values() if w.id == mapping.id), None
-        )
+        # A managed workflow is the recorded id. Looking up by the declared
+        # name first misses a rename, and can bind a different workflow that
+        # now occupies the old name.
+        actual = next((w for w in snapshot.workflows.values() if w.id == mapping.id), None)
+        if actual is None:
+            actual = snapshot.workflows.get(want.name)
         if actual is None:
             r.warnings.append(
                 f"workflow {alias!r}: state references id {mapping.id!r} but no workflow "
@@ -2149,6 +2152,12 @@ def _diff_workflows(
             )
             continue
         needs_update = False
+        if actual.name != want.name:
+            # POST /workflows/update has no name field, so a rename cannot
+            # ride an UpdateWorkflow. Report it; content drift still updates.
+            r.warnings.append(
+                f"workflow {alias!r}: name is {actual.name!r} in Jira but the schema declares {want.name!r}"
+            )
         actual_status_names = {s.name for s in actual.statuses}
         declared_status_names = {s.name for s in want.statuses}
         if not declared_status_names <= actual_status_names:

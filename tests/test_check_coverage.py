@@ -1215,6 +1215,137 @@ async def test_workflows_early_returns_and_drift():
     await _check_workflows(dialect, WfProject, state, snap, report)
 
 
+def _matching_plat_workflow(*, name: str = "Plat WF", close_to: str = "Done", close_from: tuple[str, ...] = ("Open",)):
+    return WorkflowSnapshot(
+        id="wf-1",
+        name=name,
+        statuses=(
+            WorkflowStatusSnapshot(id="1", name="Open", category="new"),
+            WorkflowStatusSnapshot(id="2", name="Done", category="done"),
+        ),
+        transitions=(
+            TransitionSnapshot(id="t0", name="Create", to_status="Open", is_initial=True),
+            TransitionSnapshot(id="t1", name="Close", from_statuses=close_from, to_status=close_to),
+        ),
+        status_properties={"Done": {"jira.issue.editable": "false"}},
+    )
+
+
+def _plat_check_state() -> StateFile:
+    state = _state()
+    state.workflow_schemes["plat_ws"] = WorkflowSchemeMapping(id="ws-1", default_workflow="plat_wf")
+    state.workflows["plat_wf"] = WorkflowMapping(id="wf-1", name="Plat WF")
+    return state
+
+
+def _plat_check_snap(live: WorkflowSnapshot) -> Snapshot:
+    snap = _snap(workflow_scheme_id="ws-1")
+    snap.workflow_schemes["ws-1"] = WorkflowSchemeSnapshot(id="ws-1", name="WS", default_workflow=live.name)
+    snap.workflows[live.name] = live
+    return snap
+
+
+@pytest.mark.asyncio
+async def test_check_reports_workflow_rename():
+    _open_s, _wf, scheme = _wf_objects()
+
+    class WfProject(Project):
+        __key__ = "CHKCV"
+        __issuetypes__ = [Bug]
+        __workflow_scheme__ = scheme
+
+    dialect = _Dialect()
+    live = _matching_plat_workflow(name="Renamed Plat WF")
+    report = CheckReport(project="CHKCV")
+    await _check_workflows(dialect, WfProject, _plat_check_state(), _plat_check_snap(live), report)
+    assert any("workflow 'plat_wf'" in e and "Renamed Plat WF" in e and "Plat WF" in e for e in report.errors)
+
+
+@pytest.mark.asyncio
+async def test_check_reports_transition_target_and_source_drift():
+    open_s = Status(name="Open", category="new")
+    done_s = Status(name="Done", category="done")
+    wf = Workflow(
+        alias="plat_wf",
+        name="Plat WF",
+        statuses=[open_s, done_s],
+        initial=open_s,
+        transitions=[Transition(name="Close", from_=["Open"], to="Done")],
+    )
+    scheme = WorkflowScheme(alias="plat_ws", name="Plat WS", default=wf)
+
+    class WfProject(Project):
+        __key__ = "CHKCV"
+        __issuetypes__ = [Bug]
+        __workflow_scheme__ = scheme
+
+    dialect = _Dialect()
+    report = CheckReport(project="CHKCV")
+    await _check_workflows(
+        dialect,
+        WfProject,
+        _plat_check_state(),
+        _plat_check_snap(_matching_plat_workflow(close_to="Open")),
+        report,
+    )
+    assert any("Close" in e and "Open" in e and "Done" in e for e in report.errors)
+
+    report = CheckReport(project="CHKCV")
+    await _check_workflows(
+        dialect,
+        WfProject,
+        _plat_check_state(),
+        _plat_check_snap(_matching_plat_workflow(close_from=("Done",))),
+        report,
+    )
+    assert any("Close" in e and "Done" in e and "Open" in e for e in report.errors)
+
+    report = CheckReport(project="CHKCV")
+    await _check_workflows(
+        dialect,
+        WfProject,
+        _plat_check_state(),
+        _plat_check_snap(_matching_plat_workflow()),
+        report,
+    )
+    assert not any("goes to" in e or "starts from" in e or "name is" in e for e in report.errors)
+
+    _open_s, status_wf, status_scheme = _wf_objects()
+
+    class StatusWfProject(Project):
+        __key__ = "CHKCV"
+        __issuetypes__ = [Bug]
+        __workflow_scheme__ = status_scheme
+
+    report = CheckReport(project="CHKCV")
+    await _check_workflows(
+        dialect,
+        StatusWfProject,
+        _plat_check_state(),
+        _plat_check_snap(_matching_plat_workflow()),
+        report,
+    )
+    assert not any("goes to" in e or "starts from" in e for e in report.errors)
+
+
+@pytest.mark.asyncio
+async def test_check_finds_workflow_by_name_when_recorded_id_is_gone():
+    _open_s, _wf, scheme = _wf_objects()
+
+    class WfProject(Project):
+        __key__ = "CHKCV"
+        __issuetypes__ = [Bug]
+        __workflow_scheme__ = scheme
+
+    dialect = _Dialect()
+    state = _plat_check_state()
+    state.workflows["plat_wf"] = WorkflowMapping(id="wf-missing", name="Plat WF")
+    live = _matching_plat_workflow()
+    report = CheckReport(project="CHKCV")
+    await _check_workflows(dialect, WfProject, state, _plat_check_snap(live), report)
+    assert not any("no workflow named" in e for e in report.errors)
+
+
 @pytest.mark.asyncio
 async def test_workflow_lockout_error_when_restrict_strands_the_account():
     _open_s, _wf, scheme = _wf_objects()
