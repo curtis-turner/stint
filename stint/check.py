@@ -130,7 +130,7 @@ async def check_project(engine: Engine, project_cls: type[Project], state: State
     await _check_screen_lock_coverage(dialect, project_cls, state, snapshot, report)
     await _check_guards(dialect, project_cls, state, snapshot, report)
     await _check_workflows(dialect, project_cls, state, snapshot, report)
-    _report_schema_drift(project_cls, snapshot, state, report)
+    await _report_schema_drift(dialect, project_cls, snapshot, state, report)
     return report
 
 
@@ -1193,13 +1193,91 @@ async def _createmeta_fields(dialect: Any, project_key: str) -> dict[str, set[st
     return out
 
 
-def _report_schema_drift(project_cls: type[Project], snapshot: Any, state: StateFile, report: CheckReport) -> None:
+_DELETE_REGISTRY_TABLE = {
+    "DeleteCustomField": "custom_fields",
+    "DeleteIssueType": "issuetypes",
+    "DeleteScreen": "screens",
+    "DeleteScreenScheme": "screen_schemes",
+    "DeleteFieldConfiguration": "field_configurations",
+    "DeleteIssueTypeScheme": "issuetype_schemes",
+    "DeleteIssueTypeScreenScheme": "issuetype_screen_schemes",
+    "DeleteFieldConfigurationScheme": "field_configuration_schemes",
+    "DeleteIssueSecurityScheme": "security_schemes",
+    "DeletePermissionScheme": "permission_schemes",
+    "DeleteWorkflow": "workflows",
+    "DeleteWorkflowScheme": "workflow_schemes",
+    "DeleteAutomationRule": "automation_rules",
+    "DeleteProject": "projects",
+}
+
+
+async def _resolve_member_params(dialect: Any, desired: Any) -> dict[str, str]:
+    """Resolve declared user emails the same way ``revision --autogenerate`` does."""
+    resolved: dict[str, str] = {}
+    resolve_user = getattr(dialect, "resolve_user", None)
+    resolve_member = getattr(dialect, "resolve_security_level_member", None)
+    for scheme in desired.security_schemes.values():
+        for level in scheme.levels:
+            for member in level.members:
+                if member.type != "user" or "@" not in member.value or member.value in resolved:
+                    continue
+                if resolve_member is not None:
+                    resolved[member.value] = await resolve_member(member_type="user", member_value=member.value)
+                elif resolve_user is not None:
+                    resolved[member.value] = await resolve_user(member.value)
+    if resolve_user is None:
+        return resolved
+    for project in desired.projects.values():
+        for role in project.roles:
+            for actor_type, actor_value in role.actors:
+                if actor_type != "user" or "@" not in actor_value or actor_value in resolved:
+                    continue
+                resolved[actor_value] = await resolve_user(actor_value)
+    for scheme in desired.permission_schemes.values():
+        for grant in scheme.grants:
+            if grant.holder_type != "user" or "@" not in grant.holder_parameter or grant.holder_parameter in resolved:
+                continue
+            resolved[grant.holder_parameter] = await resolve_user(grant.holder_parameter)
+    for rule in desired.automation_rules.values():
+        declared_users: list[str] = []
+        if rule.actor and "@" in rule.actor:
+            declared_users.append(rule.actor)
+        for _name, kind, declared in rule.refs:
+            if kind == "user" and "@" in declared:
+                declared_users.append(declared)
+        for email in declared_users:
+            if email not in resolved:
+                resolved[email] = await resolve_user(email)
+    return resolved
+
+
+def _foreign_delete(change: Any, desired: Any) -> bool:
+    """True when allow_delete would drop an object that another schema module still declares."""
+    table = _DELETE_REGISTRY_TABLE.get(type(change).__name__)
+    alias = getattr(change, "alias", None)
+    if table is None or not alias:
+        return False
+    from stint.registry import registry
+
+    registered = getattr(registry, table)
+    desired_table = getattr(desired, table)
+    return alias in registered and alias not in desired_table
+
+
+async def _report_schema_drift(
+    dialect: Any,
+    project_cls: type[Project],
+    snapshot: Any,
+    state: StateFile,
+    report: CheckReport,
+) -> None:
     """Surface the same declared-vs-live drift ``revision --autogenerate`` sees.
 
     Check's own comparisons cover the insert path. The diff covers the rest
-    of the schema: screens, schemes, workflows, and rules. A pending change
-    is an error, because the tenant does not match the declaration. Diff
-    warnings stay warnings.
+    of the schema: screens, schemes, workflows, rules, bindings, and roles.
+    ``allow_delete=True`` so destructive drift revision would emit is an
+    error here too. A pending change is an error, because the tenant does
+    not match the declaration. Diff warnings stay warnings.
     """
     from dataclasses import fields, is_dataclass
 
@@ -1216,9 +1294,19 @@ def _report_schema_drift(project_cls: type[Project], snapshot: Any, state: State
     if not registered:
         return
     module = getattr(project_cls, "_declared_module", None) or project_cls.__module__
-    result = diff(desired=build_desired_snapshot(project_module=module), snapshot=snapshot, state=state)
+    desired = build_desired_snapshot(project_module=module)
+    member_params = await _resolve_member_params(dialect, desired)
+    result = diff(
+        desired=desired,
+        snapshot=snapshot,
+        state=state,
+        allow_delete=True,
+        member_params=member_params,
+    )
     seen = set(report.errors) | set(report.warnings)
     for change in result.changes:
+        if _foreign_delete(change, desired):
+            continue
         label = type(change).__name__
         alias = getattr(change, "alias", None) or getattr(change, "scheme_alias", None) or ""
         detail = ""

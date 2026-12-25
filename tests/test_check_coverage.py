@@ -27,9 +27,11 @@ from stint.check import (
     _createmeta_fields,
     _declared_restrict_parameters,
     _declared_workflow,
+    _foreign_delete,
     _guard_field_refs,
     _live_edit_screen_fields,
     _report_schema_drift,
+    _resolve_member_params,
     _role_named,
     check_project,
 )
@@ -1404,7 +1406,8 @@ async def test_workflow_lockout_error_when_restrict_strands_the_account():
 
 
 # ── schema drift reporting ───────────────────────────────────────────
-def test_schema_drift_formats_changes_and_filters_warnings(monkeypatch):
+@pytest.mark.asyncio
+async def test_schema_drift_formats_changes_and_filters_warnings(monkeypatch):
     from stint.autogen.diff import Change, CreateCustomField, DiffResult, SetProjectPermissionScheme
 
     registry.register_issuetype(Bug)
@@ -1416,7 +1419,7 @@ def test_schema_drift_formats_changes_and_filters_warnings(monkeypatch):
 
     registry.projects["OTHER"] = Other  # ty: ignore[invalid-assignment]
     report = CheckReport(project="CHKCV")
-    _report_schema_drift(Platform, _snap(), _state(), report)
+    await _report_schema_drift(_Dialect(), Platform, _snap(), _state(), report)
 
     report = CheckReport(project="GONE")
 
@@ -1424,11 +1427,11 @@ def test_schema_drift_formats_changes_and_filters_warnings(monkeypatch):
         __key__ = "GONE"
         __issuetypes__ = [Bug]
 
-    _report_schema_drift(Gone, _snap(), _state(), report)  # not registered
+    await _report_schema_drift(_Dialect(), Gone, _snap(), _state(), report)  # not registered
 
     dup = CreateCustomField(alias="chk_cov_severity", name="Bug Severity", type_id="t", description="", options=())
 
-    def fake_diff(*, desired, snapshot, state):
+    def fake_diff(*, desired, snapshot, state, allow_delete=False, member_params=None):
         return DiffResult(
             changes=[
                 dup,
@@ -1447,12 +1450,172 @@ def test_schema_drift_formats_changes_and_filters_warnings(monkeypatch):
     monkeypatch.setattr("stint.autogen.diff.diff", fake_diff)
     report = CheckReport(project="CHKCV")
     report.warnings.append("schema drift: screen 's': state references id '1' but it's not present in Jira")
-    _report_schema_drift(Platform, _snap(), _state(), report)
+    await _report_schema_drift(_Dialect(), Platform, _snap(), _state(), report)
     report = CheckReport(project="CHKCV")
-    _report_schema_drift(Platform, _snap(), _state(), report)
+    await _report_schema_drift(_Dialect(), Platform, _snap(), _state(), report)
     assert any("not present in Jira" in w for w in report.warnings)
     assert any("CreateCustomField chk_cov_severity" in e for e in report.errors)
     assert any("SetProjectPermissionScheme plat_perms" in e for e in report.errors)
     assert any(e == "schema drift: Change" for e in report.errors)
     assert any(e == "schema drift: SimpleNamespace" for e in report.errors)
     assert not any("orphan" in w for w in report.warnings)
+
+
+@pytest.mark.asyncio
+async def test_check_resolves_every_declared_user_email_and_skips_foreign_deletes():
+    from stint.autogen.desired import (
+        DesiredAutomationRule,
+        DesiredPermissionGrant,
+        DesiredPermissionScheme,
+        DesiredProject,
+        DesiredRoleActors,
+        DesiredSecurityLevel,
+        DesiredSecurityLevelMember,
+        DesiredSecurityScheme,
+        DesiredSnapshot,
+    )
+    from stint.autogen.diff import CreateCustomField, DeleteScreen
+    from stint.schema.screen import Screen
+
+    desired = DesiredSnapshot(
+        security_schemes={
+            "sec": DesiredSecurityScheme(
+                alias="sec",
+                name="Sec",
+                description="",
+                levels=(
+                    DesiredSecurityLevel(
+                        alias="pub",
+                        name="Public",
+                        description="",
+                        is_default=True,
+                        members=(
+                            DesiredSecurityLevelMember(type="group", value="jira-users"),
+                            DesiredSecurityLevelMember(type="user", value="svc@example.com"),
+                            DesiredSecurityLevelMember(type="user", value="svc@example.com"),
+                            DesiredSecurityLevelMember(type="user", value="acct-already"),
+                        ),
+                    ),
+                ),
+                default_level="pub",
+                project="CHKCV",
+            )
+        },
+        projects={
+            "CHKCV": DesiredProject(
+                alias="CHKCV",
+                key="CHKCV",
+                name="Platform",
+                project_type_key="software",
+                lead="",
+                description="",
+                style="company-managed",
+                issuetype_scheme=None,
+                issuetype_screen_scheme=None,
+                field_configuration_scheme=None,
+                security_scheme="sec",
+                roles=(
+                    DesiredRoleActors(
+                        role_name="Administrators",
+                        actors=(("group", "jira-admins"), ("user", "svc@example.com"), ("user", "lead@example.com")),
+                    ),
+                ),
+            )
+        },
+        permission_schemes={
+            "perms": DesiredPermissionScheme(
+                alias="perms",
+                name="Perms",
+                description="",
+                copy_from=None,
+                project="CHKCV",
+                grants=(
+                    DesiredPermissionGrant(
+                        permission="BROWSE_PROJECTS", holder_type="group", holder_parameter="jira-users"
+                    ),
+                    DesiredPermissionGrant(
+                        permission="BROWSE_PROJECTS", holder_type="user", holder_parameter="svc@example.com"
+                    ),
+                    DesiredPermissionGrant(
+                        permission="ADMINISTER_PROJECTS", holder_type="user", holder_parameter="grant@example.com"
+                    ),
+                ),
+            )
+        },
+        automation_rules={
+            "rule": DesiredAutomationRule(
+                alias="rule",
+                name="Rule",
+                description="",
+                payload={},
+                refs=(("owner", "user", "rule@example.com"), ("group", "group", "jira-users")),
+                actor="actor@example.com",
+            ),
+            "plain": DesiredAutomationRule(
+                alias="plain", name="Plain", description="", payload={}, actor="svc@example.com"
+            ),
+            "no_actor": DesiredAutomationRule(alias="no_actor", name="No Actor", description="", payload={}),
+        },
+    )
+
+    class _Resolve:
+        async def resolve_user(self, value: str) -> str:
+            return {
+                "svc@example.com": "acct-svc",
+                "lead@example.com": "acct-lead",
+                "grant@example.com": "acct-grant",
+                "rule@example.com": "acct-rule",
+                "actor@example.com": "acct-actor",
+            }.get(value, value)
+
+        async def resolve_security_level_member(self, *, member_type: str, member_value: str) -> str:
+            return await self.resolve_user(member_value)
+
+    dialect = _Resolve()
+    resolved = await _resolve_member_params(dialect, desired)
+    assert resolved["svc@example.com"] == "acct-svc"
+    assert resolved["lead@example.com"] == "acct-lead"
+    assert resolved["grant@example.com"] == "acct-grant"
+    assert resolved["rule@example.com"] == "acct-rule"
+    assert resolved["actor@example.com"] == "acct-actor"
+
+    class _UserOnly:
+        async def resolve_user(self, value: str) -> str:
+            return f"id:{value}"
+
+    fallback = await _resolve_member_params(_UserOnly(), desired)
+    assert fallback["svc@example.com"] == "id:svc@example.com"
+
+    class _NoResolve:
+        pass
+
+    assert await _resolve_member_params(_NoResolve(), desired) == {}
+
+    kept = Screen(alias="kept_screen", name="Kept", fields=["Summary"])
+    kept._declared_module = "other.schema"
+    empty = DesiredSnapshot()
+    assert (
+        _foreign_delete(CreateCustomField(alias="x", name="X", type_id="t", description="", options=()), empty) is False
+    )
+    assert _foreign_delete(DeleteScreen(alias=""), empty) is False
+    assert _foreign_delete(DeleteScreen(alias="kept_screen"), empty) is True
+    assert _foreign_delete(DeleteScreen(alias="gone_screen"), empty) is False
+
+    registry.register_issuetype(Bug)
+    registry.register_project(Platform)
+    registry.register_custom_field(severity_field)
+
+    def fake_diff(*, desired, snapshot, state, allow_delete=False, member_params=None):
+        from stint.autogen.diff import DiffResult
+
+        return DiffResult(changes=[DeleteScreen(alias="kept_screen"), DeleteScreen(alias="gone_screen")])
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr("stint.autogen.diff.diff", fake_diff)
+    try:
+        report = CheckReport(project="CHKCV")
+        await _report_schema_drift(dialect, Platform, _snap(), _state(), report)
+        assert not any("kept_screen" in e for e in report.errors)
+        assert any("gone_screen" in e for e in report.errors)
+    finally:
+        monkeypatch.undo()
