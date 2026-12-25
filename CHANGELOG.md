@@ -14,6 +14,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `Select.where`, `limit`, and `order_by` return a new query. Branching from one base `select()` no longer mutates the shared original.
 - Hydration skips a null or missing system field and keeps the model default, the same as a null custom field. A Jira `components: null` no longer crashes on a `list[str]` attribute.
 - `stint check` reports the same `diff(..., allow_delete=True)` revision uses, including scheme bindings, workflow-scheme mappings, screen membership, project name, non-guard rules, `Role` drift, and destructive removals. Declared user emails are resolved before that diff, so an in-sync membership is not reported as a phantom add.
 - Permission scheme create and stamp record `copy_from`. Dropping `copy_from` from the schema no longer plans removal of every inherited grant. `stint validate` treats a `Role` declaration as a known project role for grants, workflow restricts, and guard allow-lists.
