@@ -14,6 +14,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Diff and check follow a managed workflow by its recorded id and report a live name that no longer matches the declaration. Check also compares each declared transition's from- and to-statuses, not only its name.
 - Autogenerate renames a project role before grants and actors that use the new name. Apply no longer looks up the new name while Jira still has the old one.
 - Diff, check, and apply match project role names without regard to case through one casefolded index. A declared `administrators` now matches live `Administrators` for restrict holders, automation refs, and guard writers.
 - Autogenerate and apply treat a recorded security member, permission grant, or role actor as present only when Jira still has it. A stale state record is dropped and the missing holder is added again.

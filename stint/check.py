@@ -687,9 +687,9 @@ async def _check_workflows(
         wf_state = state.workflows.get(wf_alias)
         if wf_state is None:
             continue
-        live = snapshot.workflows.get(wf_state.name)
+        live = next((w for w in snapshot.workflows.values() if w.id == wf_state.id), None)
         if live is None:
-            live = next((w for w in snapshot.workflows.values() if w.id == wf_state.id), None)
+            live = snapshot.workflows.get(wf_state.name)
         if live is None:
             report.errors.append(
                 f"workflow {wf_alias!r}: state references id {wf_state.id!r} but no workflow "
@@ -699,6 +699,11 @@ async def _check_workflows(
         project_cls_workflow = _declared_workflow(project_cls, wf_alias)
         if project_cls_workflow is None:
             continue
+        declared_name = getattr(project_cls_workflow, "name", None) or wf_state.name
+        if live.name != declared_name:
+            report.errors.append(
+                f"workflow {wf_alias!r}: name is {live.name!r} in Jira but the schema declares {declared_name!r}"
+            )
         declared_status_names = {s.name for s in project_cls_workflow.statuses}
         live_status_names = {s.name for s in live.statuses}
         for missing in sorted(declared_status_names - live_status_names):
@@ -741,6 +746,21 @@ async def _check_workflows(
                 f"workflow {wf_alias!r}: transition {name!r} is on the live workflow but not declared "
                 f"(preserved unmanaged; validators/postfunctions ride along)"
             )
+        for name in sorted(set(declared_transitions) & set(live_transitions)):
+            declared_t = declared_transitions[name]
+            live_t = live_transitions[name]
+            declared_to = getattr(declared_t.to, "name", None) or str(declared_t.to)
+            if live_t.to_status != declared_to:
+                report.errors.append(
+                    f"workflow {wf_alias!r}: transition {name!r} goes to {live_t.to_status!r} in Jira "
+                    f"but the schema declares {declared_to!r}"
+                )
+            declared_from = {getattr(status, "name", None) or str(status) for status in declared_t.from_}
+            if declared_from != set(live_t.from_statuses):
+                report.errors.append(
+                    f"workflow {wf_alias!r}: transition {name!r} starts from {sorted(live_t.from_statuses)} "
+                    f"in Jira but the schema declares {sorted(declared_from)}"
+                )
 
     # Transition lockout evaluation (read-only): declared restrict vs live
     # restrict for every workflow the scheme references. Same evaluator the
@@ -761,8 +781,8 @@ async def _check_workflows(
         declared = _declared_workflow(project_cls, wf_alias)
         if wf_state is None or declared is None:
             continue
-        live = snapshot.workflows.get(wf_state.name) or next(
-            (w for w in snapshot.workflows.values() if w.id == wf_state.id), None
+        live = next((w for w in snapshot.workflows.values() if w.id == wf_state.id), None) or snapshot.workflows.get(
+            wf_state.name
         )
         if live is None:
             continue

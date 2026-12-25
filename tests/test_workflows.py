@@ -470,6 +470,78 @@ def test_diff_role_restrict_matches_case_insensitive_role_name():
     assert not any(isinstance(c, UpdateWorkflow) for c in result.changes)
 
 
+def test_diff_workflow_rename_is_detected():
+    """A managed workflow is identified by id. A live name that no longer
+    matches the declaration is drift, even when statuses and transitions
+    still match."""
+    _schema()
+    live = _matching_live_workflow(close_conditions=_role_restrict("10360"))
+    renamed = WorkflowSnapshot(
+        id=live.id,
+        name="Renamed Tracker Workflow",
+        version_id=live.version_id,
+        version_number=live.version_number,
+        statuses=live.statuses,
+        transitions=live.transitions,
+    )
+    snap = _snapshot()
+    snap.workflows[renamed.name] = renamed
+    snap.project_roles["Administrators"] = "10360"
+    snap.workflow_schemes["10000"] = WorkflowSchemeSnapshot(
+        id="10000", name="Tracker WFS", default_workflow="Renamed Tracker Workflow"
+    )
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=_managed_workflow_state(live))
+    assert any("Renamed Tracker Workflow" in w and "Tracker Workflow" in w for w in result.warnings)
+    assert not any(isinstance(c, UpdateWorkflow) for c in result.changes)
+
+
+def test_diff_workflow_rename_prefers_recorded_id_over_declared_name():
+    """After a rename, another workflow can occupy the declared name. Diff
+    must keep following the recorded id."""
+    _schema()
+    live = _matching_live_workflow(close_conditions=_role_restrict("10360"))
+    renamed = WorkflowSnapshot(
+        id=live.id,
+        name="Renamed Tracker Workflow",
+        version_id=live.version_id,
+        version_number=live.version_number,
+        statuses=live.statuses,
+        transitions=live.transitions,
+    )
+    impostor = WorkflowSnapshot(
+        id="wf-other",
+        name="Tracker Workflow",
+        statuses=(WorkflowStatusSnapshot(id="9", name="Open", category="new"),),
+        transitions=(TransitionSnapshot(id="0", name="Create", to_status="Open", is_initial=True),),
+    )
+    snap = _snapshot()
+    snap.workflows[renamed.name] = renamed
+    snap.workflows[impostor.name] = impostor
+    snap.project_roles["Administrators"] = "10360"
+    snap.workflow_schemes["10000"] = WorkflowSchemeSnapshot(
+        id="10000", name="Tracker WFS", default_workflow="Renamed Tracker Workflow"
+    )
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=_managed_workflow_state(live))
+    assert any("Renamed Tracker Workflow" in w for w in result.warnings)
+    assert not any(isinstance(c, UpdateWorkflow) for c in result.changes)
+
+
+def test_diff_workflow_falls_back_to_declared_name_when_recorded_id_is_gone():
+    _schema()
+    live = _matching_live_workflow(close_conditions=_role_restrict("10360"))
+    snap = _snapshot()
+    snap.workflows[live.name] = live
+    snap.project_roles["Administrators"] = "10360"
+    snap.workflow_schemes["10000"] = WorkflowSchemeSnapshot(
+        id="10000", name="Tracker WFS", default_workflow="Tracker Workflow"
+    )
+    state = _managed_workflow_state(live)
+    state.workflows["tracker_flow"] = WorkflowMapping(id="wf-missing", name=live.name)
+    result = diff(desired=build_desired_snapshot(), snapshot=snap, state=state)
+    assert not any("out-of-band delete" in w for w in result.warnings)
+    assert not any("name is" in w for w in result.warnings)
+
+
 def test_diff_workflow_status_category_drift_emits_update():
     _schema()
     live = _matching_live_workflow(close_conditions=_role_restrict("10360"))
