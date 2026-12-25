@@ -1332,9 +1332,8 @@ def test_diff_security_scheme_in_sync_is_quiet():
 
 
 def test_diff_security_scheme_adds_missing_level_and_member():
-    """A level Jira doesn't have → AddSecurityLevel; a member recorded in
-    state but not reflected is NOT re-added (idempotency), while an unknown
-    declared member is."""
+    """A level Jira doesn't have → AddSecurityLevel; a declared member that
+    is live is not re-added, while an unknown declared member is."""
     from stint import SecurityLevelMember
     from stint.state.file import ProjectMapping, SecuritySchemeMapping
     from stint.state.snapshot import ProjectSnapshot
@@ -1494,7 +1493,10 @@ def test_diff_security_level_member_masking_is_type_aware():
     )
     result = diff(desired=desired, snapshot=snapshot, state=state, allow_delete=False)
     member_adds = [c for c in result.changes if isinstance(c, AddSecurityLevelMember)]
-    assert [(c.member_type, c.member_value) for c in member_adds] == [("user", "5b10differently-owned")]
+    assert [(c.member_type, c.member_value) for c in member_adds] == [
+        ("group", "jira-admins"),
+        ("user", "5b10differently-owned"),
+    ]
     assert not any(isinstance(c, RemoveSecurityLevelMember) for c in result.changes)
 
 
