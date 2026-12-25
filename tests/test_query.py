@@ -147,6 +147,27 @@ def test_compile_none_comparison_uses_empty():
     state = _platform_state()
     assert select(p.Bug).where(p.Bug.c.assignee == None).compile(state) == "assignee is EMPTY"  # noqa: E711
     assert select(p.Bug).where(p.Bug.c.assignee != None).compile(state) == "assignee is not EMPTY"  # noqa: E711
+    assert select(p.Bug).where(p.Bug.c.summary == None).compile(state) == "summary is EMPTY"  # noqa: E711
+    assert select(p.Bug).where(p.Bug.c.summary != None).compile(state) == "summary is not EMPTY"  # noqa: E711
+
+
+def test_compile_none_ordering_and_contains_raise():
+    """Ordering against None and text ``contains(None)`` used to emit
+    ``created > EMPTY`` / ``summary ~ EMPTY``, which Jira rejects.
+    """
+    import examples.company_managed.platform_schema as p
+
+    state = _platform_state()
+    with pytest.raises(ConfigurationError, match="None"):
+        select(p.Bug).where(p.Bug.c.created > None).compile(state)  # noqa: E711
+    with pytest.raises(ConfigurationError, match="None"):
+        select(p.Bug).where(p.Bug.c.created >= None).compile(state)  # noqa: E711
+    with pytest.raises(ConfigurationError, match="None"):
+        select(p.Bug).where(p.Bug.c.created < None).compile(state)  # noqa: E711
+    with pytest.raises(ConfigurationError, match="None"):
+        select(p.Bug).where(p.Bug.c.created <= None).compile(state)  # noqa: E711
+    with pytest.raises(ConfigurationError, match="None"):
+        select(p.Bug).where(p.Bug.c.summary.contains(None)).compile(state)  # ty: ignore[invalid-argument-type]
 
 
 def test_compile_empty_in_raises():
