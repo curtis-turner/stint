@@ -22,7 +22,7 @@ from stint.lockout import (
 from stint.schema.automation import AutomationRuleScheme, ControlFieldGuard
 from stint.schema.field_config import FieldConfiguration
 from stint.schema.permissions import PermissionScheme, ProjectRole
-from stint.schema.roles import Group, User
+from stint.schema.roles import Group, Role, User
 from stint.schema.security import SecurityLevel, SecurityScheme
 from stint.schema.workflows import Status, Transition, Workflow, WorkflowScheme
 from stint.validate import validate, validate_or_raise
@@ -198,6 +198,23 @@ def test_validate_workflow_restrict_and_automation_guard_problems():
     assert any("ControlFieldGuard 'g_val'" in p and "GhostRole" in p for p in problems)
     assert any("derives its fields" in p for p in problems)
     assert any("gone_field" in p and "not registered" in p for p in problems)
+
+    Role(alias="reviewers", name="Reviewers")
+    perms_ok = PermissionScheme(
+        alias="perm_role",
+        name="Perm Role",
+        grants={"BROWSE_PROJECTS": [ProjectRole("Reviewers")]},
+    )
+
+    class RoleDeclared(Project):
+        __key__ = "VALR"
+        __lead__ = "x"
+        __issuetypes__ = [Task]
+        __roles__ = {"Administrators": [User("svc@example.com")]}
+        __permission_scheme__ = perms_ok
+
+    problems = validate()
+    assert not any("ProjectRole 'Reviewers'" in p for p in problems)
 
     guard.comment = "{not_a_placeholder}"
     guard.on_violation = ["revert", "comment"]

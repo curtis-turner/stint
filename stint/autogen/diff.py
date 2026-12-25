@@ -1845,8 +1845,10 @@ def _diff_permission_schemes(
                     holder_parameter=grant.holder_parameter,
                 )
             )
-        if want.copy_from is None:
+        if want.copy_from is None and not mapping.copy_from:
             # Exact policy: live grants that are not declared are drift.
+            # A recorded copy_from keeps inherited grants unmanaged even
+            # after the schema drops copy_from.
             for (permission, holder_type, holder_parameter), live_grant in sorted(actual_grants.items()):
                 if (permission, holder_type, holder_parameter) in declared_resolved:
                     continue

@@ -555,6 +555,19 @@ async def test_permission_scheme_reports_binding_resolution_and_grant_drift():
     await _check_permission_scheme(dialect, PermProject, _state(), _snap(), report)
     assert any("not in state" in e for e in report.errors)
 
+    unbound = _snap(permission_scheme_id="ps-live")
+    unbound.permission_schemes["ps-live"] = PermissionSchemeSnapshot(
+        id="ps-live",
+        name="Plat Perms",
+        grants=(
+            PermissionGrantSnapshot(id="g0", permission="EDIT_ISSUES", holder_type="group", holder_parameter="all"),
+        ),
+    )
+    report = CheckReport(project="CHKCV")
+    await _check_permission_scheme(dialect, PermProject, _state(), unbound, report)
+    assert any("not in state" in e for e in report.errors)
+    assert any("inherited/unmanaged" in w for w in report.warnings)
+
     state = _state()
     state.permission_schemes["plat_perms"] = PermissionSchemeMapping(id="ps-declared")
     snap = _snap(permission_scheme_id="ps-live")
@@ -616,6 +629,12 @@ async def test_permission_scheme_reports_binding_resolution_and_grant_drift():
     report = CheckReport(project="CHKCV")
     await _check_permission_scheme(dialect, PermProject, state, snap, report)
     assert any("not declared in the schema" in w for w in report.warnings)
+
+    state.permission_schemes["plat_perms"].copy_from = "Default Permission Scheme"
+    report = CheckReport(project="CHKCV")
+    await _check_permission_scheme(dialect, PermProject, state, snap, report)
+    assert any("inherited/unmanaged" in w for w in report.warnings)
+    assert not any("not declared in the schema" in w for w in report.warnings)
 
 
 # ── security scheme remainder ────────────────────────────────────────

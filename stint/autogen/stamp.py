@@ -422,7 +422,11 @@ def _stamp_permission_schemes(state, snapshot, desired, report) -> None:
         grants = [
             {"permission": g.permission, "type": g.holder_type, "parameter": g.holder_parameter} for g in match.grants
         ]
-        state.permission_schemes[alias] = PermissionSchemeMapping(id=match.id, grants=grants)
+        state.permission_schemes[alias] = PermissionSchemeMapping(
+            id=match.id,
+            grants=grants,
+            copy_from=desired.permission_schemes[alias].copy_from,
+        )
 
     _stamp_named(
         state.permission_schemes,

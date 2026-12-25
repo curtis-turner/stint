@@ -101,6 +101,9 @@ def test_state_mapping_round_trips_and_corrupt_shapes():
         grant_ids={"k": "g"},
     )
     assert grants.to_dict()["id"] == "ps"
+    copied = PermissionSchemeMapping(id="ps", copy_from="Default")
+    assert copied.to_dict()["copy_from"] == "Default"
+    assert PermissionSchemeMapping.from_dict({"id": "ps", "copy_from": "Default"}).copy_from == "Default"
     with pytest.raises(StateFileCorruptError, match="grants"):
         PermissionSchemeMapping.from_dict({"id": "ps", "grants": "nope"})
     PermissionSchemeMapping.from_dict({"id": "ps", "grants": [{"permission": "BROWSE_PROJECTS"}, "skip"]})

@@ -608,6 +608,42 @@ def test_permission_scheme_copy_from_keeps_undeclared_grants():
     assert not any(isinstance(c, RemovePermissionGrant) for c in result.changes)
 
 
+def test_dropping_copy_from_keeps_inherited_grants_when_state_recorded_it():
+    """Create seeds inherited grants from copy_from. If that provenance is
+    not in state, dropping copy_from from the schema switches the scheme to
+    exact policy and plans removal of every inherited grant.
+    """
+    desired = _desired_scheme(copy_from=None)
+    state = _state_with_project()
+    state.permission_schemes["perm"] = PermissionSchemeMapping(id="20000", copy_from="Base scheme")
+    snapshot = _snapshot_with_project(
+        permission_scheme_id="20000",
+        permission_schemes={
+            "20000": PermissionSchemeSnapshot(
+                id="20000",
+                name="Perm",
+                grants=(
+                    PermissionGrantSnapshot(
+                        id="g1", permission="BROWSE_PROJECTS", holder_type="projectRole", holder_parameter="10360"
+                    ),
+                    PermissionGrantSnapshot(
+                        id="g2", permission="BROWSE_PROJECTS", holder_type="group", holder_parameter="jira-users"
+                    ),
+                ),
+            )
+        },
+        project_roles={"Viewers": "10360"},
+    )
+    result = diff(
+        desired=desired,
+        snapshot=snapshot,
+        state=state,
+        allow_delete=True,
+        member_params={"svc@example.com": "acct-svc"},
+    )
+    assert not any(isinstance(c, RemovePermissionGrant) for c in result.changes)
+
+
 # ── Emit ─────────────────────────────────────────────────────────────
 def test_emit_orders_schemes_before_projects_and_renders_ops():
     from stint.autogen.diff import CreateProject

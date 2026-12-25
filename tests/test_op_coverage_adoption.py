@@ -222,7 +222,7 @@ async def test_adopt_security_and_permission_schemes():
         perm = await _run(
             engine,
             state,
-            lambda: op.create_permission_scheme(alias="perm", name="Perm", grants=[]),
+            lambda: op.create_permission_scheme(alias="perm", name="Perm", copy_from="Default", grants=[]),
         )
         # resume fill of missing grants
         engine.dialect.resolve_permission_holder = AsyncMock(return_value="admins")
@@ -252,6 +252,7 @@ async def test_adopt_security_and_permission_schemes():
     assert "pub" in state.security_schemes["sec"].level_ids
     assert perm == "perm-live"
     assert again == "perm-live"
+    assert state.permission_schemes["perm"].copy_from == "Default"
     assert state.permission_schemes["perm"].grants
 
 
