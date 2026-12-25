@@ -14,6 +14,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `stint check` reports the same `diff(..., allow_delete=True)` revision uses, including scheme bindings, workflow-scheme mappings, screen membership, project name, non-guard rules, `Role` drift, and destructive removals. Declared user emails are resolved before that diff, so an in-sync membership is not reported as a phantom add.
 - Permission scheme create and stamp record `copy_from`. Dropping `copy_from` from the schema no longer plans removal of every inherited grant. `stint validate` treats a `Role` declaration as a known project role for grants, workflow restricts, and guard allow-lists.
 - Autogenerate resolves automation rule actor emails and user-ref emails before diffing. A live actor change or a declared user-ref change is no longer reported as in sync.
 - Screen field adds fall back to the first live tab when a stamped screen has no tab named `Fields`. Apply no longer fails looking up that implicit tab name.

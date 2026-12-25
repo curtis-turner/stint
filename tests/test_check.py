@@ -114,6 +114,17 @@ class _StubDialect:
             ]
         }
 
+    async def resolve_user(self, value: str) -> str:
+        return {"svc@example.com": "acct-svc"}.get(value, value)
+
+    async def resolve_security_level_member(self, *, member_type: str, member_value: str) -> str:
+        return await self.resolve_user(member_value)
+
+    async def resolve_permission_holder(self, holder_type: str, declared_value: str) -> str:
+        if holder_type == "user":
+            return await self.resolve_user(declared_value)
+        return declared_value
+
 
 def _engine_with(snapshot: Any, createmeta: dict[str, set[str]]) -> tuple[Engine, _StubDialect]:
     stub = _StubDialect(snapshot, createmeta)
@@ -581,3 +592,125 @@ async def test_check_reports_schema_drift_from_diff():
     engine, _ = _engine_with(_snapshot(), _CREATE_FIELDS)
     report = await engine.check(Platform, _state())
     assert any(error.startswith("schema drift:") and "bug_screen" in error for error in report.errors)
+
+
+def _stamped_platform_state() -> StateFile:
+    state = _state()
+    state.issuetype_schemes["PLAT_its"] = SimpleMapping(id="its-1")
+    return state
+
+
+def _stamped_platform_snapshot(**project_kw: Any) -> Any:
+    snap = _snapshot()
+    snap.projects["PLAT"] = ProjectSnapshot(
+        id="proj-1",
+        key="PLAT",
+        name=project_kw.pop("name", "Platform"),
+        issuetype_scheme_id="its-1",
+        **project_kw,
+    )
+    snap.issuetype_schemes["its-1"] = IssueTypeSchemeSnapshot(
+        id="its-1",
+        name="PLAT Issue Type Scheme",
+        description="Auto-derived for project PLAT",
+        issuetype_ids=("10010",),
+        default_issuetype_id="10010",
+    )
+    return snap
+
+
+@pytest.mark.asyncio
+async def test_check_reports_undeclared_grant_as_allow_delete_drift():
+    """An extra live grant is destructive drift. Check must report the same
+    ``diff(..., allow_delete=True)`` removal revision would emit, not stay OK
+    with a warning.
+    """
+    from stint.schema.permissions import Group, PermissionScheme
+    from stint.state.file import PermissionSchemeMapping
+    from stint.state.snapshot import PermissionGrantSnapshot, PermissionSchemeSnapshot
+
+    scheme = PermissionScheme(
+        alias="plat_perms",
+        name="Plat Perms",
+        grants={"BROWSE_PROJECTS": [Group("jira-users")]},
+    )
+
+    class GrantBug(IssueType):
+        __alias__ = "grant_bug"
+        __title__ = "Bug"
+        summary: str
+        severity: Annotated[Literal["S1", "S2"], severity_field]
+
+    class GrantProject(Project):
+        __key__ = "PLAT"
+        __title__ = "Platform"
+        __issuetypes__ = [GrantBug]
+        __permission_scheme__ = scheme
+
+    registry.register_custom_field(severity_field)
+    state = _stamped_platform_state()
+    state.issuetypes["grant_bug"] = SimpleMapping(id="10010")
+    state.permission_schemes["plat_perms"] = PermissionSchemeMapping(id="ps-1")
+    snap = _stamped_platform_snapshot(permission_scheme_id="ps-1")
+    snap.issuetype_schemes["its-1"] = IssueTypeSchemeSnapshot(
+        id="its-1",
+        name="PLAT Issue Type Scheme",
+        description="Auto-derived for project PLAT",
+        issuetype_ids=("10010",),
+        default_issuetype_id="10010",
+    )
+    snap.permission_schemes["ps-1"] = PermissionSchemeSnapshot(
+        id="ps-1",
+        name="Plat Perms",
+        grants=(
+            PermissionGrantSnapshot(
+                id="g1", permission="BROWSE_PROJECTS", holder_type="group", holder_parameter="jira-users"
+            ),
+            PermissionGrantSnapshot(
+                id="g2", permission="ADMINISTER_PROJECTS", holder_type="group", holder_parameter="jira-admins"
+            ),
+        ),
+    )
+    engine, _ = _engine_with(snap, _CREATE_FIELDS)
+    report = await engine.check(GrantProject, state)
+    assert not report.ok
+    assert any("RemovePermissionGrant" in error and "jira-admins" in error for error in report.errors)
+
+
+@pytest.mark.asyncio
+async def test_check_resolves_role_actor_emails_before_diff():
+    """Declared role actors are emails; live actors are accountIds. Check
+    must resolve like revision, or an in-sync membership looks like drift.
+    """
+    from stint.schema.roles import User
+    from stint.state.snapshot import RoleActorSnapshot
+
+    class RoleBug(IssueType):
+        __alias__ = "role_bug"
+        __title__ = "Bug"
+        summary: str
+        severity: Annotated[Literal["S1", "S2"], severity_field]
+
+    class RoleProject(Project):
+        __key__ = "PLAT"
+        __title__ = "Platform"
+        __issuetypes__ = [RoleBug]
+        __roles__ = {"Administrators": [User("svc@example.com")]}
+
+    registry.register_custom_field(severity_field)
+    state = _stamped_platform_state()
+    state.issuetypes["role_bug"] = SimpleMapping(id="10010")
+    snap = _stamped_platform_snapshot()
+    snap.projects["PLAT"] = ProjectSnapshot(
+        id="proj-1",
+        key="PLAT",
+        name="Platform",
+        issuetype_scheme_id="its-1",
+        roles={
+            "Administrators": (RoleActorSnapshot(id="a1", type="user", parameter="acct-svc", name="svc"),),
+        },
+    )
+    engine, _ = _engine_with(snap, _CREATE_FIELDS)
+    report = await engine.check(RoleProject, state)
+    assert not any("AddProjectRoleActor" in error for error in report.errors)
+    assert not any("acct-svc" in warning and "not in the declared" in warning for warning in report.warnings)
