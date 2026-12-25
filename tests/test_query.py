@@ -151,6 +151,23 @@ def test_compile_none_comparison_uses_empty():
     assert select(p.Bug).where(p.Bug.c.summary != None).compile(state) == "summary is not EMPTY"  # noqa: E711
 
 
+def test_compile_datetime_uses_jql_minute_format():
+    """Jira JQL rejects Python's ``str(datetime)`` (seconds and offset).
+    Literals must be ``yyyy/MM/dd HH:mm``.
+    """
+    from datetime import UTC, date, datetime
+
+    import examples.company_managed.platform_schema as p
+
+    state = _platform_state()
+    when = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert select(p.Bug).where(p.Bug.c.created > when).compile(state) == 'created > "2026/01/02 03:04"'
+    naive = datetime(2026, 1, 2, 3, 4, 5)
+    assert select(p.Bug).where(p.Bug.c.created >= naive).compile(state) == 'created >= "2026/01/02 03:04"'
+    tracker = _typed_model()
+    assert select(tracker).where(tracker.c.duedate < date(2026, 1, 2)).compile(_tracker_state()) == 'due < "2026-01-02"'
+
+
 def test_compile_none_ordering_and_contains_raise():
     """Ordering against None and text ``contains(None)`` used to emit
     ``created > EMPTY`` / ``summary ~ EMPTY``, which Jira rejects.

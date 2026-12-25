@@ -86,6 +86,8 @@ Use `stmt.compile(state)` to peek at the rendered JQL (`cf[10042] = "S1"`).
       string matches the parent tier (`cascadeOption("USA")` — any or no
       child), `is_null()` / `is_not_null()` use `cascadeOption(none)`,
       and other comparison operators raise at compile time.
+    - Datetime values compile to Jira's `yyyy/MM/dd HH:mm` form
+      (`created > "2026/01/02 03:04"`). Date values keep `YYYY-MM-DD`.
     - Everything else (selects, pickers, labels, dates, numbers, users)
       keeps the operator you wrote.
 
@@ -250,7 +252,8 @@ class FollowUp(IssueType):  # a sub-task type
 
 Behavior:
 
-- `duedate` is sent as `YYYY-MM-DD`; setting it to `None` on update clears it (sends `null`), and it's queryable in JQL.
+- `duedate` is sent as `YYYY-MM-DD`; a datetime value uses its calendar date. Setting it to `None` on update clears it (sends `null`), and it's queryable in JQL.
+- DateTime custom fields are written as UTC `YYYY-MM-DDTHH:MM:SS.sss+0000`. A naive datetime is treated as UTC.
 - `parent` is sent as `{"key": ...}` and hydrated back as the parent's key. It also works for moving a sub-task to a new parent on update.
 - A model with `__subtask__ = True` must carry a `parent` on insert; stint raises a `ConfigurationError` before the request is sent. Types without the flag treat `parent` as an ordinary optional field.
 
