@@ -253,6 +253,10 @@ class _Cmp(Expression):
         if self.value is None and self.op in ("=", "!="):
             empty_op = "is" if self.op == "=" else "is not"
             return f"{field} {empty_op} EMPTY"
+        if self.value is None:
+            raise ConfigurationError(
+                f"{field} {self.op} None is not valid JQL; use is_null() or is_not_null() for empty checks"
+            )
         if self.op in ("=", "!=") and _is_text(self.column):
             # Text fields take ~ / !~ only; = is rejected server-side
             # ("not supported by the field", live). Jira has no exact-match
