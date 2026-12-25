@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from types import SimpleNamespace
 
@@ -24,7 +25,13 @@ from stint.lockout import account_sees_security_level, missing_permissions
 from stint.migrations.exceptions import MigrationGraphError
 from stint.registry import registry
 from stint.schema.security import canonical_security_member_type
-from stint.state.file import PermissionSchemeMapping, ProjectMapping, SecuritySchemeMapping
+from stint.state.file import (
+    AutomationRuleMapping,
+    PermissionSchemeMapping,
+    ProjectMapping,
+    SecuritySchemeMapping,
+    SimpleMapping,
+)
 from stint.state.snapshot import (
     PermissionGrantSnapshot,
     PermissionSchemeSnapshot,
@@ -448,6 +455,339 @@ class Tracker(Project):
     rc = main(_autogen_args(tmp_path, str(schema), "--allow-lockout"))
     assert rc == 0
     capsys.readouterr()
+
+
+def _stub_managed_project(mock) -> None:
+    from tests._stubs import paginated
+
+    mock.get(f"{CLOUD_ROOT}/project/search").mock(
+        return_value=httpx.Response(
+            200,
+            json=paginated(
+                [
+                    {
+                        "id": "10010",
+                        "key": "TRK",
+                        "name": "Tracker",
+                        "projectTypeKey": "software",
+                        "style": "classic",
+                        "description": "",
+                    }
+                ]
+            ),
+        )
+    )
+    mock.get(f"{CLOUD_ROOT}/issuetype").mock(
+        return_value=httpx.Response(200, json=[{"id": "10001", "name": "Bug", "description": "", "subtask": False}])
+    )
+    mock.get(f"{CLOUD_ROOT}/issuesecurityschemes/project").mock(return_value=httpx.Response(200, json=paginated([])))
+
+
+def _write_automation_schema(tmp_path, *, owner: str, actor: str | None) -> str:
+    payload = {
+        "name": "will be overridden",
+        "trigger": {"component": "TRIGGER", "type": "jira.issue.event.trigger:updated", "value": {}},
+        "components": [
+            {
+                "component": "ACTION",
+                "type": "jira.issue.comment",
+                "value": {"comment": "owner: {{stint.user.owner}} watchers: {{stint.group.watchers}}"},
+            }
+        ],
+    }
+    (tmp_path / "notify.json").write_text(json.dumps(payload), encoding="utf-8")
+    actor_line = f'actor=User("{actor}"),' if actor is not None else ""
+    schema = tmp_path / "automation_users.py"
+    schema.write_text(
+        f"""
+from stint import AutomationRule, AutomationRuleScheme, Group, IssueType, Project, User
+
+rule = AutomationRule(
+    alias="trk_notify",
+    name="TRK: notify owner",
+    payload="notify.json",
+    refs={{"owner": User("{owner}"), "watchers": Group("watchers")}},
+    {actor_line}
+)
+scheme = AutomationRuleScheme(alias="trk_rules", name="TRK Automation", rules=[rule])
+
+class Bug(IssueType):
+    __alias__ = "bug"
+
+class Tracker(Project):
+    __key__ = "TRK"
+    __title__ = "Tracker"
+    __issuetypes__ = [Bug]
+    __automation_rule_scheme__ = scheme
+""",
+        encoding="utf-8",
+    )
+    return str(schema)
+
+
+def _save_managed_automation_state(tmp_path, *, owner_id: str, rule_name: str = "TRK: notify owner") -> None:
+    state = StateFile(env="dev", jira_url=BASE, cloud_id=CLOUD_ID)
+    state.projects["TRK"] = ProjectMapping(id="10010", key="TRK")
+    state.issuetypes["bug"] = SimpleMapping(id="10001")
+    state.automation_rules["trk_notify"] = AutomationRuleMapping(
+        id="uuid-1",
+        name=rule_name,
+        scope_projects=["TRK"],
+        refs={"owner": owner_id, "watchers": "g-watchers"},
+    )
+    state.save(tmp_path / "state.yaml")
+
+
+def _stub_live_rule(mock, *, actor_id: str, owner_id: str) -> None:
+    mock.get(f"{AUTOMATION_ROOT}/rule/summary").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "links": {},
+                "data": [
+                    {
+                        "uuid": "uuid-1",
+                        "name": "TRK: notify owner",
+                        "state": "ENABLED",
+                        "ruleScopeARIs": [f"ari:cloud:jira:{CLOUD_ID}:project/10010"],
+                    }
+                ],
+            },
+        )
+    )
+    mock.get(f"{AUTOMATION_ROOT}/rule/uuid-1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "rule": {
+                    "name": "TRK: notify owner",
+                    "trigger": {"component": "TRIGGER", "type": "jira.issue.event.trigger:updated", "value": {}},
+                    "components": [
+                        {
+                            "component": "ACTION",
+                            "type": "jira.issue.comment",
+                            "value": {"comment": f"owner: {owner_id} watchers: g-watchers"},
+                        }
+                    ],
+                    "actor": {"type": "ACCOUNT_ID", "actor": actor_id},
+                }
+            },
+        )
+    )
+
+
+def _user_search(mapping: dict[str, str]):
+    def _search(request: httpx.Request) -> httpx.Response:
+        query = request.url.params.get("query", "")
+        account = mapping.get(query, "acct-unknown")
+        return httpx.Response(200, json=[{"accountId": account, "emailAddress": query}])
+
+    return _search
+
+
+@respx.mock
+def test_autogenerate_flags_automation_actor_email_drift(tmp_path, monkeypatch, capsys):
+    """Declared automation actors are emails; reflection carries accountIds.
+
+    Autogenerate must resolve the actor email before diffing. Otherwise
+    ``_actor_drift`` skips the comparison and a live actor change reports
+    "in sync".
+    """
+    _stub_empty_jira(respx.mock)
+    _stub_managed_project(respx.mock)
+    _stub_live_rule(respx.mock, actor_id="acct-old-actor", owner_id="acct-owner")
+    respx.get(f"{CLOUD_ROOT}/user/search").mock(
+        side_effect=_user_search({"actor@example.com": "acct-new-actor", "owner@example.com": "acct-owner"})
+    )
+    schema = _write_automation_schema(tmp_path, owner="owner@example.com", actor="actor@example.com")
+    _save_managed_automation_state(tmp_path, owner_id="acct-owner")
+    monkeypatch.setenv("STINT_TOKEN", "tok")
+    rc = main(_autogen_args(tmp_path, schema, "--allow-lockout"))
+    assert rc == 0
+    capsys.readouterr()
+    written = list((tmp_path / "migrations").glob("*.py"))
+    assert written
+    assert "update_automation_rule" in written[0].read_text(encoding="utf-8")
+
+
+@respx.mock
+def test_autogenerate_flags_automation_user_ref_email_drift(tmp_path, monkeypatch, capsys):
+    """A declared user-ref email must resolve even when a group ref forces
+    the recorded-refs fallback. Otherwise changing the email reports "in
+    sync" while the live payload still carries the previous accountId.
+    """
+    _stub_empty_jira(respx.mock)
+    _stub_managed_project(respx.mock)
+    _stub_live_rule(respx.mock, actor_id="acct-actor", owner_id="acct-old-owner")
+    respx.get(f"{CLOUD_ROOT}/user/search").mock(
+        side_effect=_user_search({"actor@example.com": "acct-actor", "new-owner@example.com": "acct-new-owner"})
+    )
+    schema = _write_automation_schema(tmp_path, owner="new-owner@example.com", actor="actor@example.com")
+    _save_managed_automation_state(tmp_path, owner_id="acct-old-owner")
+    monkeypatch.setenv("STINT_TOKEN", "tok")
+    rc = main(_autogen_args(tmp_path, schema, "--allow-lockout"))
+    assert rc == 0
+    capsys.readouterr()
+    written = list((tmp_path / "migrations").glob("*.py"))
+    assert written
+    assert "update_automation_rule" in written[0].read_text(encoding="utf-8")
+
+
+@respx.mock
+def test_autogenerate_automation_emails_in_sync_and_passthrough(tmp_path, monkeypatch, capsys):
+    """Resolved actor and user-ref emails that already match Jira stay in
+    sync. Raw accountIds skip user search, and an email used as both the
+    actor and a user ref is looked up once.
+    """
+    _stub_empty_jira(respx.mock)
+    _stub_managed_project(respx.mock)
+    _stub_live_rule(respx.mock, actor_id="acct-shared", owner_id="acct-shared")
+    searches: list[str] = []
+
+    def _search(request: httpx.Request) -> httpx.Response:
+        query = request.url.params.get("query", "")
+        searches.append(query)
+        return httpx.Response(200, json=[{"accountId": "acct-shared", "emailAddress": query}])
+
+    respx.get(f"{CLOUD_ROOT}/user/search").mock(side_effect=_search)
+    schema = tmp_path / "automation_users.py"
+    (tmp_path / "notify.json").write_text(
+        json.dumps(
+            {
+                "name": "will be overridden",
+                "trigger": {"component": "TRIGGER", "type": "jira.issue.event.trigger:updated", "value": {}},
+                "components": [
+                    {
+                        "component": "ACTION",
+                        "type": "jira.issue.comment",
+                        "value": {"comment": "owner: {{stint.user.owner}} watchers: {{stint.group.watchers}}"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    schema.write_text(
+        """
+from stint import AutomationRule, AutomationRuleScheme, Group, IssueType, Project, User
+
+rule = AutomationRule(
+    alias="trk_notify",
+    name="TRK: notify owner",
+    payload="notify.json",
+    refs={"owner": User("shared@example.com"), "watchers": Group("watchers")},
+    actor=User("shared@example.com"),
+)
+plain = AutomationRule(
+    alias="trk_plain",
+    name="TRK: plain",
+    payload="notify.json",
+    refs={"owner": User("acct-shared"), "watchers": Group("watchers")},
+    actor=User("acct-raw"),
+)
+bare = AutomationRule(
+    alias="trk_bare",
+    name="TRK: bare",
+    payload="notify.json",
+    refs={"owner": User("acct-shared"), "watchers": Group("watchers")},
+)
+scheme = AutomationRuleScheme(alias="trk_rules", name="TRK Automation", rules=[rule, plain, bare])
+
+class Bug(IssueType):
+    __alias__ = "bug"
+
+class Tracker(Project):
+    __key__ = "TRK"
+    __title__ = "Tracker"
+    __issuetypes__ = [Bug]
+    __automation_rule_scheme__ = scheme
+""",
+        encoding="utf-8",
+    )
+    state = StateFile(env="dev", jira_url=BASE, cloud_id=CLOUD_ID)
+    state.projects["TRK"] = ProjectMapping(id="10010", key="TRK")
+    state.issuetypes["bug"] = SimpleMapping(id="10001")
+    for alias, name in (
+        ("trk_notify", "TRK: notify owner"),
+        ("trk_plain", "TRK: plain"),
+        ("trk_bare", "TRK: bare"),
+    ):
+        state.automation_rules[alias] = AutomationRuleMapping(
+            id=f"uuid-{alias}",
+            name=name,
+            scope_projects=["TRK"],
+            refs={"owner": "acct-shared", "watchers": "g-watchers"},
+        )
+    state.save(tmp_path / "state.yaml")
+
+    def _summary(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "links": {},
+                "data": [
+                    {
+                        "uuid": "uuid-trk_notify",
+                        "name": "TRK: notify owner",
+                        "state": "ENABLED",
+                        "ruleScopeARIs": [f"ari:cloud:jira:{CLOUD_ID}:project/10010"],
+                    },
+                    {
+                        "uuid": "uuid-trk_plain",
+                        "name": "TRK: plain",
+                        "state": "ENABLED",
+                        "ruleScopeARIs": [f"ari:cloud:jira:{CLOUD_ID}:project/10010"],
+                    },
+                    {
+                        "uuid": "uuid-trk_bare",
+                        "name": "TRK: bare",
+                        "state": "ENABLED",
+                        "ruleScopeARIs": [f"ari:cloud:jira:{CLOUD_ID}:project/10010"],
+                    },
+                ],
+            },
+        )
+
+    def _rule_body(request: httpx.Request) -> httpx.Response:
+        uuid = str(request.url).rsplit("/", 1)[-1]
+        actors = {
+            "uuid-trk_notify": "acct-shared",
+            "uuid-trk_plain": "acct-raw",
+            "uuid-trk_bare": "557058:a4j",
+        }
+        names = {
+            "uuid-trk_notify": "TRK: notify owner",
+            "uuid-trk_plain": "TRK: plain",
+            "uuid-trk_bare": "TRK: bare",
+        }
+        return httpx.Response(
+            200,
+            json={
+                "rule": {
+                    "name": names[uuid],
+                    "trigger": {"component": "TRIGGER", "type": "jira.issue.event.trigger:updated", "value": {}},
+                    "components": [
+                        {
+                            "component": "ACTION",
+                            "type": "jira.issue.comment",
+                            "value": {"comment": "owner: acct-shared watchers: g-watchers"},
+                        }
+                    ],
+                    "actor": {"type": "ACCOUNT_ID", "actor": actors[uuid]},
+                }
+            },
+        )
+
+    respx.get(f"{AUTOMATION_ROOT}/rule/summary").mock(side_effect=_summary)
+    respx.get(url__regex=rf"^{AUTOMATION_ROOT}/rule/uuid-trk_").mock(side_effect=_rule_body)
+    monkeypatch.setenv("STINT_TOKEN", "tok")
+    rc = main(_autogen_args(tmp_path, str(schema), "--allow-lockout"))
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    written = list((tmp_path / "migrations").glob("*.py"))
+    migration = written[0].read_text(encoding="utf-8") if written else ""
+    assert "update_automation_rule" not in migration
+    assert searches == ["shared@example.com"]
 
 
 @respx.mock
