@@ -1919,6 +1919,59 @@ def test_screen_diff_emits_adds_for_missing_fields():
     assert any("add(s) were emitted" in w and severity_alias in w for w in result.warnings)
 
 
+def test_screen_diff_adds_missing_fields_onto_first_live_tab():
+    """Stamped screens keep Jira's tab name, often ``Field Tab``. Declared
+    screens still model one implicit ``Fields`` tab, so a missing-field add
+    must land on the first live tab when ``Fields`` is absent."""
+    from stint.autogen.desired import DesiredScreen, DesiredScreenTab, DesiredSnapshot
+    from stint.autogen.diff import AddScreenTabField, diff
+    from stint.state.file import ScreenMapping
+    from stint.state.snapshot import ScreenSnapshot, ScreenTabSnapshot, ServerInfoSnapshot
+
+    severity_alias = "add_severity"
+    desired = DesiredSnapshot()
+    desired.screens["trk_edit"] = DesiredScreen(
+        alias="trk_edit",
+        name="TRK Edit",
+        description="",
+        tabs=(DesiredScreenTab(name="Fields", field_refs=("Summary", severity_alias)),),
+    )
+    state = StateFile(env="dev", jira_url="https://x.example.com")
+    state.custom_fields[severity_alias] = CustomFieldMapping(id="customfield_10056")
+    state.screens["trk_edit"] = ScreenMapping(id="scr-1", tab_ids={"Field Tab": "t1"})
+    snap = Snapshot(server_info=ServerInfoSnapshot(deployment_type="Cloud", version="1", base_url="x"))
+    snap.screens["scr-1"] = ScreenSnapshot(
+        id="scr-1",
+        name="TRK Edit",
+        tabs=(ScreenTabSnapshot(id="t1", name="Field Tab", fields=("summary",)),),
+    )
+    result = diff(desired=desired, snapshot=snap, state=state)
+    adds = [c for c in result.changes if isinstance(c, AddScreenTabField)]
+    assert [(c.tab_name, c.field_alias) for c in adds] == [("Field Tab", severity_alias)]
+
+
+def test_screen_diff_keeps_declared_tab_when_live_screen_has_no_tabs():
+    from stint.autogen.desired import DesiredScreen, DesiredScreenTab, DesiredSnapshot
+    from stint.autogen.diff import AddScreenTabField, diff
+    from stint.state.file import ScreenMapping
+    from stint.state.snapshot import ScreenSnapshot, ServerInfoSnapshot
+
+    desired = DesiredSnapshot()
+    desired.screens["trk_edit"] = DesiredScreen(
+        alias="trk_edit",
+        name="TRK Edit",
+        description="",
+        tabs=(DesiredScreenTab(name="Fields", field_refs=("Summary",)),),
+    )
+    state = StateFile(env="dev", jira_url="https://x.example.com")
+    state.screens["trk_edit"] = ScreenMapping(id="scr-1")
+    snap = Snapshot(server_info=ServerInfoSnapshot(deployment_type="Cloud", version="1", base_url="x"))
+    snap.screens["scr-1"] = ScreenSnapshot(id="scr-1", name="TRK Edit", tabs=())
+    result = diff(desired=desired, snapshot=snap, state=state)
+    adds = [c for c in result.changes if isinstance(c, AddScreenTabField)]
+    assert [(c.tab_name, c.field_alias) for c in adds] == [("Fields", "Summary")]
+
+
 def test_screen_diff_matches_camelcase_system_fields_and_warns_on_extras():
     """Live screen fields use Jira ids (``fixVersions``). A declared
     ``Fix Versions`` already on the screen is not missing, and a live field

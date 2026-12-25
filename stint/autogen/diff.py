@@ -960,11 +960,18 @@ def _diff_screens(
                 if not on_screen:
                     missing_adds.append((tab.name, ref))
                     missing_only.append(f"{ref!r} ({field_id!r})")
+        live_tab_names = {tab.name for tab in actual.tabs}
+        first_live_tab = actual.tabs[0].name if actual.tabs else None
         for tab_name, ref in missing_adds:
+            # Declared screens still model one implicit "Fields" tab.
+            # Stamped screens keep Jira's live tab name (often "Field Tab").
+            target_tab = tab_name
+            if tab_name not in live_tab_names and first_live_tab is not None:
+                target_tab = first_live_tab
             r.changes.append(
                 AddScreenTabField(
                     screen_alias=alias,
-                    tab_name=tab_name,
+                    tab_name=target_tab,
                     field_alias=ref,
                 )
             )
