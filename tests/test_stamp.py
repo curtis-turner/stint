@@ -810,6 +810,7 @@ def test_stamp_matches_schemes_workflows_and_rules(tmp_path):
         alias="bug_perms",
         name="Bug Permissions",
         grants={"BROWSE_PROJECTS": [ProjectRole("Administrators")]},
+        copy_from="Default Permission Scheme",
     )
     SecurityScheme(
         alias="bug_security",
@@ -861,6 +862,7 @@ def test_stamp_matches_schemes_workflows_and_rules(tmp_path):
     assert state.permission_schemes["bug_perms"].grants == [
         {"permission": "BROWSE_PROJECTS", "type": "projectRole", "parameter": "10002"}
     ]
+    assert state.permission_schemes["bug_perms"].copy_from == "Default Permission Scheme"
     assert ("security_scheme", "bug_security", "ss-1") in report.matched
     assert state.security_schemes["bug_security"].level_ids == {"public": "lv-1"}
     assert state.security_schemes["bug_security"].default_level_id == "lv-1"

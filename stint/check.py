@@ -914,6 +914,8 @@ async def _check_permission_scheme(
     }
     declared: set[tuple[str, str, str]] = set()
     unresolved_role_permissions: set[str] = set()
+    recorded_copy_from = mapping.copy_from if mapping is not None else None
+    copy_from = scheme.copy_from or recorded_copy_from
     for permission, holders in scheme.grants.items():
         for holder in holders:
             from stint.schema.permissions import (
@@ -947,7 +949,7 @@ async def _check_permission_scheme(
             continue
         if grant.holder_type.casefold() == "projectrole" and grant.permission in unresolved_role_permissions:
             continue
-        if scheme.copy_from is None:
+        if copy_from is None:
             report.warnings.append(
                 f"permission scheme {scheme.alias!r}: grant {grant.permission} to {grant.holder_type} "
                 f"{grant.holder_parameter!r} is in the live scheme but not declared in the schema"
@@ -955,7 +957,7 @@ async def _check_permission_scheme(
         else:
             report.warnings.append(
                 f"permission scheme {scheme.alias!r}: grant {grant.permission} to {grant.holder_type} "
-                f"{grant.holder_parameter!r} is inherited/unmanaged (copy_from={scheme.copy_from!r})"
+                f"{grant.holder_parameter!r} is inherited/unmanaged (copy_from={copy_from!r})"
             )
 
 

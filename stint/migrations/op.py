@@ -2155,11 +2155,15 @@ async def create_permission_scheme(
     _require_alias(alias, "create_permission_scheme")
     existing = _existing_id_or_none(ctx.state.permission_schemes, alias)
     if existing is not None:
+        mapping = ctx.state.permission_schemes[alias]
+        if copy_from and not mapping.copy_from:
+            mapping.copy_from = copy_from
+            ctx.persist()
         await _fill_missing_grants(ctx, alias, grants or [])
         return existing
     adopted = await _resume_named(ctx, "permission_scheme", alias, name)
     if adopted is not None:
-        mapping = PermissionSchemeMapping(id=adopted)
+        mapping = PermissionSchemeMapping(id=adopted, copy_from=copy_from)
         ctx.state.permission_schemes[alias] = mapping
         _clear_pending(ctx.state, "permission_scheme", alias)
         ctx.persist()
@@ -2193,7 +2197,7 @@ async def create_permission_scheme(
         description=description,
         permissions=resolved or None,
     )
-    mapping = PermissionSchemeMapping(id=scheme_id)
+    mapping = PermissionSchemeMapping(id=scheme_id, copy_from=copy_from)
     ctx.state.permission_schemes[alias] = mapping
     _clear_pending(ctx.state, "permission_scheme", alias)
     ctx.persist()

@@ -335,6 +335,22 @@ async def test_permission_scheme_copy_from_and_grant_bookkeeping():
             ),
             direction="upgrade",
         )
+        assert state.permission_schemes["perm"].copy_from == "Default"
+        await _run(
+            engine,
+            state,
+            lambda: op.create_permission_scheme(alias="perm", name="Perm", copy_from="Default"),
+            direction="upgrade",
+        )
+        assert state.permission_schemes["perm"].copy_from == "Default"
+        state.permission_schemes["perm"].copy_from = None
+        await _run(
+            engine,
+            state,
+            lambda: op.create_permission_scheme(alias="perm", name="Perm", copy_from="Default"),
+            direction="upgrade",
+        )
+        assert state.permission_schemes["perm"].copy_from == "Default"
         dialect.update_permission_scheme = AsyncMock()
         await _run(
             engine, state, lambda: op.update_permission_scheme(alias="perm", name="Renamed"), direction="upgrade"

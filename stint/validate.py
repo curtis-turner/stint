@@ -129,8 +129,9 @@ def validate() -> list[str]:
         # __roles__, the names must match exactly (case-insensitive), so a
         # typo'd holder does not silently grant to a different role.
         roles = getattr(project_cls, "__roles__", None) or {}
-        if ps is not None and roles:
-            declared_role_names = {name.lower() for name in roles}
+        declared_role_names = {name.lower() for name in roles}
+        declared_role_names.update(role.name.lower() for role in registry.roles.values())
+        if ps is not None and declared_role_names:
             for permission, holders in (getattr(ps, "grants", {}) or {}).items():
                 for holder in holders:
                     if type(holder).__name__ == "ProjectRole" and holder.name.lower() not in declared_role_names:
@@ -180,6 +181,7 @@ def validate() -> list[str]:
         for project_cls in registry.projects.values()
         for name in (getattr(project_cls, "__roles__", None) or {})
     }
+    declared_role_names.update(role.name.lower() for role in registry.roles.values())
     if declared_role_names:
         for wf_alias, workflow in registry.workflows.items():
             for transition in getattr(workflow, "transitions", ()) or ():

@@ -14,6 +14,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Permission scheme create and stamp record `copy_from`. Dropping `copy_from` from the schema no longer plans removal of every inherited grant. `stint validate` treats a `Role` declaration as a known project role for grants, workflow restricts, and guard allow-lists.
 - Autogenerate resolves automation rule actor emails and user-ref emails before diffing. A live actor change or a declared user-ref change is no longer reported as in sync.
 - Screen field adds fall back to the first live tab when a stamped screen has no tab named `Fields`. Apply no longer fails looking up that implicit tab name.
 - Diff and check follow a managed workflow by its recorded id and report a live name that no longer matches the declaration. Check also compares each declared transition's from- and to-statuses, not only its name.

@@ -284,12 +284,15 @@ class PermissionSchemeMapping:
     even after email → accountId and role-name → role-id resolution.
     ``grant_ids`` maps "permission|type|parameter" to Jira's grant id, which
     grant removal needs (the grant POST answers 201 but existing grants
-    never re-answer).
+    never re-answer). ``copy_from`` records the source scheme name used at
+    create (or stamp). Inherited grants stay unmanaged even if the schema
+    later drops ``copy_from``.
     """
 
     id: str
     grants: list[dict[str, str]] = field(default_factory=list)
     grant_ids: dict[str, str] = field(default_factory=dict)
+    copy_from: str | None = None
 
     @staticmethod
     def grant_key(permission: str, holder_type: str, parameter: str) -> str:
@@ -303,6 +306,7 @@ class PermissionSchemeMapping:
                     self.grants, key=lambda g: (g.get("permission", ""), g.get("type", ""), g.get("parameter", ""))
                 ),
                 "grant_ids": dict(self.grant_ids),
+                "copy_from": self.copy_from or "",
             }
         )
 
@@ -323,6 +327,7 @@ class PermissionSchemeMapping:
                 if isinstance(g, dict)
             ],
             grant_ids={str(k): str(v) for k, v in (raw.get("grant_ids") or {}).items()},
+            copy_from=str(raw["copy_from"]) if raw.get("copy_from") else None,
         )
 
 
