@@ -46,6 +46,7 @@ from stint.lockout import (
 )
 from stint.migrations.context import MigrationContext, get_context
 from stint.migrations.exceptions import MigrationError, UnsupportedDowngradeError
+from stint.roles import casefold_role_index, held_role_ids, role_named
 from stint.schema.automation import ref_placeholder, substitute_refs, unresolved_refs
 from stint.state.file import (
     AutomationRuleMapping,
@@ -2689,7 +2690,8 @@ async def _resolve_restrict_parameters(
         if h.get("holder_type") == "user":
             account_ids.append(await dialect.resolve_user(str(h.get("holder_parameter", ""))))
     role_map = await dialect.global_project_role_ids() if role_names else {}
-    unmatched_roles = sorted({n for n in role_names if n not in role_map})
+    folded_roles = casefold_role_index(role_map)
+    unmatched_roles = sorted({n for n in role_names if n.casefold() not in folded_roles})
     if unmatched_roles:
         raise ConfigurationError(
             f"{op_name}: restrict holder project role(s) {unmatched_roles} do not exist "
@@ -2704,7 +2706,7 @@ async def _resolve_restrict_parameters(
         )
     parameters: dict[str, str] = {}
     if role_map:
-        parameters["roleIds"] = ",".join(role_map[n] for n in role_names)
+        parameters["roleIds"] = ",".join(folded_roles[n.casefold()] for n in role_names)
     if group_map:
         parameters["groupIds"] = ",".join(group_map[n] for n in group_names)
     if permission_keys:
@@ -3164,7 +3166,7 @@ async def _guard_transition_changes(
     if project_id is not None:
         memberships = await dialect.project_role_memberships(project_id, account_id)
         global_roles = await dialect.global_project_role_ids()
-        role_ids = {global_roles[n] for n in memberships if n in global_roles}
+        role_ids = held_role_ids(memberships, global_roles)
         permission_keys = sorted(
             {
                 key.strip()
@@ -3537,7 +3539,7 @@ async def _guard_project_scheme_switch(
     group_ids = await dialect.resolve_group_ids(sorted(account_groups)) if account_groups else {}
     memberships = await dialect.project_role_memberships(project_id, account_id)
     global_roles = await dialect.global_project_role_ids()
-    role_ids = {global_roles[n] for n in memberships if n in global_roles}
+    role_ids = held_role_ids(memberships, global_roles)
     before_params, before_keys = await _scheme_transition_parameters(dialect, current_scheme_id)
     after_params, after_keys = await _scheme_transition_parameters(dialect, target_scheme_id)
     permission_keys = sorted(before_keys | after_keys)
@@ -4003,7 +4005,8 @@ async def _guard_account_exempt(
             mapping = state.projects.get(key) if hasattr(state, "projects") else None
             if mapping is not None and getattr(mapping, "id", ""):
                 memberships = await dialect.project_role_memberships(mapping.id, account_id)
-                if set(memberships) & set(role_names):
+                held = {name.casefold() for name in memberships}
+                if held & {name.casefold() for name in role_names}:
                     return True
                 break  # the first resolvable bound project is authoritative
     return False
@@ -4119,7 +4122,7 @@ async def _resolve_automation_refs(
             out[placeholder] = declared
         elif kind == "role":
             roles = await dialect.global_project_role_ids()
-            role_id = roles.get(declared)
+            role_id = role_named(roles, declared)
             if role_id is None:
                 raise ConfigurationError(
                     f"{op_name}: ref {ref_name!r} -> project role {declared!r} does not exist in Jira."
