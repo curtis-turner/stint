@@ -159,6 +159,29 @@ def test_compile_empty_in_raises():
         select(p.Bug).where(p.Bug.c.severity.not_in([])).compile(state)
 
 
+def test_select_builders_return_independent_copies():
+    """where/limit/order_by must not mutate a shared Select. Branching from
+    one base query leaves the original and sibling queries unchanged.
+    """
+    import examples.company_managed.platform_schema as p
+
+    state = _platform_state()
+    base = select(p.Bug)
+    s1 = base.where(p.Bug.c.severity == "S1")
+    s2 = base.where(p.Bug.c.severity == "S2")
+    assert base.compile(state) == "created is not EMPTY"
+    assert s1.compile(state) == 'cf[10042] = "S1"'
+    assert s2.compile(state) == 'cf[10042] = "S2"'
+
+    limited = s1.limit(1)
+    assert s1.limit_n is None
+    assert limited.limit_n == 1
+
+    ordered = s1.order_by(p.Bug.c.created, "DESC")
+    assert s1.compile(state) == 'cf[10042] = "S1"'
+    assert ordered.compile(state) == 'cf[10042] = "S1" ORDER BY created DESC'
+
+
 def test_compile_order_by():
     import examples.company_managed.platform_schema as p
 
