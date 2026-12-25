@@ -178,6 +178,35 @@ def test_hydrate_list_of_name_system_fields():
     assert back.labels == ["probe-orig-label"]
 
 
+class DefaultListFieldsIT(IssueType):
+    __alias__ = "default_list_fields_it"
+    summary: str
+    components: list[str] = []
+    labels: list[str] = []
+
+
+def test_hydrate_skips_null_system_fields_like_custom_fields():
+    """Jira answers null for unset list fields. Hydration must skip those
+    Nones the same way it skips null custom fields, so the model default
+    is kept instead of crashing Pydantic with ``components=None``.
+    """
+    issue = {
+        "key": "PLAT-1",
+        "fields": {
+            "summary": "x",
+            "components": None,
+            "labels": None,
+        },
+    }
+    back = hydrate(DefaultListFieldsIT, issue, _platform_state())
+    assert back.components == []
+    assert back.labels == []
+
+    missing = hydrate(DefaultListFieldsIT, {"key": "PLAT-1", "fields": {"summary": "x"}}, _platform_state())
+    assert missing.components == []
+    assert missing.labels == []
+
+
 def test_field_keys_uses_wire_names():
     """The ?fields= request uses Jira's real (camelCase) ids."""
     keys = field_keys_for_model(ListFieldsIT, _platform_state())

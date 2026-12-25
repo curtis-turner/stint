@@ -109,8 +109,8 @@ def hydrate(
                         kwargs[attr_name] = str(category["key"])
                 continue
             raw = fields_data.get(jira_system_field_wire_id(attr_name))
-            if raw is None and field_info.is_required():
-                continue  # let Pydantic raise if truly required
+            if raw is None:
+                continue  # keep the Pydantic default, same as custom fields
             kwargs[attr_name] = _coerce_system_field(attr_name, raw)
             continue
 
