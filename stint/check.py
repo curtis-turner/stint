@@ -37,6 +37,7 @@ from stint.fields import (
     SelectField,
     jira_system_field_id,
 )
+from stint.roles import casefold_role_index, held_role_ids, role_named
 
 if TYPE_CHECKING:
     from stint.engine import Engine
@@ -48,16 +49,7 @@ if TYPE_CHECKING:
 _SELECT_STYLES = (SelectField, MultiSelectField, RadioButtonsField, CheckboxesField)
 
 
-def _role_named(roles: dict[str, Any], name: str) -> Any:
-    """Value stored under a role name. Jira role names are unique without regard to case."""
-    direct = roles.get(name)
-    if direct is not None:
-        return direct
-    folded = name.casefold()
-    for live_name, value in roles.items():
-        if live_name.casefold() == folded:
-            return value
-    return None
+_role_named = role_named
 
 
 # Attributes never expected on a create screen: derived/read-only, set
@@ -760,7 +752,7 @@ async def _check_workflows(
     group_ids = await dialect.resolve_group_ids(sorted(account_groups)) if account_groups else {}
     memberships = await dialect.project_role_memberships(proj_snap.id, account_id)
     global_roles = await dialect.global_project_role_ids()
-    role_ids = {global_roles[n] for n in memberships if n in global_roles}
+    role_ids = held_role_ids(memberships, global_roles)
     before: dict[str, dict[str, str] | None] = {}
     after: dict[str, dict[str, str] | None] = {}
     permission_keys: set[str] = set()
@@ -835,7 +827,7 @@ def _declared_restrict_parameters(
     perms = [h.key for h in holders if type(h).__name__ == "Permission"]
     if not (roles or groups or users or perms):
         return None
-    folded_roles = {name.casefold(): role_id for name, role_id in role_name_to_id.items()}
+    folded_roles = casefold_role_index(role_name_to_id)
     role_ids = [folded_roles.get(n.casefold()) for n in roles]
     if roles and any(rid is None for rid in role_ids):
         return None

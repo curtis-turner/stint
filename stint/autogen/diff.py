@@ -25,6 +25,7 @@ from stint.autogen.desired import (
 )
 from stint.fields import jira_system_field_id
 from stint.lockout import restrict_rule_parameters
+from stint.roles import casefold_role_index, role_named
 from stint.schema.automation import (
     normalized_rule_payload,
     ref_placeholder,
@@ -1889,32 +1890,19 @@ def _resolve_grant_parameter(
     return holder_parameter
 
 
-def _role_named(roles: Mapping[str, Any], name: str) -> Any:
-    """Value stored under a role name. Jira role names are unique without regard to case."""
-    direct = roles.get(name)
-    if direct is not None:
-        return direct
-    folded = name.casefold()
-    for live_name, value in roles.items():
-        if live_name.casefold() == folded:
-            return value
-    return None
-
-
 def _project_role_id(snapshot: Snapshot, name: str) -> str | None:
     """Role id for a declared name. Jira role names are unique without regard to case."""
-    role_id = _role_named(snapshot.project_roles or {}, name)
+    role_id = role_named(snapshot.project_roles or {}, name)
     return str(role_id) if role_id else None
 
 
 # ── Project role actors ──────────────────────────────────────────────
 def _live_role_by_name(snapshot: Snapshot) -> dict[str, tuple[str, str, str]]:
     """casefold(name) -> (live name, id, description)."""
-    out: dict[str, tuple[str, str, str]] = {}
     descriptions = getattr(snapshot, "project_role_descriptions", None) or {}
-    for name, role_id in (snapshot.project_roles or {}).items():
-        out[name.casefold()] = (name, role_id, descriptions.get(name, ""))
-    return out
+    return casefold_role_index(
+        {name: (name, role_id, descriptions.get(name, "")) for name, role_id in (snapshot.project_roles or {}).items()}
+    )
 
 
 def _diff_role_objects(r: DiffResult, desired: DesiredSnapshot, snapshot: Snapshot, state: StateFile) -> None:
@@ -1997,7 +1985,7 @@ def _diff_project_roles(
             r.warnings.append(f"project {alias!r}: state references id {existing_id!r} but it's not present in Jira")
             continue
         for role in want.roles:
-            live_actors = _role_named(actual.roles, role.role_name)
+            live_actors = role_named(actual.roles, role.role_name)
             actual_actors = {(a.type, a.parameter) for a in (live_actors or ()) if a.parameter}
             if not actual_actors and live_actors is None:
                 r.warnings.append(
@@ -2089,7 +2077,7 @@ def _restrict_comparable(
     declared_role_names = [p for t, p in declared if t.lower() == "projectrole"]
     if declared_role_names:
         # Role names are unique in Jira without regard to case.
-        roles_by_fold = {name.casefold(): role_id for name, role_id in (snapshot.project_roles or {}).items()}
+        roles_by_fold = casefold_role_index(snapshot.project_roles or {})
         declared_roles: list[str] | None = []
         for name in declared_role_names:
             role_id = roles_by_fold.get(name.casefold())

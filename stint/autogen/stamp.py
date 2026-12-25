@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from stint.autogen.desired import build_desired_snapshot
+from stint.roles import casefold_role_index
 from stint.state.file import (
     AutomationRuleMapping,
     CustomFieldMapping,
@@ -89,7 +90,7 @@ def stamp(
 
 def _stamp_project_roles(state, snapshot, desired, report) -> None:
     """Adopt declared roles whose names already exist. Does not create."""
-    by_fold = {name.casefold(): (name, role_id) for name, role_id in (snapshot.project_roles or {}).items()}
+    by_fold = casefold_role_index({name: (name, role_id) for name, role_id in (snapshot.project_roles or {}).items()})
     for alias, want in desired.project_roles.items():
         match = by_fold.get(want.name.casefold())
         if match is None:

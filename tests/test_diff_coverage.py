@@ -77,13 +77,13 @@ from stint.autogen.diff import (
     _diff_resolve_refs,
     _missing_screen_fields,
     _restrict_comparable,
-    _role_named,
     _screen_field_key_from_live,
     _security_level_replacement,
     diff,
     field_configuration_item_changes,
 )
 from stint.fields import TextField
+from stint.roles import role_named
 from stint.state.file import (
     AutomationRuleMapping,
     CustomFieldMapping,
@@ -732,8 +732,8 @@ def test_diff_role_objects_adopt_description_and_missing_id():
     assert any("project_role 'tracked'" in w and "not in Jira" in w for w in result.warnings)
 
     # Case-insensitive role lookup and missing name.
-    assert _role_named({"Agents": "1"}, "agents") == "1"
-    assert _role_named({"Agents": "1"}, "nope") is None
+    assert role_named({"Agents": "1"}, "agents") == "1"
+    assert role_named({"Agents": "1"}, "nope") is None
 
 
 def test_diff_workflows_adopt_create_update_and_restricts():

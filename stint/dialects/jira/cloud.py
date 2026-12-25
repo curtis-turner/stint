@@ -2514,7 +2514,7 @@ class JiraCloudDialect(AutomationRuleClient):
                 f"GET /project/{project_id}/role did not return a role-name → URL mapping (got {type(roles).__name__})."
             )
         for name, url in roles.items():
-            if str(name).lower() == role_name.lower():
+            if str(name).casefold() == role_name.casefold():
                 return str(url).rstrip("/").rsplit("/", 1)[-1]
         raise ConfigurationError(
             f"Project {project_id} has no project role named {role_name!r}. Existing roles: {sorted(map(str, roles))}."
@@ -2644,9 +2644,9 @@ class JiraCloudDialect(AutomationRuleClient):
                 if role_name and role_id:
                     roles[role_name] = role_id
             self._global_roles_cache = roles
-        lowered = name.lower()
+        folded = name.casefold()
         for role_name, role_id in self._global_roles_cache.items():
-            if role_name.lower() == lowered:
+            if role_name.casefold() == folded:
                 return role_id
         raise ConfigurationError(
             f"No project role named {name!r} exists in Jira. Known roles: {sorted(self._global_roles_cache)}."
