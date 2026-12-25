@@ -259,6 +259,9 @@ _PHASE: dict[type, int] = {
     # Roles have no parents and grants/actors resolve them by name or id.
     CreateProjectRole: 9,
     AdoptProjectRole: 9,
+    # A rename must land before grants, actors, and other holders that
+    # resolve the role by its new name.
+    UpdateProjectRole: 44,
     CreateCustomField: 10,
     CreateIssueType: 11,
     CreateFieldConfiguration: 12,
@@ -335,7 +338,6 @@ _PHASE: dict[type, int] = {
     UpdateFieldConfiguration: 77,
     UpdateFieldConfigurationScheme: 77,
     UpdateProject: 78,
-    UpdateProjectRole: 76,
     # DeleteProject runs before the scheme deletes: a project can still be
     # bound to its issuetype/screen-scheme/FC schemes, and Jira rejects
     # deleting a scheme that a project is using -- so untie at 79 instead of

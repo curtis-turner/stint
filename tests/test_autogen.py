@@ -707,6 +707,49 @@ def test_sort_orders_phases_correctly():
     ]
 
 
+def test_role_rename_sorts_before_grants_and_actors():
+    """A rename must land before grants and actors that name the new role.
+
+    Apply resolves those holders by role name, so the live role still
+    carrying the old name makes the add fail.
+    """
+    from stint.autogen.diff import (
+        AddPermissionGrant,
+        AddProjectRoleActor,
+        CreateProjectRole,
+        RemoveProjectRoleActor,
+        UpdateProjectRole,
+    )
+
+    changes: list[Change] = [
+        AddPermissionGrant(
+            scheme_alias="perm",
+            permission="BROWSE_PROJECTS",
+            holder_type="projectRole",
+            holder_parameter="Agents",
+        ),
+        AddProjectRoleActor(
+            project_alias="TRK",
+            role_name="Agents",
+            actor_type="user",
+            actor_value="svc@example.com",
+        ),
+        RemoveProjectRoleActor(
+            project_alias="TRK",
+            role_name="Agents",
+            actor_type="user",
+            actor_parameter="acct-old",
+        ),
+        UpdateProjectRole(alias="agents", name="Agents"),
+        CreateProjectRole(alias="agents", name="Agents", description=""),
+    ]
+    order = [type(c).__name__ for c in sort_changes(changes)]
+    assert order.index("CreateProjectRole") < order.index("UpdateProjectRole")
+    assert order.index("UpdateProjectRole") < order.index("AddPermissionGrant")
+    assert order.index("UpdateProjectRole") < order.index("AddProjectRoleActor")
+    assert order.index("UpdateProjectRole") < order.index("RemoveProjectRoleActor")
+
+
 def test_delete_project_sorts_before_scheme_deletes():
     """DeleteProject and DeleteIssueTypeScheme used to share phase 80, so
     the tie could order the scheme delete first — and Jira rejects deleting

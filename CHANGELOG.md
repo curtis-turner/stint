@@ -14,6 +14,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Autogenerate renames a project role before grants and actors that use the new name. Apply no longer looks up the new name while Jira still has the old one.
 - Diff, check, and apply match project role names without regard to case through one casefolded index. A declared `administrators` now matches live `Administrators` for restrict holders, automation refs, and guard writers.
 - Autogenerate and apply treat a recorded security member, permission grant, or role actor as present only when Jira still has it. A stale state record is dropped and the missing holder is added again.
 - `stint stamp --revision` refuses an id that is not in the migrations graph. Re-stamping a project keeps the recorded role actors and workflow scheme id when it fills in style or key.
