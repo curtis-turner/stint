@@ -715,9 +715,10 @@ def diff(
     accountId). The caller resolves them where the dialect is reachable;
     the diff itself stays sync so it can be exercised without HTTP.
 
-    Role actors and permission-scheme grant holders declared as user emails
-    use the same map. Project-role grant holders are resolved against the
-    snapshot's global role-name → id map inside the diff (no HTTP needed).
+    Role actors, permission-scheme grant holders, automation rule actors,
+    and automation user refs declared as user emails use the same map.
+    Project-role grant holders are resolved against the snapshot's global
+    role-name → id map inside the diff (no HTTP needed).
     """
     r = DiffResult()
 
@@ -2584,12 +2585,22 @@ def _rule_payload_comparable(
     if resolved is None and mapping_refs:
         # Fall back to the refs a previous apply resolved (recorded in
         # state, like role actors): a re-diff stays idempotent without
-        # re-resolving emails/roles.
+        # re-resolving emails/roles. A group ref forces this fallback, so
+        # overlay any user ref the caller has already resolved — otherwise
+        # a declared email change stays hidden behind the recorded accountId.
         resolved = {
             ref_placeholder(kind, ref_name): mapping_refs[ref_name]
             for ref_name, kind, _declared in want.refs
             if mapping_refs.get(ref_name)
         }
+        for ref_name, kind, declared in want.refs:
+            if kind != "user":
+                continue
+            user_id = (member_params or {}).get(declared)
+            if user_id is None and "@" not in declared:
+                user_id = declared
+            if user_id is not None:
+                resolved[ref_placeholder(kind, ref_name)] = user_id
     if resolved is None:
         return None
     declared = substitute_refs(json.loads(json.dumps(want.payload)), resolved)

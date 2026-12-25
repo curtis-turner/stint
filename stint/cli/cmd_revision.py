@@ -263,8 +263,9 @@ def _run_autogenerate(
             # cache is warm — lets the diff compare like with like instead
             # of re-emitting every email member as a phantom add each
             # revision (which Jira then rejects as "already exists").
-            # Security-level members, project role actors, and permission
-            # grant holders all share the same convention and resolution.
+            # Security-level members, project role actors, permission
+            # grant holders, automation rule actors, and automation user
+            # refs all share the same convention and resolution.
             resolved: dict[str, str] = {}
             for scheme in desired.security_schemes.values():
                 for level in scheme.levels:
@@ -289,6 +290,16 @@ def _run_autogenerate(
                         continue
                     if grant.holder_parameter not in resolved:
                         resolved[grant.holder_parameter] = await engine.dialect.resolve_user(grant.holder_parameter)
+            for rule in desired.automation_rules.values():
+                declared_users: list[str] = []
+                if rule.actor and "@" in rule.actor:
+                    declared_users.append(rule.actor)
+                for _name, kind, declared in rule.refs:
+                    if kind == "user" and "@" in declared:
+                        declared_users.append(declared)
+                for email in declared_users:
+                    if email not in resolved:
+                        resolved[email] = await engine.dialect.resolve_user(email)
             return snapshot, resolved
         finally:
             await engine.close()

@@ -860,6 +860,75 @@ def test_diff_flags_actor_drift():
     assert not [c for c in result.changes if isinstance(c, UpdateAutomationRule)]
 
 
+def test_diff_user_ref_email_overrides_recorded_refs_when_group_blocks_resolve(tmp_path: Any):
+    """A group ref makes ``_diff_resolve_refs`` return None, so the payload
+    comparison falls back to the refs recorded at the last apply. A newly
+    resolved user email must still replace that recorded accountId, or a
+    declared owner change stays invisible.
+    """
+    payload = {
+        "name": "TRK: notify owner",
+        "trigger": {"component": "TRIGGER", "type": "jira.issue.event.trigger:updated", "value": {}},
+        "components": [
+            {
+                "component": "ACTION",
+                "type": "jira.issue.comment",
+                "value": {"comment": "owner: {{stint.user.owner}} watchers: {{stint.group.watchers}}"},
+            }
+        ],
+    }
+    path = tmp_path / "notify.json"
+    path.write_text(json.dumps(payload))
+    rule = AutomationRule(
+        alias="trk_notify",
+        name="TRK: notify owner",
+        payload=path,
+        refs={"owner": User("new-owner@example.com"), "watchers": Group("watchers")},
+        actor=User("actor@example.com"),
+    )
+    AutomationRuleScheme(alias="trk_rules", name="TRK Automation", rules=[rule])
+
+    class Bug(IssueType):
+        __alias__ = "bug"
+
+    class Tracked(Project):
+        __key__ = "TRK"
+        __issuetypes__ = [Bug]
+        __automation_rule_scheme__ = AutomationRuleScheme(alias="trk_rules", rules=[rule])
+
+    desired = build_desired_snapshot()
+    want = desired.automation_rules["trk_notify"]
+    state = _state()
+    state.automation_rules["trk_notify"] = AutomationRuleMapping(
+        id="uuid-1",
+        name=want.name,
+        refs={"owner": "acct-old-owner", "watchers": "g-watchers"},
+    )
+    reflected = {
+        "name": want.name,
+        "trigger": payload["trigger"],
+        "components": [
+            {
+                "component": "ACTION",
+                "type": "jira.issue.comment",
+                "value": {"comment": "owner: acct-old-owner watchers: g-watchers"},
+            }
+        ],
+        "actor": {"type": "ACCOUNT_ID", "actor": "acct-actor"},
+    }
+    snap = _snapshot()
+    snap.automation_rules["uuid-1"] = _rule_snapshot(
+        want.name, reflected, scope=(f"ari:cloud:jira:{CLOUD_ID}:project/10010",)
+    )
+    result = diff(
+        desired=desired,
+        snapshot=snap,
+        state=state,
+        member_params={"new-owner@example.com": "acct-new-owner", "actor@example.com": "acct-actor"},
+    )
+    assert any(isinstance(c, UpdateAutomationRule) for c in result.changes)
+
+
 def test_diff_flags_payload_drift():
     _controlled_schema()
     state = _state()

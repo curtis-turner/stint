@@ -14,6 +14,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Autogenerate resolves automation rule actor emails and user-ref emails before diffing. A live actor change or a declared user-ref change is no longer reported as in sync.
 - Screen field adds fall back to the first live tab when a stamped screen has no tab named `Fields`. Apply no longer fails looking up that implicit tab name.
 - Diff and check follow a managed workflow by its recorded id and report a live name that no longer matches the declaration. Check also compares each declared transition's from- and to-statuses, not only its name.
 - Autogenerate renames a project role before grants and actors that use the new name. Apply no longer looks up the new name while Jira still has the old one.
