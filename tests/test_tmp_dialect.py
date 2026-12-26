@@ -551,6 +551,23 @@ async def test_read_layout_raises_when_pageinfo_shape_drifts():
         await _dialect().read_layout(project_id="10001", issuetype_id=10007)
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_read_layout_raises_when_config_node_missing():
+    """A container field with no configuration node used to be dropped.
+    write_layout is a full-replacement PUT built from this read, so the
+    next apply would delete that field from the layout.
+    """
+    resp = _layout_response()
+    nodes = resp["data"]["issueLayoutConfiguration"]["metadata"]["configuration"]["items"]["nodes"]
+    resp["data"]["issueLayoutConfiguration"]["metadata"]["configuration"]["items"]["nodes"] = [
+        node for node in nodes if node["fieldItemId"] != "assignee"
+    ]
+    respx.post(GIRA_URL).mock(return_value=httpx.Response(200, json=resp))
+    with pytest.raises(TmpApiError, match="assignee"):
+        await _dialect().read_layout(project_id="10001", issuetype_id=10007)
+
+
 # ── create_worktype / delete_worktype ──────────────────────────────────
 ISSUETYPE_URL = f"{SIMPLIFIED_URL}/project/10001/settings/issuetype"
 
