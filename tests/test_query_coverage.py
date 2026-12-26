@@ -61,7 +61,19 @@ from stint.query.adf import (
     wrap_plain_text,
 )
 from stint.query.columns import Columns
-from stint.query.expr import Column, Expression, _field_type_of, _quote, and_
+from stint.query.expr import (
+    Column,
+    Expression,
+    _cascade_matches,
+    _Cmp,
+    _field_type_of,
+    _MatchAll,
+    _quote,
+    and_,
+    matches,
+    needs_exact_text_match,
+    rewrite_exact_text_for_search,
+)
 from stint.query.fields import (
     custom_field_ids_for_alias,
     missing_custom_field_message,
@@ -220,7 +232,7 @@ def test_column_hash_comparisons_and_unmapped_field_shapes():
     assert _Plain.c.created.__le__("a").compile(state) == 'created <= "a"'
     assert _Plain.c.created.__gt__("a").compile(state) == 'created > "a"'
     assert _Plain.c.created.__ge__("a").compile(state) == 'created >= "a"'
-    assert _Plain.c.summary.not_in(["x", "y"]).compile(state) == '(summary !~ "x" AND summary !~ "y")'
+    assert _Plain.c.summary.not_in(["x", "y"]).compile(state) == "created is not EMPTY"
     assert _Plain.c.created.not_in(["a", "b"]).compile(state) == 'created not in ("a", "b")'
     orphan = Column(model=_Plain, attr_name="not_a_field", cf_alias=None)
     assert _field_type_of(orphan) is None
@@ -761,3 +773,23 @@ def test_select_compile_ands_multiple_filters():
     jql = stmt.compile(StateFile(env="dev", jira_url=BASE))
     assert "AND" in jql
     assert not_(or_(_Plain.c.summary.contains("a"))).compile(StateFile(env="dev", jira_url=BASE)).startswith("NOT")
+
+
+def test_exact_text_helpers_cover_match_all_and_unknown_nodes():
+    match_all = _MatchAll()
+    assert rewrite_exact_text_for_search(match_all) is match_all
+    assert match_all.compile(StateFile(env="dev", jira_url=BASE)) == "created is not EMPTY"
+    assert needs_exact_text_match(match_all) is False
+    assert needs_exact_text_match(_Plain.c.summary.contains("a")) is False
+    assert matches(match_all, _Plain(summary="x")) is True
+    assert matches(Expression(), _Plain(summary="x")) is True
+    rewritten_in = rewrite_exact_text_for_search(_Plain.c.summary.in_(["a"]))
+    assert rewritten_in is not None
+    rewritten_created_ne = rewrite_exact_text_for_search(_Plain.c.created.not_in(["a"]))
+    assert rewritten_created_ne.compile(StateFile(env="dev", jira_url=BASE)) == 'created not in ("a")'
+    unknown = Expression()
+    assert rewrite_exact_text_for_search(unknown) is unknown
+    assert _cascade_matches(None, "is", None) is True
+    assert _cascade_matches((None, None), "is not", None) is False
+    assert matches(_Cmp(_Plain.c.summary, "!~", "boom"), _Plain(summary="other")) is True
+    assert matches(_Cmp(_Plain.c.created, "??", "x"), _Plain(summary="x", created="t")) is True

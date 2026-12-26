@@ -14,6 +14,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Text `==` and `in_` no longer return fuzzy `~` hits. Search escapes Lucene specials in `~` operands, then `session.scalars()` keeps exact hydrated matches and continues paging until `limit` is filled. Text `!=` and `not_in` drop exact matches after search instead of compiling to `!~`.
 - Issue write payloads send `resolution`, `issuetype`, and `security` as `{"name": ...}` objects instead of bare strings. Read-only system fields `created`, `updated`, and `status` are omitted from create and update payloads.
 - After an insert, the dirty-tracking baseline records `reporter` as unset because create strips it. The same `commit()` then PUTs the reporter the caller set, instead of treating the dropped value as already written.
 - `commit()` after `PartialCommitError` keeps failed inserts and deletes pending so the next `commit()` retries them. Mutating an issue and then deleting it sends DELETE only, with no pointless PUT of the dirty fields.

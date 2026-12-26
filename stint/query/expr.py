@@ -55,6 +55,24 @@ def _quote(value: Any) -> str:
     return '"' + s + '"'
 
 
+# Lucene specials inside a JQL ~ / !~ operand. JQL unquotes the string
+# first, so each backslash is doubled again by _quote: `[` becomes `\\[`.
+_LUCENE_SPECIAL = frozenset('\\+-&|!(){}[]^"~*?:')
+# Jira has no exact-match operator for text. Candidate search for `!=` /
+# `not_in` / `NOT (==)` cannot use `!~` (that is "does not contain"), so
+# those predicates compile to a tautology and scalars() post-filters.
+_MATCH_ALL_JQL = "created is not EMPTY"
+
+
+def _escape_lucene(value: str) -> str:
+    return "".join(f"\\{ch}" if ch in _LUCENE_SPECIAL else ch for ch in value)
+
+
+def _quote_text(value: Any) -> str:
+    """Quote a text-search operand after Lucene-escaping it."""
+    return _quote(_escape_lucene(str(value)))
+
+
 def _quote_list(values: list[Any]) -> str:
     return "(" + ", ".join(_quote(v) for v in values) + ")"
 
@@ -335,12 +353,15 @@ class _Cmp(Expression):
                 f"{field} {self.op} None is not valid JQL; use is_null() or is_not_null() for empty checks"
             )
         _reject_unresolved_user_email(self.column, self.value)
+        if self.op in ("~", "!~"):
+            return f"{field} {self.op} {_quote_text(self.value)}"
         if self.op in ("=", "!=") and _is_text(self.column):
             # Text fields take ~ / !~ only; = is rejected server-side
-            # ("not supported by the field", live). Jira has no exact-match
-            # operator for text, so the rewrite keeps the query runnable.
-            op = "~" if self.op == "=" else "!~"
-            return f"{field} {op} {_quote(self.value)}"
+            # ("not supported by the field", live). `~` is the candidate
+            # query for exact `==`; exact `!=` cannot use `!~`.
+            if self.op == "!=":
+                return _MATCH_ALL_JQL
+            return f"{field} ~ {_quote_text(self.value)}"
         return f"{field} {self.op} {_quote(self.value)}"
 
 
@@ -359,7 +380,7 @@ class _In(Expression):
             # OR-combine into one clause per value.
             return "(" + " OR ".join(_cascade_clause(field, "in", v) for v in self.values) + ")"
         if _is_text(self.column):
-            return "(" + " OR ".join(f"{field} ~ {_quote(v)}" for v in self.values) + ")"
+            return "(" + " OR ".join(f"{field} ~ {_quote_text(v)}" for v in self.values) + ")"
         return f"{field} in {_quote_list(self.values)}"
 
 
@@ -376,7 +397,8 @@ class _NotIn(Expression):
         if _is_cascading(self.column):
             return "(" + " AND ".join(_cascade_clause(field, "not in", v) for v in self.values) + ")"
         if _is_text(self.column):
-            return "(" + " AND ".join(f"{field} !~ {_quote(v)}" for v in self.values) + ")"
+            # `!~` would drop superstrings; exact not_in is a post-filter.
+            return _MATCH_ALL_JQL
         return f"{field} not in {_quote_list(self.values)}"
 
 
@@ -385,7 +407,15 @@ class _And(Expression):
     parts: list[Expression]
 
     def compile(self, state: StateFile) -> str:
-        return "(" + " AND ".join(p.compile(state) for p in self.parts) + ")"
+        rewritten = rewrite_exact_text_for_search(self)
+        if rewritten is not self:
+            return rewritten.compile(state)
+        clauses = [p.compile(state) for p in self.parts if not isinstance(p, _MatchAll)]
+        if not clauses:
+            return _MATCH_ALL_JQL
+        if len(clauses) == 1:
+            return clauses[0]
+        return "(" + " AND ".join(clauses) + ")"
 
 
 @dataclass
@@ -393,6 +423,11 @@ class _Or(Expression):
     parts: list[Expression]
 
     def compile(self, state: StateFile) -> str:
+        rewritten = rewrite_exact_text_for_search(self)
+        if rewritten is not self:
+            return rewritten.compile(state)
+        if any(isinstance(p, _MatchAll) for p in self.parts):
+            return _MATCH_ALL_JQL
         return "(" + " OR ".join(p.compile(state) for p in self.parts) + ")"
 
 
@@ -401,7 +436,166 @@ class _Not(Expression):
     inner: Expression
 
     def compile(self, state: StateFile) -> str:
+        rewritten = rewrite_exact_text_for_search(self)
+        if rewritten is not self:
+            return rewritten.compile(state)
         return f"NOT ({self.inner.compile(state)})"
+
+
+@dataclass
+class _MatchAll(Expression):
+    """Candidate JQL that matches every created issue. Used when exact
+    text inequality cannot be expressed as `!~`.
+    """
+
+    def compile(self, state: StateFile) -> str:
+        return _MATCH_ALL_JQL
+
+
+def needs_exact_text_match(expr: Expression) -> bool:
+    """True when JQL can only approximate the predicate and scalars()
+    must drop non-exact text rows after hydration.
+    """
+    if isinstance(expr, _Cmp):
+        return _is_text(expr.column) and expr.op in ("=", "!=") and expr.value is not None
+    if isinstance(expr, (_In, _NotIn)):
+        return _is_text(expr.column)
+    if isinstance(expr, (_And, _Or)):
+        return any(needs_exact_text_match(part) for part in expr.parts)
+    if isinstance(expr, _Not):
+        return needs_exact_text_match(expr.inner)
+    return False
+
+
+def needs_exact_text_match_filters(filters: list[Expression]) -> bool:
+    return any(needs_exact_text_match(expr) for expr in filters)
+
+
+def rewrite_exact_text_for_search(expr: Expression) -> Expression:
+    """Widen exact text predicates to a candidate JQL tree.
+
+    `==` / `in_` become `~` (contains is a superset of equality). `!=` /
+    `not_in` / `NOT (==)` become match-all, because `!~` is a subset of
+    exact inequality. `NOT` of a widened tree is match-all so search
+    cannot drop rows the post-filter would keep.
+    """
+    if isinstance(expr, _MatchAll):
+        return expr
+    if isinstance(expr, _Cmp):
+        if _is_text(expr.column) and expr.value is not None:
+            if expr.op == "=":
+                return _Cmp(expr.column, "~", expr.value)
+            if expr.op == "!=":
+                return _MatchAll()
+        return expr
+    if isinstance(expr, _In):
+        return expr
+    if isinstance(expr, _NotIn):
+        return _MatchAll() if _is_text(expr.column) else expr
+    if isinstance(expr, _And):
+        parts = [rewrite_exact_text_for_search(part) for part in expr.parts]
+        if all(new is old for new, old in zip(parts, expr.parts, strict=True)):
+            return expr
+        return _And(parts)
+    if isinstance(expr, _Or):
+        parts = [rewrite_exact_text_for_search(part) for part in expr.parts]
+        if all(new is old for new, old in zip(parts, expr.parts, strict=True)):
+            return expr
+        return _Or(parts)
+    if isinstance(expr, _Not):
+        inner = expr.inner
+        if isinstance(inner, _Cmp) and _is_text(inner.column) and inner.value is not None:
+            if inner.op == "=":
+                return _MatchAll()
+            if inner.op == "!=":
+                return _Cmp(inner.column, "~", inner.value)
+        if needs_exact_text_match(inner):
+            return _MatchAll()
+        return expr
+    return expr
+
+
+def _cascade_matches(actual: Any, op: str, value: Any) -> bool:
+    parent, child = _cascade_parts(value)
+    positive = op in ("=", "in", "is")
+    if parent is None:
+        empty = actual is None or actual == (None, None)
+        return empty if positive else not empty
+    if not isinstance(actual, tuple) or len(actual) != 2:
+        matched = False
+    elif child is None:
+        matched = actual[0] == parent
+    else:
+        matched = actual == (parent, child)
+    if op in ("!=", "not in", "is not"):
+        return not matched
+    return matched
+
+
+def _contains_text(actual: Any, needle: Any) -> bool:
+    return str(needle).casefold() in str(actual or "").casefold()
+
+
+def matches(expr: Expression, instance: Any) -> bool:
+    """Evaluate ``expr`` against a hydrated instance.
+
+    Used after search when the candidate JQL is a superset of the exact
+    text predicate. ``contains()`` is a case-insensitive substring check
+    here; a contains-only query skips this and trusts Lucene.
+    """
+    if isinstance(expr, _Cmp):
+        actual = getattr(instance, expr.column.attr_name, None)
+        if expr.op == "is" or (expr.op == "=" and expr.value is None):
+            return actual is None
+        if expr.op == "is not" or (expr.op == "!=" and expr.value is None):
+            return actual is not None
+        if _is_cascading(expr.column):
+            return _cascade_matches(actual, expr.op, expr.value)
+        if expr.op == "~":
+            return _contains_text(actual, expr.value)
+        if expr.op == "!~":
+            return not _contains_text(actual, expr.value)
+        if expr.op == "=":
+            return actual == expr.value
+        if expr.op == "!=":
+            return actual != expr.value
+        try:
+            if expr.op == "<":
+                return actual < expr.value
+            if expr.op == "<=":
+                return actual <= expr.value
+            if expr.op == ">":
+                return actual > expr.value
+            if expr.op == ">=":
+                return actual >= expr.value
+        except TypeError:
+            return True
+        return True
+    if isinstance(expr, _In):
+        actual = getattr(instance, expr.column.attr_name, None)
+        if _is_cascading(expr.column):
+            return any(_cascade_matches(actual, "in", value) for value in expr.values)
+        if isinstance(actual, list):
+            return any(item in expr.values for item in actual)
+        return actual in expr.values
+    if isinstance(expr, _NotIn):
+        actual = getattr(instance, expr.column.attr_name, None)
+        if _is_cascading(expr.column):
+            return all(_cascade_matches(actual, "not in", value) for value in expr.values)
+        if isinstance(actual, list):
+            return all(item not in expr.values for item in actual)
+        return actual not in expr.values
+    if isinstance(expr, _And):
+        return all(matches(part, instance) for part in expr.parts)
+    if isinstance(expr, _Or):
+        return any(matches(part, instance) for part in expr.parts)
+    if isinstance(expr, _Not):
+        return not matches(expr.inner, instance)
+    return True
+
+
+def matches_filters(filters: list[Expression], instance: Any) -> bool:
+    return all(matches(expr, instance) for expr in filters)
 
 
 # ── Public combinators ───────────────────────────────────────────────
