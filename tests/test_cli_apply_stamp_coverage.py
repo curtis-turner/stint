@@ -304,6 +304,7 @@ def test_describe_change_all_kinds_and_unhandled():
         DeleteField,
         DeleteWorkType,
         DropFieldMapping,
+        DropWorkTypeMapping,
         SetLayout,
         UpdateField,
         UpsertAutomationRule,
@@ -315,12 +316,14 @@ def test_describe_change_all_kinds_and_unhandled():
     assert _describe_change(DeleteField("a")) == ("-", "delete_field")
     assert _describe_change(CreateWorkType("a")) == ("+", "create_worktype")
     assert _describe_change(DeleteWorkType("a")) == ("-", "delete_worktype")
+    assert _describe_change(DropFieldMapping("a")) == ("-", "drop_field_mapping")
+    assert _describe_change(DropWorkTypeMapping("a")) == ("-", "drop_worktype_mapping")
     assert _describe_change(SetLayout("a")) == ("~", "set_layout")
     assert _describe_change(UpsertAutomationRule("a", "create")) == ("+", "automation_rule (create)")
     assert _describe_change(UpsertAutomationRule("a", "update")) == ("~", "automation_rule (update)")
     assert _describe_change(DeleteAutomationRule("a")) == ("-", "delete_automation_rule")
     with pytest.raises(AssertionError, match="unhandled TmpChange"):
-        _describe_change(DropFieldMapping("a"))  # type: ignore[arg-type]
+        _describe_change(object())  # ty: ignore[invalid-argument-type]
 
 
 @respx.mock

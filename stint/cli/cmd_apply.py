@@ -327,6 +327,8 @@ def _describe_change(change: TmpChange) -> tuple[str, str]:
         DeleteAutomationRule,
         DeleteField,
         DeleteWorkType,
+        DropFieldMapping,
+        DropWorkTypeMapping,
         SetLayout,
         UpdateField,
         UpsertAutomationRule,
@@ -344,6 +346,10 @@ def _describe_change(change: TmpChange) -> tuple[str, str]:
         return "+", "create_worktype"
     if isinstance(change, DeleteWorkType):
         return "-", "delete_worktype"
+    if isinstance(change, DropFieldMapping):
+        return "-", "drop_field_mapping"
+    if isinstance(change, DropWorkTypeMapping):
+        return "-", "drop_worktype_mapping"
     if isinstance(change, SetLayout):
         return "~", "set_layout"
     if isinstance(change, UpsertAutomationRule):

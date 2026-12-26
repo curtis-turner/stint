@@ -38,6 +38,7 @@ from stint.dialects.jira.tmp.reconcile import (
     DeleteField,
     DeleteWorkType,
     DropFieldMapping,
+    DropWorkTypeMapping,
     SetLayout,
     TmpAmbiguousFieldError,
     TmpChange,
@@ -337,7 +338,8 @@ def test_plan_tmp_deletes_only_when_allow_delete():
     # in Jira): dropping the stale bookkeeping is all that's left to do,
     # and a real DELETE would abort against the dead id on every run (M17).
     assert DropFieldMapping("gone") in changes
-    assert DeleteWorkType("gone_wt") in changes
+    assert DropWorkTypeMapping("gone_wt") in changes
+    assert DeleteWorkType("gone_wt") not in changes
 
 
 def test_plan_tmp_deletes_live_tracked_field_when_allow_delete():
@@ -557,7 +559,10 @@ async def test_tmp_delete_field_noop_if_absent_from_state():
 @respx.mock
 async def test_tmp_upsert_worktype_noop_if_already_in_state():
     ctx = _ctx(TmpState(worktypes={"bug": "10007"}))
-    await tmp_upsert_worktype(ctx, TmpDesiredWorkType(alias="bug", name="Bug"))
+    with patch.object(
+        ctx.dialect, "list_worktypes", return_value=[IssueTypeSnapshot(id="10007", name="Bug", project_scoped=True)]
+    ):
+        await tmp_upsert_worktype(ctx, TmpDesiredWorkType(alias="bug", name="Bug"))
     assert ctx.state.worktypes["bug"] == "10007"
 
 
@@ -1500,6 +1505,196 @@ def test_plan_tmp_dead_mapping_with_allow_delete_drops_bookkeeping():
     snapshot = TmpSnapshot(snapshot=_empty_snapshot())
     changes = plan_tmp(desired, snapshot, state, allow_delete=True)
     assert changes == [DropFieldMapping("gone")]
+
+
+def test_plan_tmp_recovers_tracked_worktype_whose_id_vanished():
+    """A work type deleted by hand in Jira leaves a stale state mapping.
+    The plan used to emit SetLayout against the dead id, and apply then
+    read that layout and aborted on every run. Re-create instead."""
+    desired = build_tmp_desired(_make_project())
+    snap = _empty_snapshot()
+    snap.custom_fields["customfield_1"] = CustomFieldSnapshot(
+        id="customfield_1", name="Severity", type_id=SelectField.jira_type_id, options={"S1": "1", "S2": "2"}
+    )
+    snap.custom_fields["customfield_2"] = CustomFieldSnapshot(
+        id="customfield_2", name="Root Cause", type_id=TextField.jira_type_id, options={}
+    )
+    snapshot = TmpSnapshot(snapshot=snap)  # work type 10007 is gone from Jira
+    state = TmpState(
+        fields={"severity": "customfield_1", "root_cause": "customfield_2"},
+        worktypes={"bug": "10007"},
+    )
+    changes = plan_tmp(desired, snapshot, state)
+    assert CreateWorkType("bug") in changes
+    assert SetLayout("bug") in changes
+    assert DeleteWorkType("bug") not in changes
+
+
+def test_plan_tmp_dead_worktype_with_allow_delete_drops_bookkeeping():
+    """--allow-delete on a work type whose id is already gone from Jira
+    must not DELETE the dead id. Only the state mapping remains."""
+    desired = TmpDesired(project_key="VM")
+    state = TmpState(worktypes={"gone_wt": "10099"}, layout_ids={"gone_wt": "layout-gone"})
+    snapshot = TmpSnapshot(snapshot=_empty_snapshot())
+    changes = plan_tmp(desired, snapshot, state, allow_delete=True)
+    assert changes == [DropWorkTypeMapping("gone_wt")]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_upsert_worktype_rebinds_stale_mapping_to_same_name_worktype():
+    """Hand-deleted id, but a same-name work type is still in the project:
+    adopt that live id instead of creating a duplicate."""
+    create_route = respx.post(f"{SIMPLIFIED_URL}/project/10001/settings/issuetype").mock(
+        return_value=httpx.Response(201, json={"id": "10099", "name": "Bug", "hierarchyLevel": 0})
+    )
+    state = TmpState(worktypes={"bug": "10007"})
+    ctx = _ctx(state)
+    desired = TmpDesiredWorkType(alias="bug", name="Bug", description="A bug", field_aliases=())
+    with patch.object(
+        ctx.dialect, "list_worktypes", return_value=[IssueTypeSnapshot(id="10008", name="Bug", project_scoped=True)]
+    ):
+        await tmp_upsert_worktype(ctx, desired)
+    assert state.worktypes["bug"] == "10008"
+    assert not create_route.called
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_upsert_worktype_recreates_when_stale_mapping_has_no_match():
+    create_route = respx.post(f"{SIMPLIFIED_URL}/project/10001/settings/issuetype").mock(
+        return_value=httpx.Response(201, json={"id": "10099", "name": "Bug", "hierarchyLevel": 0})
+    )
+    state = TmpState(worktypes={"bug": "10007"})
+    ctx = _ctx(state)
+    desired = TmpDesiredWorkType(alias="bug", name="Bug", description="A bug", field_aliases=())
+    with patch.object(ctx.dialect, "list_worktypes", return_value=[]):
+        await tmp_upsert_worktype(ctx, desired)
+    assert state.worktypes["bug"] == "10099"
+    assert create_route.called
+
+
+def test_plan_tmp_live_worktype_without_layout_still_sets_layout():
+    """A work type reflect listed but whose layout was not loaded is still
+    live. Recreating it would duplicate the issue type."""
+    desired = build_tmp_desired(_make_project())
+    snap = _empty_snapshot()
+    snap.custom_fields["customfield_1"] = CustomFieldSnapshot(
+        id="customfield_1", name="Severity", type_id=SelectField.jira_type_id, options={"S1": "1", "S2": "2"}
+    )
+    snap.custom_fields["customfield_2"] = CustomFieldSnapshot(
+        id="customfield_2", name="Root Cause", type_id=TextField.jira_type_id, options={}
+    )
+    snap.issuetypes["10007"] = IssueTypeSnapshot(id="10007", name="Bug", project_scoped=True)
+    snapshot = TmpSnapshot(snapshot=snap)
+    state = TmpState(
+        fields={"severity": "customfield_1", "root_cause": "customfield_2"},
+        worktypes={"bug": "10007"},
+    )
+    changes = plan_tmp(desired, snapshot, state)
+    assert CreateWorkType("bug") not in changes
+    assert SetLayout("bug") in changes
+
+
+@pytest.mark.asyncio
+async def test_apply_tmp_plan_drops_dead_worktype_mapping():
+    desired = TmpDesired(project_key="VM")
+    snapshot = TmpSnapshot(snapshot=_empty_snapshot())
+    state = TmpState(worktypes={"gone_wt": "10099"}, layout_ids={"gone_wt": "layout-gone"})
+    ctx = _ctx(state)
+    await apply_tmp_plan(ctx, [DropWorkTypeMapping("gone_wt")], desired, snapshot)
+    assert state.worktypes == {}
+    assert state.layout_ids == {}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_apply_tmp_plan_recreates_hand_deleted_worktype():
+    """Apply used to read the stale work-type id and abort. It now creates
+    a replacement and writes that work type's layout."""
+    desired = build_tmp_desired(_make_project())
+    snap = _empty_snapshot()
+    snap.custom_fields["customfield_1"] = CustomFieldSnapshot(
+        id="customfield_1", name="Severity", type_id=SelectField.jira_type_id, options={"S1": "1", "S2": "2"}
+    )
+    snap.custom_fields["customfield_2"] = CustomFieldSnapshot(
+        id="customfield_2", name="Root Cause", type_id=TextField.jira_type_id, options={}
+    )
+    snapshot = TmpSnapshot(snapshot=snap)
+    state = TmpState(
+        fields={"severity": "customfield_1", "root_cause": "customfield_2"},
+        worktypes={"bug": "10007"},
+        layout_ids={"bug": "layout-old"},
+    )
+    changes = plan_tmp(desired, snapshot, state)
+
+    respx.get(f"{BASE}/rest/api/3/issuetype/project").mock(return_value=httpx.Response(200, json=[]))
+    respx.post(f"{SIMPLIFIED_URL}/project/10001/settings/issuetype").mock(
+        return_value=httpx.Response(201, json={"id": "10099", "name": "Bug", "avatarId": 10321, "hierarchyLevel": 0})
+    )
+    respx.post(GIRA_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {
+                    "issueLayoutConfiguration": {
+                        "__typename": "JiraIssueLayoutConfigurationResult",
+                        "issueLayoutResult": {
+                            "id": "layout-new",
+                            "name": "VM-Bug",
+                            "usageInfo": {
+                                "edges": [
+                                    {
+                                        "currentProject": True,
+                                        "node": {
+                                            "layoutOwners": [
+                                                {
+                                                    "__typename": "JiraIssueLayoutIssueTypeOwner",
+                                                    "id": "10099",
+                                                    "name": "Bug",
+                                                    "description": "A bug",
+                                                    "avatarId": "10321",
+                                                    "iconUrl": "x",
+                                                }
+                                            ]
+                                        },
+                                    }
+                                ]
+                            },
+                            "containers": [],
+                        },
+                        "metadata": {"configuration": {"items": {"nodes": [], "pageInfo": {"hasNextPage": False}}}},
+                    }
+                }
+            },
+        )
+    )
+    put_route = respx.put(f"{ISSUE_LAYOUTS_URL}/layout-new").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "owners": [
+                    {
+                        "type": "ISSUE_TYPE",
+                        "data": {
+                            "id": 10099,
+                            "name": "Bug",
+                            "description": "A bug",
+                            "avatarId": 10321,
+                            "iconUrl": "x",
+                        },
+                    }
+                ],
+                "issueLayoutConfig": {"items": []},
+            },
+        )
+    )
+
+    ctx = _ctx(state)
+    await apply_tmp_plan(ctx, changes, desired, snapshot)
+    assert state.worktypes["bug"] == "10099"
+    assert state.layout_ids["bug"] == "layout-new"
+    assert put_route.called
 
 
 # ── Field drift now covers description and type (M18) ────────────────

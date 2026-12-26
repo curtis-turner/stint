@@ -93,6 +93,19 @@ class DeleteWorkType:
 
 
 @dataclass(frozen=True)
+class DropWorkTypeMapping:
+    """Remove only the stale alias->id mapping (bookkeeping, no wire call).
+
+    Emitted instead of ``DeleteWorkType`` when ``--allow-delete`` would
+    remove a work type whose mapped id is already gone from Jira
+    (hand-deleted in the UI): a real DELETE against the stale id aborts
+    identically on every run.
+    """
+
+    alias: str
+
+
+@dataclass(frozen=True)
 class SetLayout:
     alias: str  # work-type alias
 
@@ -127,6 +140,7 @@ TmpChange = (
     | DropFieldMapping
     | CreateWorkType
     | DeleteWorkType
+    | DropWorkTypeMapping
     | SetLayout
     | UpsertAutomationRule
     | DeleteAutomationRule
@@ -174,6 +188,7 @@ _APPLY_PHASE: dict[type, int] = {
     DeleteAutomationRule: 4,
     DeleteField: 4,
     DropFieldMapping: 4,
+    DropWorkTypeMapping: 4,
 }
 
 
@@ -376,6 +391,17 @@ def find_untracked_fields(desired: TmpDesired, snapshot: TmpSnapshot, state: Tmp
     return tuple(sorted(leftovers, key=lambda f: (f.name, f.field_id)))
 
 
+def _worktype_present(snapshot: TmpSnapshot, worktype_id: str) -> bool:
+    """True when reflect still saw this work type.
+
+    Reflect records every live work type in ``snapshot.issuetypes`` and
+    reads its layout into ``snapshot.layouts``. Either record is enough:
+    some callers build a layout-only snapshot. A hand-deleted work type
+    is in neither.
+    """
+    return worktype_id in snapshot.layouts or worktype_id in snapshot.snapshot.issuetypes
+
+
 def _layout_drifted(current: TmpLayout, desired: TmpDesiredWorkType, desired_field_ids: set[str]) -> bool:
     if current.owner.name != desired.name or current.owner.description != desired.description:
         return True
@@ -424,6 +450,11 @@ def plan_tmp(
     hand-deleted in the UI) is an equally recoverable dead end (M17): the
     alias re-binds via the same adoption scan or creates fresh, so an
     ``UpdateField`` against the stale id can no longer abort every run.
+
+    A tracked work type whose id is gone is the same dead end: the plan
+    emits ``CreateWorkType``, and apply re-adopts a same-name work type
+    or creates a fresh one. ``--allow-delete`` on a dead work-type
+    mapping drops only the bookkeeping.
 
     Deletions are opt-in (``allow_delete``, mirroring ``autogen.diff``'s same
     safety default) since TMP writes have no undo.
@@ -490,9 +521,13 @@ def plan_tmp(
                     changes.append(DropFieldMapping(alias))
 
     for alias, dw in desired.worktypes.items():
-        if alias not in state.worktypes:
+        mapped_id = state.worktypes.get(alias)
+        if mapped_id is None or not _worktype_present(snapshot, mapped_id):
+            # Unmapped, or the tracked id is gone from Jira (hand-deleted).
+            # SetLayout against the stale id re-reads that layout and aborts
+            # every run. CreateWorkType re-adopts a same-name work type or
+            # creates a fresh one, then SetLayout writes the declared fields.
             changes.append(CreateWorkType(alias))
-            # Can't diff a layout for a work type that doesn't exist yet.
             changes.append(SetLayout(alias))
             continue
 
@@ -512,7 +547,12 @@ def plan_tmp(
     if allow_delete:
         for alias in state.worktypes:
             if alias not in desired.worktypes:
-                changes.append(DeleteWorkType(alias))
+                if _worktype_present(snapshot, state.worktypes[alias]):
+                    changes.append(DeleteWorkType(alias))
+                else:
+                    # The mapped id is already gone from Jira. A real DELETE
+                    # would abort against the dead id on every run.
+                    changes.append(DropWorkTypeMapping(alias))
 
     return sort_tmp_changes(changes)
 
@@ -559,6 +599,11 @@ async def apply_tmp_plan(
             await tmp_upsert_worktype(ctx, desired.worktypes[change.alias])
         elif isinstance(change, DeleteWorkType):
             await tmp_delete_worktype(ctx, change.alias)
+        elif isinstance(change, DropWorkTypeMapping):
+            # No wire call: the mapped id is already absent from Jira.
+            ctx.state.worktypes.pop(change.alias, None)
+            ctx.state.layout_ids.pop(change.alias, None)
+            ctx.persist()
         elif isinstance(change, UpsertAutomationRule):
             await tmp_upsert_automation_rule(ctx, change, desired.automation_rules, reflected_rules or {})
         elif isinstance(change, DeleteAutomationRule):
