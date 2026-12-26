@@ -159,10 +159,16 @@ async def tmp_upsert_worktype(ctx: TmpApplyContext, desired: TmpDesiredWorkType)
     No update branch: there is no work-type update endpoint (see
     ``TmpDialect.create_worktype``'s docstring) -- renaming happens through
     ``tmp_set_layout``'s owner data instead.
+
+    A mapping whose id is no longer in the project is stale (the work
+    type was deleted by hand). Fall through and re-adopt or create,
+    overwriting the dead id.
     """
-    if desired.alias in ctx.state.worktypes:
+    live = await ctx.dialect.list_worktypes(project_id=ctx.project.project_id)
+    mapped_id = ctx.state.worktypes.get(desired.alias)
+    if mapped_id is not None and any(wt.id == mapped_id for wt in live):
         return
-    for wt in await ctx.dialect.list_worktypes(project_id=ctx.project.project_id):
+    for wt in live:
         if wt.name == desired.name:
             ctx.state.worktypes[desired.alias] = wt.id
             ctx.persist()

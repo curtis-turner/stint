@@ -949,6 +949,7 @@ def test_plan_tmp_allow_delete_keeps_still_declared_mappings():
         fields={"severity": "customfield_1", "root_cause": "customfield_2", "gone": "customfield_9"},
         worktypes={"bug": "10007", "old": "10099"},
     )
+    snap.issuetypes["10099"] = IssueTypeSnapshot(id="10099", name="Old", project_scoped=True)
     snapshot = TmpSnapshot(snapshot=snap, layouts={"10007": layout})
     changes = plan_tmp(desired, snapshot, state, allow_delete=True)
     assert DropFieldMapping("gone") in changes
