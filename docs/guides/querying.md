@@ -235,7 +235,7 @@ async for change in session.changelog(bug):
 
 ## System fields: duedate and parent
 
-Beyond `summary`, `description`, `priority`, `reporter` and `assignee`, models can declare the typed system fields `duedate` and `parent`:
+Beyond `summary`, `description`, `priority`, `reporter` and `assignee`, models can declare the typed system fields `duedate` and `parent`. `resolution`, `issuetype`, and `security` are sent as `{"name": ...}` objects. `created`, `updated`, and `status` hydrate on reads and are omitted from write payloads; move status with `session.transition()`.
 
 ```python
 from datetime import date

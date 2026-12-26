@@ -1,6 +1,7 @@
 """M6 data plane: writes via add/delete/commit + dirty tracking."""
 
 import sys
+from datetime import datetime
 from typing import Annotated
 
 import httpx
@@ -129,6 +130,57 @@ class ListFieldsIT(IssueType):
     versions: list[str] | None = None
     affects_versions: list[str] | None = None
     labels: list[str] | None = None
+
+
+class NamedSystemIT(IssueType):
+    __alias__ = "named_system_it"
+    summary: str
+    resolution: str | None = None
+    issuetype: str | None = None
+    security: str | None = None
+    created: datetime | None = None
+    updated: datetime | None = None
+    status: str | None = None
+
+
+def test_payload_named_system_fields_use_name_objects():
+    """resolution, issuetype, and security are objects on the wire. A bare
+    string 400s; Jira Cloud's create sample uses {"id": ...} and reads
+    answer {"name": ...}.
+    """
+    from datetime import UTC
+
+    instance = NamedSystemIT(
+        summary="x",
+        resolution="Fixed",
+        issuetype="Bug",
+        security="Internal",
+        created=datetime(2026, 1, 2, 3, 4, tzinfo=UTC),
+        updated=datetime(2026, 1, 3, 3, 4, tzinfo=UTC),
+        status="Open",
+    )
+    fields = build_fields_payload(instance, _platform_state())
+    assert fields["resolution"] == {"name": "Fixed"}
+    assert fields["issuetype"] == {"name": "Bug"}
+    assert fields["security"] == {"name": "Internal"}
+    assert "created" not in fields
+    assert "updated" not in fields
+    assert "status" not in fields
+
+
+def test_update_payload_omits_read_only_system_fields():
+    instance = NamedSystemIT(summary="x", created=datetime(2026, 1, 2), status="Done")
+    body = build_update_payload(instance, _platform_state(), dirty={"created", "updated", "summary"})
+    assert body["fields"] == {"summary": "x"}
+
+
+def test_payload_named_system_fields_pass_through_dicts_and_null():
+    instance = NamedSystemIT.model_construct(summary="x", resolution={"name": "Fixed"})
+    fields = build_fields_payload(instance, _platform_state(), only={"resolution"})
+    assert fields["resolution"] == {"name": "Fixed"}
+    cleared = NamedSystemIT(summary="x")
+    body = build_update_payload(cleared, _platform_state(), dirty={"resolution", "security"})
+    assert body["fields"] == {"resolution": None, "security": None}
 
 
 def test_payload_list_of_name_system_fields():
