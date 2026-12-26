@@ -226,9 +226,10 @@ async def tmp_set_layout(
     1. **Other layouts in the snapshot** -- the cheap, always-tried path.
        For every declared custom field, look for any existing work type's
        layout item in the snapshot whose ``field_id`` matches. Copying
-       that item preserves every Jira-controlled field (operations,
-       provider, externalUuid, section/position relative to its source
-       work type, etc.) exactly as Jira expects.
+       that item preserves Jira-controlled fields (operations, provider,
+       externalUuid, section) and rewrites position and required: those
+       belong to the source work type, and TMP schema cannot declare a
+       field required.
 
     2. **A fresh ``read_layout`` of a sibling work type** -- when the
        snapshot doesn't carry the field (the field was created earlier in
@@ -280,9 +281,10 @@ async def tmp_set_layout(
             template = await _find_template_remote(ctx, field_id, skip_worktype_alias=worktype_alias)
         df = desired_all.fields.get(alias) if desired_all is not None else None
         if template is not None:
-            # The sibling's position belongs to that work type. Copying it
-            # can collide with a kept item and reorder this layout on write.
-            new_items.append(dataclasses.replace(template, position=next_position))
+            # The sibling's position and required flag belong to that work
+            # type. TMP schema cannot declare required, so a copied item is
+            # written as not required and appended after this layout's items.
+            new_items.append(dataclasses.replace(template, position=next_position, required=False))
         else:
             new_items.append(_synthesize_template_item(field_id, alias, df, next_position))
         kept_field_ids.add(field_id)

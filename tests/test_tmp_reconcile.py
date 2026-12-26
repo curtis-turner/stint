@@ -1017,6 +1017,54 @@ async def test_tmp_set_layout_appends_harvested_item_instead_of_copying_sibling_
 
 
 @pytest.mark.asyncio
+async def test_tmp_set_layout_does_not_copy_sibling_required_flag():
+    """TMP schema cannot declare a field required. A sibling item's
+    required flag belongs to that work type; copying it would make the
+    new field required on this layout."""
+    sibling_layout = TmpLayout(
+        layout_id="layout-sibling",
+        owner=TmpLayoutOwner(id="10008", name="Other", description="", avatar_id="1", icon_url="x"),
+        items=(
+            TmpLayoutItem(
+                field_id="customfield_1",
+                key="customfield_1",
+                name="Severity",
+                type_key=SelectField.jira_type_id,
+                custom=True,
+                global_=False,
+                required=True,
+                section="primary",
+                position=100,
+                external_uuid="uuid-from-sibling",
+                description="",
+                operations={},
+                provider={},
+            ),
+        ),
+    )
+    snap = TmpSnapshot(snapshot=_empty_snapshot(), layouts={"10008": sibling_layout})
+    dialect = _LayoutCapturingDialect()
+    ctx = TmpApplyContext(
+        dialect=cast("TmpDialect", dialect),
+        project=TmpProjectContext(
+            cloud_id="cloud-1",
+            project_id="10001",
+            project_uuid="proj-uuid-1",
+            key="VM",
+            name="Vulnerability Management",
+        ),
+        state=TmpState(fields={"severity": "customfield_1"}, worktypes={"bug": "10007"}),
+    )
+    desired = TmpDesiredWorkType(alias="bug", name="Bug", description="A bug", field_aliases=("severity",))
+    await tmp_set_layout(ctx, "bug", desired, _empty_worktype_layout(), snapshot=snap)
+    assert dialect.written is not None
+    copied = next(item for item in dialect.written.items if item.field_id == "customfield_1")
+    assert copied.required is False
+    assert copied.position == 100
+    assert copied.external_uuid == "uuid-from-sibling"
+
+
+@pytest.mark.asyncio
 @respx.mock
 async def test_tmp_set_layout_falls_back_to_remote_read_when_snapshot_misses():
     """When the snapshot doesn't carry the field -- it was created in
