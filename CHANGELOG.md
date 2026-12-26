@@ -14,6 +14,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- After an insert, the dirty-tracking baseline records `reporter` as unset because create strips it. The same `commit()` then PUTs the reporter the caller set, instead of treating the dropped value as already written.
 - `commit()` after `PartialCommitError` keeps failed inserts and deletes pending so the next `commit()` retries them. Mutating an issue and then deleting it sends DELETE only, with no pointless PUT of the dirty fields.
 - `session.scalars()` resolves user-field emails to accountIds before search. Cloud JQL matches users by accountId, so an email filter no longer returns no rows. `compile()` raises if a user-field email is still unresolved.
 - Datetime values compile to Jira's `yyyy/MM/dd HH:mm` JQL form. DateTime writes convert to UTC and emit `YYYY-MM-DDTHH:MM:SS.sss+0000`. A datetime `duedate` is sent as `YYYY-MM-DD`.

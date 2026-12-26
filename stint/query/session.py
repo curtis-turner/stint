@@ -277,7 +277,13 @@ class AsyncSession:
                 if new_key:
                     instance.key = new_key
                     self._identity[(type(instance), new_key)] = instance
-                    self._originals[(type(instance), new_key)] = instance.model_dump()
+                    baseline = instance.model_dump()
+                    # Create strips reporter; Jira derives it from the caller.
+                    # Record it unset so this commit's update pass can PUT
+                    # the value the caller set on the instance.
+                    if "reporter" in baseline:
+                        baseline["reporter"] = None
+                    self._originals[(type(instance), new_key)] = baseline
                 results.append(
                     CommitResult(
                         instance=instance,
