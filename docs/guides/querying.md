@@ -78,8 +78,13 @@ Use `stmt.compile(state)` to peek at the rendered JQL (`cf[10042] = "S1"`).
     - Text fields — `summary`, `description`, `environment`, and
       Text/TextArea/ReadOnly custom fields — only support `~` / `!~` /
       `IS` in JQL (`= "boom"` is "not supported by the field"). `==` and
-      `!=` rewrite to `~` / `!~` (contains), and `in_` / `not_in` become
-      OR/AND chains of the same. `contains()` is the explicit form.
+      `in_` search with escaped `~` (contains), then `session.scalars()`
+      keeps rows whose hydrated text equals the value. `!=` and `not_in`
+      cannot use `!~` (that means "does not contain"), so search uses the
+      other filters and `scalars()` drops exact matches. Lucene specials
+      in a `~` operand (`+ - & | ! ( ) { } [ ] ^ " ~ * ? \ :`) are
+      escaped. `contains()` is the explicit Lucene form and is not
+      post-filtered.
     - Cascading selects only support `IN`/`NOT IN` with the
       `cascadeOption()` function: `location == ("USA", "New York")`
       compiles to `cf[N] in cascadeOption("USA", "New York")`, a bare

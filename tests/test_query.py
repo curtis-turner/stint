@@ -407,12 +407,12 @@ def test_compile_text_custom_fields_rewrite_eq_and_in():
     tracker = _typed_model()
     state = _tracker_state()
     assert select(tracker).where(tracker.c.short_note == "crash").compile(state) == 'cf[10051] ~ "crash"'
-    assert select(tracker).where(tracker.c.short_note != "crash").compile(state) == 'cf[10051] !~ "crash"'
+    assert select(tracker).where(tracker.c.short_note != "crash").compile(state) == "created is not EMPTY"
     assert (
         select(tracker).where(tracker.c.short_note.in_(["crash", "hang"])).compile(state)
         == '(cf[10051] ~ "crash" OR cf[10051] ~ "hang")'
     )
-    assert select(tracker).where(tracker.c.long_note.not_in(["flaky"])).compile(state) == '(cf[10053] !~ "flaky")'
+    assert select(tracker).where(tracker.c.long_note.not_in(["flaky"])).compile(state) == "created is not EMPTY"
     assert select(tracker).where(tracker.c.external_ref.contains("jira")).compile(state) == 'cf[10052] ~ "jira"'
 
 
@@ -972,3 +972,439 @@ async def test_select_no_filters_emits_bounded_jql():
         finally:
             await engine.close()
     assert captured == ["created is not EMPTY"]
+
+
+# ── Text == is exact: escape Lucene, then post-filter fuzzy ~ hits ──
+def test_compile_text_contains_escapes_lucene_specials():
+    """JQL ~ operands are Lucene. Specials need a doubled backslash in the
+    JQL string so the server sees a literal character, not an operator.
+    """
+    import examples.company_managed.platform_schema as p
+
+    state = _platform_state()
+    assert p.Bug.c.summary.contains("a-b").compile(state) == 'summary ~ "a\\\\-b"'
+    assert p.Bug.c.summary.contains("[example]").compile(state) == 'summary ~ "\\\\[example\\\\]"'
+    assert select(p.Bug).where(p.Bug.c.summary == "a-b").compile(state) == 'summary ~ "a\\\\-b"'
+    assert select(p.Bug).where(p.Bug.c.summary.in_(["a-b", "ok"])).compile(state) == (
+        '(summary ~ "a\\\\-b" OR summary ~ "ok")'
+    )
+
+
+def test_compile_text_inequality_is_not_contains_not():
+    """`!~` means "does not contain". Exact `!=` cannot use it as the
+    candidate query, or a superstring of the value never comes back.
+    """
+    import examples.company_managed.platform_schema as p
+
+    state = _platform_state()
+    assert select(p.Bug).where(p.Bug.c.summary != "boom").compile(state) == "created is not EMPTY"
+    assert select(p.Bug).where(p.Bug.c.summary != "boom", p.Bug.c.severity == "S1").compile(state) == (
+        'cf[10042] = "S1"'
+    )
+    assert not_(p.Bug.c.summary == "boom").compile(state) == "created is not EMPTY"
+    assert not_(p.Bug.c.summary != "boom").compile(state) == 'summary ~ "boom"'
+
+
+def _bug_issue(key: str, summary: str, severity: str = "S1") -> dict:
+    return {
+        "key": key,
+        "fields": {
+            "summary": summary,
+            "reporter": {"accountId": "acc-1"},
+            "customfield_10042": {"value": severity},
+        },
+    }
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_scalars_text_eq_drops_fuzzy_non_exact_hits():
+    """Jira `~` is contains. `summary == "boom"` must not return
+    "boom box" just because search rewrote `=` to `~`.
+    """
+    import examples.company_managed.platform_schema as p
+
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(
+        return_value=httpx.Response(
+            200,
+            json={"issues": [_bug_issue("PLAT-1", "boom box"), _bug_issue("PLAT-2", "boom")]},
+        )
+    )
+    engine = _cloud_engine()
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            results = await session.scalars(select(p.Bug).where(p.Bug.c.summary == "boom"))
+        finally:
+            await engine.close()
+    assert [r.key for r in results] == ["PLAT-2"]
+    assert results[0].summary == "boom"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_scalars_text_eq_limit_keeps_paging_past_fuzzy_hits():
+    """A limit counts exact matches. Stopping at the first fuzzy hit
+    would return fewer rows than the caller asked for.
+    """
+    import json
+
+    import examples.company_managed.platform_schema as p
+
+    pages = [
+        {"issues": [_bug_issue("PLAT-1", "boom box")], "nextPageToken": "p2"},
+        {"issues": [_bug_issue("PLAT-2", "boom"), _bug_issue("PLAT-3", "boom")]},
+    ]
+
+    def _page(request):
+        body = json.loads(request.content)
+        if body.get("nextPageToken") == "p2":
+            return httpx.Response(200, json=pages[1])
+        return httpx.Response(200, json=pages[0])
+
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(side_effect=_page)
+    engine = _cloud_engine()
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            results = await session.scalars(select(p.Bug).where(p.Bug.c.summary == "boom").limit(1))
+        finally:
+            await engine.close()
+    assert [r.key for r in results] == ["PLAT-2"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_scalars_text_eq_or_select_keeps_the_other_branch():
+    """`summary == "boom" OR severity == "S1"` must keep an S1 whose
+    summary is not exactly boom, and drop a fuzzy summary hit that is
+    not S1.
+    """
+    import examples.company_managed.platform_schema as p
+
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "issues": [
+                    _bug_issue("PLAT-1", "boom box", "S2"),
+                    _bug_issue("PLAT-2", "other", "S1"),
+                    _bug_issue("PLAT-3", "boom", "S2"),
+                ]
+            },
+        )
+    )
+    engine = _cloud_engine()
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            results = await session.scalars(
+                select(p.Bug).where(or_(p.Bug.c.summary == "boom", p.Bug.c.severity == "S1")),
+            )
+        finally:
+            await engine.close()
+    assert [r.key for r in results] == ["PLAT-2", "PLAT-3"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_scalars_text_ne_keeps_superstring_of_the_value():
+    """Exact `!=` keeps "boom box". Candidate search must not use `!~`,
+    which would exclude every summary that contains boom.
+    """
+    import examples.company_managed.platform_schema as p
+
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(
+        return_value=httpx.Response(
+            200,
+            json={"issues": [_bug_issue("PLAT-1", "boom"), _bug_issue("PLAT-2", "boom box")]},
+        )
+    )
+    engine = _cloud_engine()
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            results = await session.scalars(select(p.Bug).where(p.Bug.c.summary != "boom"))
+        finally:
+            await engine.close()
+    assert [r.key for r in results] == ["PLAT-2"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_scalars_text_in_keeps_exact_members_only():
+    import examples.company_managed.platform_schema as p
+
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "issues": [
+                    _bug_issue("PLAT-1", "crash loop"),
+                    _bug_issue("PLAT-2", "crash"),
+                    _bug_issue("PLAT-3", "hang"),
+                ]
+            },
+        )
+    )
+    engine = _cloud_engine()
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            results = await session.scalars(select(p.Bug).where(p.Bug.c.summary.in_(["crash", "hang"])))
+        finally:
+            await engine.close()
+    assert [r.key for r in results] == ["PLAT-2", "PLAT-3"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_scalars_contains_still_returns_lucene_hits():
+    """contains() stays a Lucene search. Post-filter must not drop a
+    stemmed or token hit whose summary is not a Python substring match
+    unless an exact text predicate is also present.
+    """
+    import examples.company_managed.platform_schema as p
+
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(
+        return_value=httpx.Response(
+            200,
+            json={"issues": [_bug_issue("PLAT-1", "running")]},
+        )
+    )
+    engine = _cloud_engine()
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            results = await session.scalars(select(p.Bug).where(p.Bug.c.summary.contains("run")))
+        finally:
+            await engine.close()
+    assert [r.summary for r in results] == ["running"]
+
+
+def test_compile_exact_text_tree_rewrites_for_search():
+    """Direct expression compile uses the same candidate rewrite as
+    select().compile(): `==` becomes escaped `~`, `!=` becomes match-all,
+    and NOT of a widened tree cannot emit `!~`.
+    """
+    import examples.company_managed.platform_schema as p
+
+    state = _platform_state()
+    assert (p.Bug.c.summary == "boom").compile(state) == 'summary ~ "boom"'
+    assert (p.Bug.c.summary != "boom").compile(state) == "created is not EMPTY"
+    assert and_(p.Bug.c.summary == "boom", p.Bug.c.severity == "S1").compile(state) == (
+        '(summary ~ "boom" AND cf[10042] = "S1")'
+    )
+    assert and_(p.Bug.c.summary != "a", p.Bug.c.summary != "b").compile(state) == "created is not EMPTY"
+    assert and_(p.Bug.c.summary != "boom", p.Bug.c.severity == "S1").compile(state) == 'cf[10042] = "S1"'
+    assert and_(p.Bug.c.severity == "S1", p.Bug.c.reporter == "acc-1").compile(state) == (
+        '(cf[10042] = "S1" AND reporter = "acc-1")'
+    )
+    assert or_(p.Bug.c.summary == "boom", p.Bug.c.severity == "S1").compile(state) == (
+        '(summary ~ "boom" OR cf[10042] = "S1")'
+    )
+    assert or_(p.Bug.c.summary != "boom", p.Bug.c.severity == "S1").compile(state) == "created is not EMPTY"
+    assert or_(p.Bug.c.severity == "S1", p.Bug.c.severity == "S2").compile(state) == (
+        '(cf[10042] = "S1" OR cf[10042] = "S2")'
+    )
+    assert not_(and_(p.Bug.c.summary == "boom", p.Bug.c.severity == "S1")).compile(state) == ("created is not EMPTY")
+    assert not_(p.Bug.c.summary.contains("a-b")).compile(state) == 'NOT (summary ~ "a\\\\-b")'
+    assert select(p.Bug).where(p.Bug.c.summary != "a", p.Bug.c.summary != "b").compile(state) == (
+        "created is not EMPTY"
+    )
+
+
+def _tracker_issue(
+    key: str,
+    summary: str,
+    *,
+    location: dict | None = None,
+    short_note: str | None = "crash",
+    fix_versions: list[str] | None = None,
+) -> dict:
+    fields: dict = {
+        "summary": summary,
+        "customfield_10051": short_note,
+        "fixVersions": [{"name": name} for name in (fix_versions or [])],
+    }
+    if location is not None:
+        fields["customfield_10050"] = location
+    return {"key": key, "fields": fields}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_scalars_exact_text_post_filter_evaluates_the_rest_of_the_tree():
+    """Once an exact text predicate forces a post-filter, the rest of the
+    tree is evaluated on the hydrated instance so OR/AND/NOT stay honest.
+    """
+    from datetime import datetime
+
+    import examples.company_managed.platform_schema as p
+
+    tracker = _typed_model()
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "issues": [
+                    {
+                        **_bug_issue("PLAT-1", "boom", "S1"),
+                        "fields": {
+                            **_bug_issue("PLAT-1", "boom", "S1")["fields"],
+                            "created": "2026-01-02T03:04:05.000+0000",
+                            "customfield_10043": "disk",
+                        },
+                    },
+                    {
+                        **_bug_issue("PLAT-2", "boom box", "S2"),
+                        "fields": {
+                            **_bug_issue("PLAT-2", "boom box", "S2")["fields"],
+                            "created": "2026-01-01T00:00:00.000+0000",
+                        },
+                    },
+                    _bug_issue("PLAT-3", "other", "S1"),
+                ]
+            },
+        )
+    )
+    engine = _cloud_engine()
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            contains_and_eq = await session.scalars(
+                select(p.Bug).where(p.Bug.c.summary.contains("boom"), p.Bug.c.summary == "boom"),
+            )
+            empty_and_eq = await session.scalars(
+                select(p.Bug).where(p.Bug.c.summary == "boom", p.Bug.c.description.is_null()),
+            )
+            nonempty_and_eq = await session.scalars(
+                select(p.Bug).where(p.Bug.c.summary == "boom", p.Bug.c.root_cause.is_not_null()),
+            )
+            ordered = await session.scalars(
+                select(p.Bug).where(
+                    p.Bug.c.summary == "boom",
+                    p.Bug.c.created > datetime(2026, 1, 1, 12, 0),
+                ),
+            )
+            ordered_le = await session.scalars(
+                select(p.Bug).where(
+                    p.Bug.c.summary == "boom",
+                    p.Bug.c.created <= datetime(2026, 1, 3),
+                ),
+            )
+            ordered_ge = await session.scalars(
+                select(p.Bug).where(
+                    p.Bug.c.summary == "boom",
+                    p.Bug.c.created >= datetime(2026, 1, 2),
+                ),
+            )
+            bad_order = await session.scalars(
+                select(p.Bug).where(p.Bug.c.summary == "other", p.Bug.c.created < "nope"),
+            )
+            in_select = await session.scalars(
+                select(p.Bug).where(p.Bug.c.summary == "boom", p.Bug.c.severity.in_(["S1", "S2"])),
+            )
+            not_contains = await session.scalars(
+                select(p.Bug).where(p.Bug.c.summary == "other", not_(p.Bug.c.summary.contains("boom"))),
+            )
+            negated = await session.scalars(
+                select(p.Bug).where(p.Bug.c.summary == "boom", not_(p.Bug.c.severity == "S2")),
+            )
+            and_tree = await session.scalars(
+                select(p.Bug).where(and_(p.Bug.c.summary == "boom", p.Bug.c.severity == "S1")),
+            )
+        finally:
+            await engine.close()
+
+    assert [r.key for r in contains_and_eq] == ["PLAT-1"]
+    assert [r.key for r in empty_and_eq] == ["PLAT-1"]
+    assert [r.key for r in nonempty_and_eq] == ["PLAT-1"]
+    assert [r.key for r in ordered] == ["PLAT-1"]
+    assert [r.key for r in ordered_le] == ["PLAT-1"]
+    assert [r.key for r in ordered_ge] == ["PLAT-1"]
+    assert [r.key for r in bad_order] == ["PLAT-3"]
+    assert [r.key for r in in_select] == ["PLAT-1"]
+    assert [r.key for r in not_contains] == ["PLAT-3"]
+    assert [r.key for r in negated] == ["PLAT-1"]
+    assert [r.key for r in and_tree] == ["PLAT-1"]
+
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "issues": [
+                    _tracker_issue(
+                        "TRK-1",
+                        "exact",
+                        location={"value": "USA", "child": {"value": "New York"}},
+                        short_note="crash",
+                        fix_versions=["alpha"],
+                    ),
+                    _tracker_issue(
+                        "TRK-2",
+                        "exact plus",
+                        location={"value": "USA"},
+                        short_note="crash loop",
+                        fix_versions=["beta"],
+                    ),
+                    _tracker_issue("TRK-3", "exact", location=None, short_note="crash", fix_versions=["alpha"]),
+                ]
+            },
+        )
+    )
+    engine = _cloud_engine()
+    async with AsyncSession(engine, _tracker_state()) as session:
+        try:
+            cascade_eq = await session.scalars(
+                select(tracker).where(
+                    tracker.c.short_note == "crash",
+                    tracker.c.location == ("USA", "New York"),
+                ),
+            )
+            cascade_parent = await session.scalars(
+                select(tracker).where(tracker.c.short_note == "crash", tracker.c.location == "USA"),
+            )
+            cascade_empty = await session.scalars(
+                select(tracker).where(tracker.c.short_note == "crash", tracker.c.location.is_null()),
+            )
+            cascade_present = await session.scalars(
+                select(tracker).where(tracker.c.short_note == "crash", tracker.c.location.is_not_null()),
+            )
+            cascade_in = await session.scalars(
+                select(tracker).where(
+                    tracker.c.short_note == "crash",
+                    tracker.c.location.in_(["USA", ("EU", "Berlin")]),
+                ),
+            )
+            cascade_not_in = await session.scalars(
+                select(tracker).where(tracker.c.short_note == "crash", tracker.c.location.not_in(["USA"])),
+            )
+            cascade_ne = await session.scalars(
+                select(tracker).where(
+                    tracker.c.short_note == "crash",
+                    tracker.c.location != ("USA", "New York"),
+                ),
+            )
+            versions = await session.scalars(
+                select(tracker).where(tracker.c.short_note == "crash", tracker.c.fix_versions.in_(["alpha"])),
+            )
+            versions_not = await session.scalars(
+                select(tracker).where(
+                    tracker.c.short_note == "crash",
+                    tracker.c.fix_versions.not_in(["beta"]),
+                ),
+            )
+            text_not_in = await session.scalars(
+                select(tracker).where(tracker.c.short_note.not_in(["crash loop"])),
+            )
+            text_ne = await session.scalars(
+                select(tracker).where(tracker.c.summary == "exact", tracker.c.short_note != "crash loop"),
+            )
+        finally:
+            await engine.close()
+
+    assert [r.key for r in cascade_eq] == ["TRK-1"]
+    assert [r.key for r in cascade_parent] == ["TRK-1"]
+    assert [r.key for r in cascade_empty] == ["TRK-3"]
+    assert [r.key for r in cascade_present] == ["TRK-1"]
+    assert [r.key for r in cascade_in] == ["TRK-1"]
+    assert [r.key for r in cascade_not_in] == ["TRK-3"]
+    assert [r.key for r in cascade_ne] == ["TRK-3"]
+    assert [r.key for r in versions] == ["TRK-1", "TRK-3"]
+    assert [r.key for r in versions_not] == ["TRK-1", "TRK-3"]
+    assert [r.key for r in text_not_in] == ["TRK-1", "TRK-3"]
+    assert [r.key for r in text_ne] == ["TRK-1", "TRK-3"]

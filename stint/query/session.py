@@ -49,7 +49,12 @@ from stint.exceptions import (
 from stint.fields import MultiUserField, UserField
 from stint.query import adf
 from stint.query._meta import custom_field_meta as _custom_field_meta
-from stint.query.expr import rewrite_user_values, user_emails_in
+from stint.query.expr import (
+    matches_filters,
+    needs_exact_text_match_filters,
+    rewrite_user_values,
+    user_emails_in,
+)
 from stint.query.fields import project_key_from_issue_key, team_managed_fields
 from stint.query.hydrate import field_keys_for_model, hydrate
 from stint.query.payload import (
@@ -163,20 +168,30 @@ class AsyncSession:
 
     # ── Reads ────────────────────────────────────────────────────────
     async def scalars(self, stmt: Select[M]) -> list[M]:
-        jql = (await self._resolve_user_emails_in_query(stmt)).compile(self.state)
+        resolved = await self._resolve_user_emails_in_query(stmt)
+        jql = resolved.compile(self.state)
         fields = field_keys_for_model(stmt.model, self.state)
         results: list[M] = []
         if stmt.limit_n == 0:
             return results
+        exact_text = needs_exact_text_match_filters(resolved.filters)
         # Jira's documented maxResults cap for issue search is 100; a higher
         # limit would rely on undocumented server clamping, so cap the page.
-        page_size = min(stmt.limit_n or 50, 100)
+        # Exact text post-filter can drop fuzzy hits, so a small limit still
+        # asks for a normal page and keeps reading until enough rows match.
+        if exact_text:
+            page_size = 100 if stmt.limit_n is None else min(max(stmt.limit_n, 50), 100)
+        else:
+            page_size = min(stmt.limit_n or 50, 100)
         async for issue in self.engine.dialect.search(
             jql=jql,
             fields=fields,
             page_size=page_size,
         ):
-            results.append(self._hydrate_with_identity(stmt.model, issue))
+            instance = self._hydrate_with_identity(stmt.model, issue)
+            if exact_text and not matches_filters(resolved.filters, instance):
+                continue
+            results.append(instance)
             if stmt.limit_n is not None and len(results) >= stmt.limit_n:
                 break
         return results

@@ -5,7 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Generic, TypeVar
 
-from stint.query.expr import Column, Expression, _And
+from stint.query.expr import (
+    _MATCH_ALL_JQL,
+    Column,
+    Expression,
+    _And,
+    _MatchAll,
+    rewrite_exact_text_for_search,
+)
 
 if TYPE_CHECKING:
     from stint.schema.issuetype import IssueType
@@ -53,10 +60,14 @@ class Select(Generic[M]):
         """
         jql_parts: list[str] = []
         if self.filters:
-            if len(self.filters) == 1:
-                jql_parts.append(self.filters[0].compile(state))
+            rewritten = [rewrite_exact_text_for_search(expr) for expr in self.filters]
+            kept = [expr for expr in rewritten if not isinstance(expr, _MatchAll)]
+            if not kept:
+                jql_parts.append(_MATCH_ALL_JQL)
+            elif len(kept) == 1:
+                jql_parts.append(kept[0].compile(state))
             else:
-                jql_parts.append(_And(list(self.filters)).compile(state))
+                jql_parts.append(_And(kept).compile(state))
         else:
             jql_parts.append("created is not EMPTY")
         if self.order_by_attrs:
