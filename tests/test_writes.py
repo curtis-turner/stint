@@ -1115,6 +1115,41 @@ async def test_partial_commit_error_on_mixed_results():
     assert "bad input" in str(e.value.failures[0].error) or "400" in str(e.value.failures[0].error)
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_partial_commit_retry_inserts_only_the_failed_instance():
+    """A successful insert leaves the pending list. Retrying after a mixed
+    commit must not POST the instance that already has a key.
+    """
+    import examples.company_managed.platform_schema as p
+
+    posts = respx.post(f"{CLOUD_ROOT}/issue").mock(
+        side_effect=[
+            httpx.Response(201, json={"id": "i1", "key": "PLAT-1"}),
+            httpx.Response(400, json={"errorMessages": ["bad input"]}),
+            httpx.Response(201, json={"id": "i2", "key": "PLAT-2"}),
+        ]
+    )
+
+    engine = _cloud_engine()
+    ok = p.Bug(summary="ok", reporter="a", severity="S1")
+    bad = p.Bug(summary="bad", reporter="a", severity="S1")
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            session.add(ok)
+            session.add(bad)
+            with pytest.raises(PartialCommitError):
+                await session.commit()
+            results = await session.commit()
+        finally:
+            await engine.close()
+
+    assert posts.call_count == 3
+    assert results[0].success
+    assert ok.key == "PLAT-1"
+    assert bad.key == "PLAT-2"
+
+
 def test_partial_commit_error_with_no_failures_does_not_crash():
     """Constructing the exception with an all-success (or empty) result list
     must not raise IndexError from the message formatting — the IndexError
@@ -1125,6 +1160,118 @@ def test_partial_commit_error_with_no_failures_does_not_crash():
     assert not err.failures
     assert not err.successes
     assert "0 failed" in str(err)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_commit_retries_failed_insert_after_partial_commit():
+    """A failed insert stays pending. The next commit retries it instead of
+    dropping the instance.
+    """
+    import examples.company_managed.platform_schema as p
+
+    respx.post(f"{CLOUD_ROOT}/issue").mock(
+        side_effect=[
+            httpx.Response(400, json={"errorMessages": ["bad input"]}),
+            httpx.Response(201, json={"id": "i1", "key": "PLAT-1"}),
+        ]
+    )
+
+    engine = _cloud_engine()
+    bug = p.Bug(summary="retry me", reporter="a", severity="S1")
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            session.add(bug)
+            with pytest.raises(PartialCommitError):
+                await session.commit()
+            results = await session.commit()
+        finally:
+            await engine.close()
+
+    assert results[0].success
+    assert bug.key == "PLAT-1"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_commit_retries_failed_delete_after_partial_commit():
+    """A failed delete stays pending. The next commit retries the DELETE."""
+    import examples.company_managed.platform_schema as p
+
+    respx.get(f"{CLOUD_ROOT}/issue/PLAT-1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "key": "PLAT-1",
+                "fields": {
+                    "summary": "x",
+                    "reporter": {"name": "alice"},
+                    "customfield_10044": {"value": "S1"},
+                },
+            },
+        )
+    )
+    respx.delete(f"{CLOUD_ROOT}/issue/PLAT-1").mock(
+        side_effect=[
+            httpx.Response(400, json={"errorMessages": ["busy"]}),
+            httpx.Response(204),
+        ]
+    )
+
+    engine = _cloud_engine()
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            bug = await session.get(p.Bug, "PLAT-1")
+            assert bug is not None
+            session.delete(bug)
+            with pytest.raises(PartialCommitError):
+                await session.commit()
+            results = await session.commit()
+        finally:
+            await engine.close()
+
+    assert results[-1].operation == "delete"
+    assert results[-1].success
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_commit_skips_update_when_instance_is_pending_delete():
+    """Mutating an issue and then deleting it should DELETE only. A PUT of
+    the dirty fields is wasted work on an issue that is about to disappear.
+    """
+    import examples.company_managed.platform_schema as p
+
+    respx.get(f"{CLOUD_ROOT}/issue/PLAT-1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "key": "PLAT-1",
+                "fields": {
+                    "summary": "old",
+                    "reporter": {"name": "alice"},
+                    "customfield_10044": {"value": "S1"},
+                },
+            },
+        )
+    )
+    put = respx.put(f"{CLOUD_ROOT}/issue/PLAT-1").mock(return_value=httpx.Response(204))
+    respx.delete(f"{CLOUD_ROOT}/issue/PLAT-1").mock(return_value=httpx.Response(204))
+
+    engine = _cloud_engine()
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            bug = await session.get(p.Bug, "PLAT-1")
+            assert bug is not None
+            bug.severity = "S3"
+            session.delete(bug)
+            results = await session.commit()
+        finally:
+            await engine.close()
+
+    assert put.call_count == 0
+    assert [r.operation for r in results] == ["delete"]
+    assert results[0].success
 
 
 # ── Commit clears pending queues ─────────────────────────────────────
