@@ -77,6 +77,9 @@ if TYPE_CHECKING:
 
     from stint.state.file import StateFile
 
+# System attributes that hydrate on reads and must not be written.
+_READ_ONLY_SYSTEM_FIELDS = frozenset({"status_category", "created", "updated", "status"})
+
 
 def build_fields_payload(
     instance: BaseModel,
@@ -97,9 +100,10 @@ def build_fields_payload(
     for attr_name, field_info in model.model_fields.items():
         if attr_name == "key":
             continue
-        if attr_name == "status_category":
-            # Derived read-only attribute (hydrated from fields.status's
-            # statusCategory); Jira rejects it as a writeable field.
+        if attr_name in _READ_ONLY_SYSTEM_FIELDS:
+            # Hydrated for reads; Jira rejects writes. status_category is
+            # derived from fields.status. created/updated/status are
+            # server-owned (status moves through session.transition()).
             continue
         if only is not None and attr_name not in only:
             continue
@@ -392,7 +396,7 @@ def _emit_system_field(attr_name: str, value: Any) -> tuple[str, Any]:
       - description/environment: wrap in ADF (adf.SYSTEM_TEXT_FIELDS) --
         a bare string 400s "Operation value must be an Atlassian Document".
       - reporter/assignee: {"accountId":...}.
-      - priority: {"name": "High"}.
+      - priority/resolution/issuetype/security: {"name": "..."}.
       - components/fixVersions/versions/affectsVersions: names wrapped as
         {"name": ...} objects (fields.jira_system_field_wire_id restores
         the camelCase ids; a bare list of strings 400s).
@@ -433,6 +437,12 @@ def _emit_system_field(attr_name: str, value: Any) -> tuple[str, Any]:
     if attr_name in ("reporter", "assignee", "creator"):
         return wire, {"accountId": str(value)}
     if attr_name == "priority":
+        return wire, {"name": str(value)}
+    if attr_name in ("resolution", "issuetype", "security"):
+        # Cloud reads these as objects. A bare string 400s. Hydration stores
+        # the name, so writes use {"name": ...}; a dict passes through.
+        if isinstance(value, dict):
+            return wire, value
         return wire, {"name": str(value)}
     if jira_system_field_id(attr_name) in _LIST_OF_NAME_SYSTEM_FIELDS:
         # components/fixVersions/versions/affectsVersions take objects;
