@@ -47,6 +47,7 @@ from stint.exceptions import (
 from stint.fields import MultiUserField, UserField
 from stint.query import adf
 from stint.query._meta import custom_field_meta as _custom_field_meta
+from stint.query.expr import rewrite_user_values, user_emails_in
 from stint.query.fields import project_key_from_issue_key, team_managed_fields
 from stint.query.hydrate import field_keys_for_model, hydrate
 from stint.query.payload import (
@@ -160,7 +161,7 @@ class AsyncSession:
 
     # ── Reads ────────────────────────────────────────────────────────
     async def scalars(self, stmt: Select[M]) -> list[M]:
-        jql = stmt.compile(self.state)
+        jql = (await self._resolve_user_emails_in_query(stmt)).compile(self.state)
         fields = field_keys_for_model(stmt.model, self.state)
         results: list[M] = []
         if stmt.limit_n == 0:
@@ -672,6 +673,22 @@ class AsyncSession:
         await self.engine.dialect.delete_issue_link(link_id)
 
     # ── Helpers ──────────────────────────────────────────────────────
+    async def _resolve_user_emails_in_query(self, stmt: Select[M]) -> Select[M]:
+        """Copy ``stmt`` with user-field emails replaced by accountIds.
+
+        Cloud JQL matches users by accountId. Compile itself stays sync and
+        refuses leftover emails, so the rewrite has to happen here.
+        """
+        from dataclasses import replace
+
+        emails: set[str] = set()
+        for expr in stmt.filters:
+            emails.update(user_emails_in(expr))
+        if not emails:
+            return stmt
+        resolved = {email: await self.engine.dialect.resolve_user(email) for email in emails}
+        return replace(stmt, filters=[rewrite_user_values(expr, resolved) for expr in stmt.filters])
+
     async def _resolve_user_typed_values(self, instance: IssueType, *, only: set[str]) -> None:
         """Resolve emails to platform user ids on user-typed attributes,
         in place, before payload building.
