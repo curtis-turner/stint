@@ -755,6 +755,7 @@ async def test_commit_insert_posts_issue_and_sets_key():
             json={"id": "issue-1", "key": "PLAT-7"},
         )
     )
+    respx.put(f"{CLOUD_ROOT}/issue/PLAT-7").mock(return_value=httpx.Response(204))
 
     engine = _cloud_engine()
     state = _platform_state()
@@ -775,6 +776,120 @@ async def test_commit_insert_posts_issue_and_sets_key():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_commit_insert_puts_reporter_dropped_on_create():
+    """Create strips reporter, so the insert baseline must not record it as
+    written. The same commit then PUTs the reporter the caller set.
+    """
+    import json
+
+    import examples.company_managed.platform_schema as p
+
+    respx.post(f"{CLOUD_ROOT}/issue").mock(return_value=httpx.Response(201, json={"id": "issue-1", "key": "PLAT-7"}))
+    captured_put: list[dict] = []
+
+    def _record(request):
+        captured_put.append(json.loads(request.content))
+        return httpx.Response(204)
+
+    put = respx.put(f"{CLOUD_ROOT}/issue/PLAT-7").mock(side_effect=_record)
+
+    engine = _cloud_engine()
+    bug = p.Bug(summary="boom", reporter="alice", severity="S1")
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            session.add(bug)
+            results = await session.commit()
+        finally:
+            await engine.close()
+
+    assert [r.operation for r in results] == ["insert", "update"]
+    assert all(r.success for r in results)
+    assert put.call_count == 1
+    assert captured_put[0]["fields"] == {"reporter": {"accountId": "alice"}}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_commit_insert_without_reporter_does_not_put():
+    """An insert that left reporter unset has nothing to PUT after create."""
+    respx.post(f"{CLOUD_ROOT}/issue").mock(return_value=httpx.Response(201, json={"id": "issue-1", "key": "PLAT-7"}))
+    put = respx.put(f"{CLOUD_ROOT}/issue/PLAT-7").mock(return_value=httpx.Response(204))
+
+    engine = _cloud_engine()
+    state = _platform_state()
+    state.issuetypes["watch_cov"] = SimpleMapping(id="10010")
+    state.projects["PLAT"] = ProjectMapping(id="p", key="PLAT")
+
+    class WatchTicket(IssueType):
+        __alias__ = "watch_cov"
+        summary: str
+
+    ticket = WatchTicket(summary="boom")
+    async with AsyncSession(engine, state) as session:
+        try:
+            session.add(ticket, project="PLAT")
+            results = await session.commit()
+        finally:
+            await engine.close()
+
+    assert [r.operation for r in results] == ["insert"]
+    assert put.call_count == 0
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_commit_insert_optional_reporter_none_does_not_put():
+    """A model that declares reporter but leaves it None has nothing to PUT."""
+    respx.post(f"{CLOUD_ROOT}/issue").mock(return_value=httpx.Response(201, json={"id": "issue-1", "key": "PLAT-7"}))
+    put = respx.put(f"{CLOUD_ROOT}/issue/PLAT-7").mock(return_value=httpx.Response(204))
+
+    engine = _cloud_engine()
+    state = _platform_state()
+    state.issuetypes["optional_reporter"] = SimpleMapping(id="10011")
+    state.projects["PLAT"] = ProjectMapping(id="p", key="PLAT")
+
+    class OptionalReporter(IssueType):
+        __alias__ = "optional_reporter"
+        summary: str
+        reporter: str | None = None
+
+    ticket = OptionalReporter(summary="boom")
+    async with AsyncSession(engine, state) as session:
+        try:
+            session.add(ticket, project="PLAT")
+            results = await session.commit()
+        finally:
+            await engine.close()
+
+    assert [r.operation for r in results] == ["insert"]
+    assert put.call_count == 0
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_commit_after_insert_reporter_put_is_clean():
+    """Once the follow-up reporter PUT succeeds, a second commit is a no-op."""
+    import examples.company_managed.platform_schema as p
+
+    respx.post(f"{CLOUD_ROOT}/issue").mock(return_value=httpx.Response(201, json={"id": "issue-1", "key": "PLAT-7"}))
+    put = respx.put(f"{CLOUD_ROOT}/issue/PLAT-7").mock(return_value=httpx.Response(204))
+
+    engine = _cloud_engine()
+    bug = p.Bug(summary="boom", reporter="alice", severity="S1")
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            session.add(bug)
+            await session.commit()
+            results = await session.commit()
+        finally:
+            await engine.close()
+
+    assert put.call_count == 1
+    assert results == []
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_commit_insert_cloud_uses_adf_description():
     import examples.company_managed.platform_schema as p
 
@@ -787,6 +902,7 @@ async def test_commit_insert_cloud_uses_adf_description():
         return httpx.Response(201, json={"id": "i", "key": "PLAT-1"})
 
     respx.post(f"{CLOUD_ROOT}/issue").mock(side_effect=_record)
+    respx.put(f"{CLOUD_ROOT}/issue/PLAT-1").mock(return_value=httpx.Response(204))
 
     engine = _cloud_engine()
     state = _platform_state()
@@ -1094,6 +1210,7 @@ async def test_partial_commit_error_on_mixed_results():
             httpx.Response(400, json={"errorMessages": ["bad input"]}),
         ]
     )
+    respx.put(f"{CLOUD_ROOT}/issue/PLAT-1").mock(return_value=httpx.Response(204))
 
     engine = _cloud_engine()
     state = _platform_state()
@@ -1106,7 +1223,7 @@ async def test_partial_commit_error_on_mixed_results():
         finally:
             await engine.close()
 
-    assert len(e.value.successes) == 1
+    assert [r.operation for r in e.value.successes] == ["insert", "update"]
     assert len(e.value.failures) == 1
     # First successful insert kept its key:
     assert e.value.successes[0].instance.key == "PLAT-1"
@@ -1130,6 +1247,8 @@ async def test_partial_commit_retry_inserts_only_the_failed_instance():
             httpx.Response(201, json={"id": "i2", "key": "PLAT-2"}),
         ]
     )
+    respx.put(f"{CLOUD_ROOT}/issue/PLAT-1").mock(return_value=httpx.Response(204))
+    respx.put(f"{CLOUD_ROOT}/issue/PLAT-2").mock(return_value=httpx.Response(204))
 
     engine = _cloud_engine()
     ok = p.Bug(summary="ok", reporter="a", severity="S1")
@@ -1176,6 +1295,7 @@ async def test_commit_retries_failed_insert_after_partial_commit():
             httpx.Response(201, json={"id": "i1", "key": "PLAT-1"}),
         ]
     )
+    respx.put(f"{CLOUD_ROOT}/issue/PLAT-1").mock(return_value=httpx.Response(204))
 
     engine = _cloud_engine()
     bug = p.Bug(summary="retry me", reporter="a", severity="S1")
@@ -1286,6 +1406,7 @@ async def test_commit_clears_pending_inserts_and_deletes():
             json={"id": "i", "key": "PLAT-1"},
         )
     )
+    respx.put(f"{CLOUD_ROOT}/issue/PLAT-1").mock(return_value=httpx.Response(204))
 
     engine = _cloud_engine()
     state = _platform_state()

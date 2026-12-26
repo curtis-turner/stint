@@ -203,15 +203,15 @@ def test_session_add_and_commit_inserts_issue():
     import examples.company_managed.platform_schema as p
 
     respx.post(f"{CLOUD_ROOT}/issue").mock(return_value=httpx.Response(201, json={"id": "10000", "key": "PLAT-100"}))
+    respx.put(f"{CLOUD_ROOT}/issue/PLAT-100").mock(return_value=httpx.Response(204))
     bug = p.Bug(summary="boom", reporter="alice", severity="S2")
     with Session(_cloud_engine(), _platform_state()) as session:
         session.add(bug)
         results = session.commit()
 
     assert bug.key == "PLAT-100"
-    assert len(results) == 1
-    assert results[0].success
-    assert results[0].operation == "insert"
+    assert [r.operation for r in results] == ["insert", "update"]
+    assert all(r.success for r in results)
 
 
 @respx.mock
@@ -257,6 +257,7 @@ def test_session_partial_commit_raises():
             httpx.Response(400, json={"errors": {"summary": "required"}}),
         ]
     )
+    respx.put(f"{CLOUD_ROOT}/issue/PLAT-1").mock(return_value=httpx.Response(204))
 
     ok = p.Bug(summary="good", reporter="alice", severity="S1")
     bad = p.Bug(summary="also good", reporter="alice", severity="S2")
@@ -267,6 +268,6 @@ def test_session_partial_commit_raises():
             session.commit()
 
     err = exc.value
-    assert len(err.successes) == 1
+    assert [r.operation for r in err.successes] == ["insert", "update"]
     assert len(err.failures) == 1
     assert ok.key == "PLAT-1"  # first insert did commit

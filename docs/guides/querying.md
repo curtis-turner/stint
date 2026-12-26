@@ -31,7 +31,7 @@ print(bug.key)  # populated after a successful insert,
 ```
 
 !!! note "reporter and creator on create"
-    Leave `reporter` unset when inserting: Jira derives it from the API token's identity, and sending it in the create payload 400s. Same for `creator` — Jira derives it and never accepts it on create OR update (the write path drops both). The ORM write path takes a raw `accountId` for `reporter`/`assignee` on Cloud.
+    Create payloads omit `reporter`: Jira derives it from the API token's identity, and sending it on create 400s. If the instance has a `reporter`, the same `commit()` PUTs it after the insert. `creator` is derived the same way and is never accepted on create or update, so the write path drops it. The ORM write path takes a raw `accountId` for `reporter`/`assignee` on Cloud.
 
 ## Reading one issue
 
