@@ -122,7 +122,7 @@ except PartialCommitError as exc:
     raise
 ```
 
-Each result also names the operation kind and the affected instance, so you can reconcile manually and re-commit the survivors.
+Each result also names the operation kind and the affected instance. Failed inserts and deletes stay pending, so the next `commit()` retries them. Failed updates stay dirty and retry the same way. An instance staged for delete skips the update PUT.
 
 ## Workflow transitions
 

@@ -24,6 +24,8 @@ differ from the baseline are sent in the UPDATE PUT.
 Commit ordering: inserts first, then updates, then deletes. If any operation
 fails, ``PartialCommitError`` is raised carrying per-instance results.
 Successful work is NOT rolled back (Jira admin REST has no transactions).
+Failed inserts and deletes stay pending, so the next ``commit()`` retries
+them. An instance staged for delete skips the update PUT.
 
 Workflow transitions live outside commit(): ``transition()`` POSTs
 immediately, by target status name (case-insensitive) or raw transition id.
@@ -253,10 +255,12 @@ class AsyncSession:
 
         Raises ``PartialCommitError`` if ANY operation fails (the exception
         carries the full result list). Successful work is not rolled back.
+        Failed inserts and deletes stay pending for the next ``commit()``.
         """
         results: list[CommitResult] = []
 
-        # 1. Inserts (in add() order)
+        # 1. Inserts (in add() order). Failed inserts stay pending.
+        remaining_inserts: list[tuple[IssueType, str]] = []
         for instance, project_key in self._pending_inserts:
             try:
                 # Emails in user-typed fields resolve first (reporter is
@@ -282,6 +286,7 @@ class AsyncSession:
                     )
                 )
             except Exception as e:
+                remaining_inserts.append((instance, project_key))
                 results.append(
                     CommitResult(
                         instance=instance,
@@ -290,10 +295,14 @@ class AsyncSession:
                         error=e,
                     )
                 )
-        self._pending_inserts.clear()
+        self._pending_inserts = remaining_inserts
 
-        # 2. Updates (dirty-tracked instances)
+        pending_delete_keys = {(type(instance), instance.key) for instance in self._pending_deletes if instance.key}
+
+        # 2. Updates (dirty-tracked instances). Skip instances staged for delete.
         for key_tuple, instance in list(self._identity.items()):
+            if key_tuple in pending_delete_keys:
+                continue
             dirty = self._dirty_fields(instance, key_tuple)
             if not dirty:
                 continue
@@ -323,7 +332,8 @@ class AsyncSession:
                     )
                 )
 
-        # 3. Deletes
+        # 3. Deletes. Failed deletes stay pending.
+        remaining_deletes: list[IssueType] = []
         for instance in self._pending_deletes:
             key = instance.key
             if key is None:  # guarded at delete(); defensive
@@ -341,6 +351,7 @@ class AsyncSession:
                     )
                 )
             except Exception as e:
+                remaining_deletes.append(instance)
                 results.append(
                     CommitResult(
                         instance=instance,
@@ -349,7 +360,7 @@ class AsyncSession:
                         error=e,
                     )
                 )
-        self._pending_deletes.clear()
+        self._pending_deletes = remaining_deletes
 
         if any(not r.success for r in results):
             raise PartialCommitError(results)
