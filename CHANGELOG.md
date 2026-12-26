@@ -14,6 +14,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A layout item copied from a sibling work type is written as not required. The sibling's required flag belongs to that work type, and team-managed schema cannot declare a field required.
 - Team-managed apply recovers a work type that was deleted by hand in Jira. The plan re-adopts a same-name work type or creates a fresh one, instead of reading the stale id and aborting every run. `--allow-delete` on a dead work-type mapping drops only the bookkeeping.
 - Team-managed `read_layout` raises when a layout field has no configuration node. Dropping that field made the next full-replacement layout write delete it.
 - Text `==` and `in_` no longer return fuzzy `~` hits. Search escapes Lucene specials in `~` operands, then `session.scalars()` keeps exact hydrated matches and continues paging until `limit` is filled. Text `!=` and `not_in` drop exact matches after search instead of compiling to `!~`.
