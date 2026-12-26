@@ -12,6 +12,7 @@ from stint import (
     CustomField,
     PATAuth,
     StateFile,
+    and_,
     create_engine,
     not_,
     or_,
@@ -797,6 +798,142 @@ async def test_limit_page_size_clamped_to_jira_cap():
         finally:
             await engine.close()
     assert captured[0]["maxResults"] == 100
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_session_scalars_resolves_user_email_in_jql():
+    """Cloud JQL matches users by accountId. An email in a user-field
+    filter must be resolved before search, or the query never matches.
+    """
+    import json
+
+    import examples.company_managed.platform_schema as p
+
+    captured: list[str] = []
+
+    def _capture(request):
+        captured.append(json.loads(request.content).get("jql", ""))
+        return httpx.Response(200, json={"issues": []})
+
+    respx.get(f"{CLOUD_ROOT}/user/search").mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"accountId": "acc-aaa", "emailAddress": "alice@example.com", "displayName": "alice"}],
+        )
+    )
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(side_effect=_capture)
+    engine = _cloud_engine()
+    stmt = select(p.Bug).where(p.Bug.c.reporter == "alice@example.com")
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            await session.scalars(stmt)
+        finally:
+            await engine.close()
+    assert captured == ['reporter = "acc-aaa"']
+    with pytest.raises(ConfigurationError, match="accountId"):
+        stmt.compile(_platform_state())
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_session_scalars_resolves_user_emails_in_compound_filters():
+    """in_/not_in, custom UserField/MultiUserField, and and/or/not all
+    resolve emails. AccountIds and non-user values that contain @ pass
+    through. The original query is unchanged.
+    """
+    import json
+    from typing import Annotated
+
+    import examples.company_managed.platform_schema as p
+    from stint.fields import CustomField, MultiUserField, UserField
+
+    owner_cf = CustomField(alias="owner_q", name="Owner", type=UserField)
+    watchers_cf = CustomField(alias="watchers_q", name="Watchers", type=MultiUserField)
+
+    class Ticket(p.IssueType):
+        __alias__ = "ticket_q"
+        summary: str
+        reporter: str
+        owner: Annotated[str | None, owner_cf] = None
+        watchers: Annotated[list[str] | None, watchers_cf] = None
+
+    state = _platform_state()
+    state.custom_fields["owner_q"] = CustomFieldMapping(id="customfield_10060")
+    state.custom_fields["watchers_q"] = CustomFieldMapping(id="customfield_10061")
+
+    captured: list[str] = []
+
+    def _capture(request):
+        captured.append(json.loads(request.content).get("jql", ""))
+        return httpx.Response(200, json={"issues": []})
+
+    def _search(request):
+        email = request.url.params.get("query") or request.url.params.get("username") or ""
+        account = {"alice@example.com": "acc-aaa", "bob@example.com": "acc-bbb"}.get(email, "acc-unknown")
+        return httpx.Response(
+            200,
+            json=[{"accountId": account, "emailAddress": email, "displayName": email.split("@")[0]}],
+        )
+
+    respx.get(f"{CLOUD_ROOT}/user/search").mock(side_effect=_search)
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(side_effect=_capture)
+    engine = _cloud_engine()
+    stmt = select(Ticket).where(
+        or_(
+            Ticket.c.reporter.in_(["alice@example.com", "acc-raw"]),
+            not_(Ticket.c.owner == "bob@example.com"),
+        ),
+        Ticket.c.watchers.not_in(["bob@example.com"]),
+        Ticket.c.summary.contains("alice@example.com"),
+        Ticket.c.reporter != "acc-raw",
+    )
+    async with AsyncSession(engine, state) as session:
+        try:
+            await session.scalars(stmt)
+            await session.scalars(select(Ticket).where(Ticket.c.reporter == "acc-raw"))
+            await session.scalars(select(Ticket).where(and_(Ticket.c.owner == "alice@example.com")))
+        finally:
+            await engine.close()
+    assert captured[0] == (
+        '((reporter in ("acc-aaa", "acc-raw") OR NOT (cf[10060] = "acc-bbb"))'
+        ' AND cf[10061] not in ("acc-bbb")'
+        ' AND summary ~ "alice@example.com"'
+        ' AND reporter != "acc-raw")'
+    )
+    assert captured[1] == 'reporter = "acc-raw"'
+    assert captured[2] == 'cf[10060] = "acc-aaa"'
+    with pytest.raises(ConfigurationError, match="accountId"):
+        select(Ticket).where(Ticket.c.reporter.in_(["alice@example.com"])).compile(state)
+    with pytest.raises(ConfigurationError, match="accountId"):
+        select(Ticket).where(Ticket.c.watchers.not_in(["bob@example.com"])).compile(state)
+
+
+def test_user_email_rewrite_helpers_cover_non_user_and_non_string_values():
+    from typing import cast
+
+    import examples.company_managed.platform_schema as p
+    from stint.query.expr import Column, Expression, _Cmp, rewrite_user_values, user_emails_in
+
+    class Dummy(Expression):
+        def compile(self, state):
+            return ""
+
+    dummy = Dummy()
+    assert user_emails_in(dummy) == set()
+    assert rewrite_user_values(dummy, {}) is dummy
+    summary = Column(p.Bug, "summary")
+    assert (
+        rewrite_user_values(_Cmp(summary, "~", "alice@example.com"), {"alice@example.com": "acc"}).compile(
+            _platform_state()
+        )
+        == 'summary ~ "alice@example.com"'
+    )
+    reporter = Column(p.Bug, "reporter")
+    mapped = rewrite_user_values(_Cmp(reporter, "=", ["alice@example.com", 1]), {"alice@example.com": "acc-aaa"})
+    assert cast(_Cmp, mapped).value == ["acc-aaa", 1]
+    leftover = rewrite_user_values(_Cmp(reporter, "=", 1), {})
+    assert cast(_Cmp, leftover).value == 1
 
 
 # ── JQL literal quoting (L11) ─────────────────────────────────────────

@@ -88,6 +88,10 @@ Use `stmt.compile(state)` to peek at the rendered JQL (`cf[10042] = "S1"`).
       and other comparison operators raise at compile time.
     - Datetime values compile to Jira's `yyyy/MM/dd HH:mm` form
       (`created > "2026/01/02 03:04"`). Date values keep `YYYY-MM-DD`.
+    - User fields (`assignee`, `reporter`, `creator`, and custom
+      `UserField`/`MultiUserField` attributes) match by accountId on
+      Cloud. `session.scalars()` resolves emails before search.
+      `compile()` raises if a user-field email is still unresolved.
     - Everything else (selects, pickers, labels, dates, numbers, users)
       keeps the operator you wrote.
 
@@ -279,7 +283,7 @@ session.add(WorkItem(summary="...", assignee="someone@example.com"))
 await session.commit()  # sent as {"accountId": "..."}
 ```
 
-- **One lookup per email per engine** (cached), no matter how many issues or fields name the same person. Raw accountIds pass through untouched.
+- **One lookup per email per engine** (cached), no matter how many issues or fields name the same person. Raw accountIds pass through untouched. `session.scalars()` uses the same resolver for user-field filters.
 - **No silent drops**: an email that matches no active user, or more than one without an exact match, fails the commit for that issue with an error naming the field and email — surfaced through `PartialCommitError` like every other per-issue write failure.
 - After the write the instance carries the accountId, the same shape hydration fills, so read-modify-write comparisons don't flap.
 

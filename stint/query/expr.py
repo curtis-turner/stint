@@ -8,16 +8,18 @@ custom-field aliases to ids).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
 from stint.exceptions import ConfigurationError
 from stint.fields import (
     CascadingSelectField,
+    MultiUserField,
     ReadOnlyField,
     TextAreaField,
     TextField,
+    UserField,
     _FieldType,
     jira_system_field_jql_name,
 )
@@ -67,6 +69,7 @@ def _quote_list(values: list[Any]) -> str:
 #     only -- "=", IS, and comparison operators are all rejected.
 # Every other shape keeps the operator the user wrote.
 _JQL_TEXT_SYSTEM_FIELDS = frozenset({"summary", "description", "environment"})
+_JQL_USER_SYSTEM_FIELDS = frozenset({"assignee", "reporter", "creator"})
 
 
 def _field_type_of(column: Column) -> type[_FieldType] | None:
@@ -98,6 +101,73 @@ def _is_text(column: Column) -> bool:
     if field_type is not None and issubclass(field_type, (TextField, TextAreaField, ReadOnlyField)):
         return True
     return column.attr_name in _JQL_TEXT_SYSTEM_FIELDS
+
+
+def _is_user(column: Column) -> bool:
+    """User-typed: Cloud JQL matches these by accountId, not email."""
+    field_type = _field_type_of(column)
+    if field_type is not None and issubclass(field_type, (UserField, MultiUserField)):
+        return True
+    return column.cf_alias is None and column.attr_name in _JQL_USER_SYSTEM_FIELDS
+
+
+def _user_email_values(column: Column, value: Any) -> list[str]:
+    if not _is_user(column):
+        return []
+    items = value if isinstance(value, (list, tuple)) else [value]
+    return [item for item in items if isinstance(item, str) and "@" in item]
+
+
+def _reject_unresolved_user_email(column: Column, value: Any) -> None:
+    emails = _user_email_values(column, value)
+    if emails:
+        raise ConfigurationError(
+            f"{column.attr_name} JQL needs an accountId on Cloud; "
+            f"session.scalars() resolves emails, or pass the accountId "
+            f"(got {emails[0]!r})"
+        )
+
+
+def user_emails_in(expr: Expression) -> set[str]:
+    """Emails that session.scalars() must resolve before compiling JQL."""
+    if isinstance(expr, _Cmp):
+        return set(_user_email_values(expr.column, expr.value))
+    if isinstance(expr, (_In, _NotIn)):
+        emails: set[str] = set()
+        for value in expr.values:
+            emails.update(_user_email_values(expr.column, value))
+        return emails
+    if isinstance(expr, (_And, _Or)):
+        emails = set()
+        for part in expr.parts:
+            emails.update(user_emails_in(part))
+        return emails
+    if isinstance(expr, _Not):
+        return user_emails_in(expr.inner)
+    return set()
+
+
+def _map_user_value(column: Column, value: Any, resolved: dict[str, str]) -> Any:
+    if not _is_user(column):
+        return value
+    if isinstance(value, list):
+        return [resolved.get(item, item) if isinstance(item, str) else item for item in value]
+    if isinstance(value, str):
+        return resolved.get(value, value)
+    return value
+
+
+def rewrite_user_values(expr: Expression, resolved: dict[str, str]) -> Expression:
+    """Copy ``expr`` with resolved accountIds in place of user-field emails."""
+    if isinstance(expr, _Cmp):
+        return replace(expr, value=_map_user_value(expr.column, expr.value, resolved))
+    if isinstance(expr, (_In, _NotIn)):
+        return replace(expr, values=[_map_user_value(expr.column, value, resolved) for value in expr.values])
+    if isinstance(expr, (_And, _Or)):
+        return replace(expr, parts=[rewrite_user_values(part, resolved) for part in expr.parts])
+    if isinstance(expr, _Not):
+        return replace(expr, inner=rewrite_user_values(expr.inner, resolved))
+    return expr
 
 
 def _cascade_parts(value: Any) -> tuple[str | None, str | None]:
@@ -264,6 +334,7 @@ class _Cmp(Expression):
             raise ConfigurationError(
                 f"{field} {self.op} None is not valid JQL; use is_null() or is_not_null() for empty checks"
             )
+        _reject_unresolved_user_email(self.column, self.value)
         if self.op in ("=", "!=") and _is_text(self.column):
             # Text fields take ~ / !~ only; = is rejected server-side
             # ("not supported by the field", live). Jira has no exact-match
@@ -282,6 +353,7 @@ class _In(Expression):
         field = self.column.resolve_jql_field(state)
         if not self.values:
             raise ConfigurationError(f"{field} in_() needs at least one value; Jira rejects an empty list")
+        _reject_unresolved_user_email(self.column, self.values)
         if _is_cascading(self.column):
             # cascadeOption is single-valued; multiple cascading matches
             # OR-combine into one clause per value.
@@ -300,6 +372,7 @@ class _NotIn(Expression):
         field = self.column.resolve_jql_field(state)
         if not self.values:
             raise ConfigurationError(f"{field} not_in() needs at least one value; Jira rejects an empty list")
+        _reject_unresolved_user_email(self.column, self.values)
         if _is_cascading(self.column):
             return "(" + " AND ".join(_cascade_clause(field, "not in", v) for v in self.values) + ")"
         if _is_text(self.column):
