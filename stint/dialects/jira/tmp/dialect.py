@@ -543,7 +543,8 @@ class TmpDialect(AutomationRuleClient):
         on truncation (H4): ``write_layout`` is a full-replacement PUT
         built from this read, so every un-returned field — including
         system fields the user never touched — would silently vanish from
-        the layout on the next apply.
+        the layout on the next apply. A container field whose
+        configuration node is missing raises for the same reason.
         """
         data = await self._graphql.query(
             LAYOUT_READ_PATH,
@@ -621,6 +622,13 @@ class TmpDialect(AutomationRuleClient):
             for n in cfg["metadata"]["configuration"]["items"]["nodes"]
             if n.get("__typename") == "JiraIssueLayoutFieldItemConfiguration"
         }
+        missing_config = [fid for fid in positions if fid not in field_configs]
+        if missing_config:
+            # write_layout is a full-replacement PUT built from this read.
+            # Dropping a field whose config node is missing would delete it
+            # from the layout on the next apply.
+            missing = ", ".join(sorted(missing_config))
+            raise TmpApiError(f"layout {result.get('id')!r} field items have no configuration node: {missing}")
 
         items = tuple(
             TmpLayoutItem(
@@ -639,7 +647,6 @@ class TmpDialect(AutomationRuleClient):
                 provider=dict(field_configs[fid].get("provider") or {}),
             )
             for fid in sorted(positions, key=lambda fid: positions[fid][1])
-            if fid in field_configs
         )
         return TmpLayout(layout_id=str(result["id"]), owner=owner, items=items)
 
