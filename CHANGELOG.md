@@ -15,6 +15,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The pre-commit hook runs the same 100% coverage gate when a commit changes `stint/`, `tests/`, or `pyproject.toml`. Install it with `uv run prek install`.
 - Pull requests run `mkdocs build --strict`. The docs workflow previously ran only on `main`. Pages deploy still happens only after a merge to `main`.
 - CI and the publish gate install with `uv sync --locked`. The publish gate runs the same Python 3.11–3.15 matrix and dependency-floor job as CI.
+- CI runs with `contents: read` and leaves in-progress runs on `main` alone. Pull request runs still cancel when a newer commit lands.
 
 ### Fixed
 
