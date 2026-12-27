@@ -7,6 +7,7 @@ from typing import Any
 
 from stint.dialects.base import CmpDialect
 from stint.exceptions import ConfigurationError, NotFoundError, StintError
+from stint.holders import holder_kind_key
 from stint.migrations.context import get_context
 from stint.migrations.exceptions import MigrationError
 from stint.migrations.op._guards import (
@@ -227,10 +228,10 @@ async def _security_member_is_live(
 ) -> bool:
     from stint.schema.security import canonical_security_member_type
 
-    want_type = (canonical_security_member_type(member_type) or member_type).lower()
+    want_type = holder_kind_key(canonical_security_member_type(member_type) or member_type)
     live = await dialect.get_issue_security_level_members(scheme_id, level_id)
     for member in live:
-        live_type = (canonical_security_member_type(member.type) or member.type).lower()
+        live_type = holder_kind_key(canonical_security_member_type(member.type) or member.type)
         if live_type != want_type:
             continue
         if (member.parameter or "") == (parameter or ""):
@@ -428,9 +429,9 @@ async def _resolve_security_member_id(
     member_value: str,
 ) -> str:
     members = await dialect.get_issue_security_level_members(scheme_id, level_id)
-    want = member_type.lower()
+    want = holder_kind_key(member_type)
     for member in members:
-        if member.type.lower() != want:
+        if holder_kind_key(member.type) != want:
             continue
         if (member.parameter or "") != (member_value or ""):
             continue

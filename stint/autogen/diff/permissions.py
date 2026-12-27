@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from stint.autogen.desired import (
     DesiredSnapshot,
 )
+from stint.holders import HolderKind, holder_kind_key, is_holder_kind
 from stint.roles import casefold_role_index, role_named
 
 if TYPE_CHECKING:
@@ -79,7 +80,7 @@ def _diff_permission_schemes(
         desc_change = want.description if actual.description != want.description else None
         if name_change is not None or desc_change is not None:
             r.changes.append(UpdatePermissionScheme(alias=alias, name=name_change, description=desc_change))
-        actual_grants = {(g.permission, g.holder_type.casefold(), g.holder_parameter): g for g in actual.grants}
+        actual_grants = {(g.permission, holder_kind_key(g.holder_type), g.holder_parameter): g for g in actual.grants}
         declared_resolved: set[tuple[str, str, str]] = set()
         unresolved_role_permissions: set[str] = set()
         for grant in want.grants:
@@ -95,8 +96,8 @@ def _diff_permission_schemes(
                     f"grants for that permission are not removed."
                 )
             else:
-                declared_resolved.add((grant.permission, grant.holder_type.casefold(), resolved))
-                if (grant.permission, grant.holder_type.casefold(), resolved) in actual_grants:
+                declared_resolved.add((grant.permission, holder_kind_key(grant.holder_type), resolved))
+                if (grant.permission, holder_kind_key(grant.holder_type), resolved) in actual_grants:
                     continue
             r.changes.append(
                 AddPermissionGrant(
@@ -113,7 +114,7 @@ def _diff_permission_schemes(
             for (permission, holder_type, holder_parameter), live_grant in sorted(actual_grants.items()):
                 if (permission, holder_type, holder_parameter) in declared_resolved:
                     continue
-                if holder_type == "projectrole" and permission in unresolved_role_permissions:
+                if is_holder_kind(holder_type, HolderKind.PROJECT_ROLE) and permission in unresolved_role_permissions:
                     continue
                 if allow_delete:
                     r.changes.append(
@@ -154,9 +155,9 @@ def _resolve_grant_parameter(
     loudly, and the caller must not treat "" as that role's id. Everything
     else passes through.
     """
-    if holder_type.casefold() == "user":
+    if is_holder_kind(holder_type, HolderKind.USER):
         return (member_params or {}).get(holder_parameter, holder_parameter)
-    if holder_type.casefold() == "projectrole":
+    if is_holder_kind(holder_type, HolderKind.PROJECT_ROLE):
         return _project_role_id(snapshot, holder_parameter)
     return holder_parameter
 
@@ -267,7 +268,7 @@ def _diff_project_roles(
             declared: set[tuple[str, str]] = set()
             for actor_type, actor_value in role.actors:
                 resolved = actor_value
-                if actor_type == "user":
+                if is_holder_kind(actor_type, HolderKind.USER):
                     resolved = (member_params or {}).get(actor_value, actor_value)
                 declared.add((actor_type, resolved))
                 if (actor_type, resolved) not in actual_actors:

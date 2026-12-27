@@ -37,7 +37,11 @@ from stint.fields import (
     SelectField,
     jira_system_field_id,
 )
+from stint.holders import HolderKind, holder_kind_key, is_holder_kind
 from stint.roles import casefold_role_index, held_role_ids, role_named
+from stint.schema.permissions import ProjectRole
+from stint.schema.roles import Group, User
+from stint.schema.workflows import Permission
 
 if TYPE_CHECKING:
     from stint.engine import Engine
@@ -274,10 +278,12 @@ async def _check_roles(
         live_params = {(a.type, a.parameter) for a in live if a.parameter}
         declared_params: set[tuple[str, str]] = set()
         for actor in actors:
-            actor_type = "user" if type(actor).__name__ == "User" else "group"
-            declared_value = actor.value if actor_type == "user" else actor.name
+            actor_type = HolderKind.USER if isinstance(actor, User) else HolderKind.GROUP
+            declared_value = actor.value if actor_type is HolderKind.USER else actor.name
             try:
-                parameter = await dialect.resolve_user(declared_value) if actor_type == "user" else declared_value
+                parameter = (
+                    await dialect.resolve_user(declared_value) if actor_type is HolderKind.USER else declared_value
+                )
             except ConfigurationError as exc:
                 report.warnings.append(f"role {role_name!r}: cannot resolve actor {declared_value!r}: {exc}")
                 continue
@@ -352,14 +358,14 @@ async def _check_screen_lock_coverage(
     roles_by_id = {role_id: name for name, role_id in (snapshot.project_roles or {}).items()}
 
     def _holder(g: Any) -> str:
-        htype = g.holder_type.lower()
-        if htype == "projectrole":
+        htype = holder_kind_key(g.holder_type)
+        if htype == HolderKind.PROJECT_ROLE:
             return f"project role {roles_by_id.get(g.holder_parameter, g.holder_parameter)!r}"
-        if htype == "group":
+        if htype == HolderKind.GROUP:
             return f"group {g.holder_parameter!r}"
-        if htype == "user":
+        if htype == HolderKind.USER:
             return f"user {g.holder_parameter!r}"
-        if htype == "applicationrole":
+        if htype == HolderKind.APPLICATION_ROLE:
             return f"application role {g.holder_parameter!r}" if g.holder_parameter else "any logged-in user"
         return f"{g.holder_type} {g.holder_parameter!r}".strip()
 
@@ -792,7 +798,7 @@ async def _check_workflows(
             if params:
                 permission_keys.update(k.strip() for k in str(params.get("permissionKeys", "")).split(",") if k.strip())
         for t in declared.transitions:
-            user_values = [h.value for h in t.restrict_to if type(h).__name__ == "User"]
+            user_values = [h.value for h in t.restrict_to if isinstance(h, User)]
             resolved_users: dict[str, str] = {}
             for value in user_values:
                 if "@" in value:
@@ -841,10 +847,10 @@ def _declared_restrict_parameters(
     authoritative and raises on unknown names). ``resolved_users`` maps
     declared user values (emails) to accountIds, pre-resolved by the
     async caller."""
-    roles = [h.name for h in holders if type(h).__name__ == "ProjectRole"]
-    groups = [h.name for h in holders if type(h).__name__ == "Group"]
-    users = [h.value for h in holders if type(h).__name__ == "User"]
-    perms = [h.key for h in holders if type(h).__name__ == "Permission"]
+    roles = [h.name for h in holders if isinstance(h, ProjectRole)]
+    groups = [h.name for h in holders if isinstance(h, Group)]
+    users = [h.value for h in holders if isinstance(h, User)]
+    perms = [h.key for h in holders if isinstance(h, Permission)]
     if not (roles or groups or users or perms):
         return None
     folded_roles = casefold_role_index(role_name_to_id)
@@ -910,7 +916,7 @@ async def _check_permission_scheme(
         return
     live_grants = list(scheme_snap.grants)
     live: set[tuple[str, str, str]] = {
-        (g.permission, g.holder_type.casefold(), g.holder_parameter) for g in live_grants
+        (g.permission, holder_kind_key(g.holder_type), g.holder_parameter) for g in live_grants
     }
     declared: set[tuple[str, str, str]] = set()
     unresolved_role_permissions: set[str] = set()
@@ -933,10 +939,10 @@ async def _check_permission_scheme(
                 report.warnings.append(
                     f"permission scheme {scheme.alias!r}: cannot resolve {holder_type} holder {declared_value!r}: {exc}"
                 )
-                if holder_type.casefold() == "projectrole":
+                if is_holder_kind(holder_type, HolderKind.PROJECT_ROLE):
                     unresolved_role_permissions.add(permission)
                 continue
-            key = (permission, holder_type.casefold(), resolved or "")
+            key = (permission, holder_kind_key(holder_type), resolved or "")
             declared.add(key)
             if key not in live:
                 report.errors.append(
@@ -944,10 +950,13 @@ async def _check_permission_scheme(
                     f"{declared_value!r} is not in the live scheme ({_ROLE_LOCKOUT_NOTE})"
                 )
     for grant in sorted(live_grants, key=lambda g: (g.permission, g.holder_type, g.holder_parameter)):
-        key = (grant.permission, grant.holder_type.casefold(), grant.holder_parameter)
+        key = (grant.permission, holder_kind_key(grant.holder_type), grant.holder_parameter)
         if key in declared:
             continue
-        if grant.holder_type.casefold() == "projectrole" and grant.permission in unresolved_role_permissions:
+        if (
+            is_holder_kind(grant.holder_type, HolderKind.PROJECT_ROLE)
+            and grant.permission in unresolved_role_permissions
+        ):
             continue
         if copy_from is None:
             report.warnings.append(
@@ -1029,7 +1038,7 @@ async def _check_security_scheme(
             )
         declared_keys: set[tuple[str, str]] = set()
         live_keys = {
-            ((canonical_security_member_type(live.type) or live.type).lower(), live.parameter or "")
+            (holder_kind_key(canonical_security_member_type(live.type) or live.type), live.parameter or "")
             for live in found.members
         }
         for member in level.members:
@@ -1044,11 +1053,11 @@ async def _check_security_scheme(
                     f"security scheme {scheme.alias!r}: cannot resolve {canonical} member {member.name!r}: {exc}"
                 )
                 continue
-            key = (canonical.lower(), resolved or "")
+            key = (holder_kind_key(canonical), resolved or "")
             declared_keys.add(key)
             # The raw declared value also counts: a group name and an
             # already-resolved accountId both appear as the live parameter.
-            if key not in live_keys and (canonical.lower(), member.name) not in live_keys:
+            if key not in live_keys and (holder_kind_key(canonical), member.name) not in live_keys:
                 report.errors.append(
                     f"security scheme {scheme.alias!r}: level {level.name!r} member "
                     f"{canonical} {member.name or canonical!r} is not in the live level"
@@ -1062,7 +1071,7 @@ async def _check_security_scheme(
                     f"{live.type!r} ({live.parameter!r}) is not declarable and is left in place"
                 )
                 continue
-            if (canonical.lower(), live.parameter or "") in declared_keys:
+            if (holder_kind_key(canonical), live.parameter or "") in declared_keys:
                 continue
             report.warnings.append(
                 f"security scheme {scheme.alias!r}: level {level.name!r} member "
@@ -1219,7 +1228,11 @@ async def _resolve_member_params(dialect: Any, desired: Any) -> dict[str, str]:
     for scheme in desired.security_schemes.values():
         for level in scheme.levels:
             for member in level.members:
-                if member.type != "user" or "@" not in member.value or member.value in resolved:
+                if (
+                    not is_holder_kind(member.type, HolderKind.USER)
+                    or "@" not in member.value
+                    or member.value in resolved
+                ):
                     continue
                 if resolve_member is not None:
                     resolved[member.value] = await resolve_member(member_type="user", member_value=member.value)
@@ -1230,12 +1243,16 @@ async def _resolve_member_params(dialect: Any, desired: Any) -> dict[str, str]:
     for project in desired.projects.values():
         for role in project.roles:
             for actor_type, actor_value in role.actors:
-                if actor_type != "user" or "@" not in actor_value or actor_value in resolved:
+                if not is_holder_kind(actor_type, HolderKind.USER) or "@" not in actor_value or actor_value in resolved:
                     continue
                 resolved[actor_value] = await resolve_user(actor_value)
     for scheme in desired.permission_schemes.values():
         for grant in scheme.grants:
-            if grant.holder_type != "user" or "@" not in grant.holder_parameter or grant.holder_parameter in resolved:
+            if (
+                not is_holder_kind(grant.holder_type, HolderKind.USER)
+                or "@" not in grant.holder_parameter
+                or grant.holder_parameter in resolved
+            ):
                 continue
             resolved[grant.holder_parameter] = await resolve_user(grant.holder_parameter)
     for rule in desired.automation_rules.values():

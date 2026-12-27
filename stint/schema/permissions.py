@@ -26,6 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from stint.exceptions import RegistryError
+from stint.holders import HolderKind
 from stint.registry import registry
 from stint.schema.roles import Group, User
 
@@ -94,7 +95,9 @@ KNOWN_PERMISSION_KEYS: frozenset[str] = frozenset(
 )
 
 # Holder types with no ``parameter`` (dynamic, per-issue or all-user grants).
-_PARAMETERLESS_HOLDER_TYPES: frozenset[str] = frozenset({"reporter", "assignee", "projectLead"})
+_PARAMETERLESS_HOLDER_TYPES: frozenset[str] = frozenset(
+    {HolderKind.REPORTER.value, HolderKind.ASSIGNEE.value, HolderKind.PROJECT_LEAD.value}
+)
 
 
 @dataclass(frozen=True)
@@ -151,21 +154,21 @@ PermissionGrantHolder = ProjectRole | Group | User | ApplicationRole | Reporter 
 
 
 def holder_jira_type(holder: PermissionGrantHolder) -> str:
-    """Map a declared holder to Jira's ``holder.type`` string."""
+    """Map a declared holder to Jira's canonical ``holder.type`` string."""
     if isinstance(holder, ProjectRole):
-        return "projectRole"
+        return HolderKind.PROJECT_ROLE.value
     if isinstance(holder, Group):
-        return "group"
+        return HolderKind.GROUP.value
     if isinstance(holder, User):
-        return "user"
+        return HolderKind.USER.value
     if isinstance(holder, ApplicationRole):
-        return "applicationRole"
+        return HolderKind.APPLICATION_ROLE.value
     if isinstance(holder, Reporter):
-        return "reporter"
+        return HolderKind.REPORTER.value
     if isinstance(holder, Assignee):
-        return "assignee"
+        return HolderKind.ASSIGNEE.value
     if isinstance(holder, ProjectLead):
-        return "projectLead"
+        return HolderKind.PROJECT_LEAD.value
     raise RegistryError(f"Unsupported permission grant holder {holder!r}")
 
 

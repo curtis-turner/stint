@@ -23,6 +23,7 @@ from stint.cli.env_config import (
     require_resolved_connection,
     resolve_connection,
 )
+from stint.holders import HolderKind, holder_kind_key, is_holder_kind
 from stint.migrations.exceptions import MigrationGraphError
 from stint.migrations.loader import load_migrations
 
@@ -270,7 +271,7 @@ def _run_autogenerate(
             for scheme in desired.security_schemes.values():
                 for level in scheme.levels:
                     for member in level.members:
-                        if member.type != "user" or "@" not in member.value:
+                        if not is_holder_kind(member.type, HolderKind.USER) or "@" not in member.value:
                             continue
                         if member.value not in resolved:
                             resolved[member.value] = await engine.dialect.resolve_security_level_member(
@@ -280,13 +281,13 @@ def _run_autogenerate(
             for project in desired.projects.values():
                 for role in project.roles:
                     for actor_type, actor_value in role.actors:
-                        if actor_type != "user" or "@" not in actor_value:
+                        if not is_holder_kind(actor_type, HolderKind.USER) or "@" not in actor_value:
                             continue
                         if actor_value not in resolved:
                             resolved[actor_value] = await engine.dialect.resolve_user(actor_value)
             for scheme in desired.permission_schemes.values():
                 for grant in scheme.grants:
-                    if grant.holder_type != "user" or "@" not in grant.holder_parameter:
+                    if not is_holder_kind(grant.holder_type, HolderKind.USER) or "@" not in grant.holder_parameter:
                         continue
                     if grant.holder_parameter not in resolved:
                         resolved[grant.holder_parameter] = await engine.dialect.resolve_user(grant.holder_parameter)
@@ -433,8 +434,8 @@ async def _enforce_lockout_guard(
             role_name
             for role_name, actors in (proj_snap.roles or {}).items()
             if any(
-                (a.type == "user" and a.parameter == account_id)
-                or (a.type == "group" and a.parameter.casefold() in group_names)
+                (is_holder_kind(a.type, HolderKind.USER) and a.parameter == account_id)
+                or (is_holder_kind(a.type, HolderKind.GROUP) and a.parameter.casefold() in group_names)
                 for a in actors
             )
         }
@@ -443,9 +444,11 @@ async def _enforce_lockout_guard(
         for change in removal_role_changes:
             if change.project_alias != alias:
                 continue
-            removes_account = change.actor_type == "user" and change.actor_parameter == account_id
+            removes_account = (
+                is_holder_kind(change.actor_type, HolderKind.USER) and change.actor_parameter == account_id
+            )
             removes_account = removes_account or (
-                change.actor_type == "group"
+                is_holder_kind(change.actor_type, HolderKind.GROUP)
                 and change.actor_parameter.casefold() in {name.casefold() for name in account_groups}
             )
             if removes_account:
@@ -573,8 +576,8 @@ def _unmanaged_grant_lockout_problems(
             role_name
             for role_name, actors in (proj.roles or {}).items()
             if any(
-                (actor.type == "user" and actor.parameter == account_id)
-                or (actor.type == "group" and actor.parameter.casefold() in group_names)
+                (is_holder_kind(actor.type, HolderKind.USER) and actor.parameter == account_id)
+                or (is_holder_kind(actor.type, HolderKind.GROUP) and actor.parameter.casefold() in group_names)
                 for actor in actors
             )
         }
@@ -630,7 +633,7 @@ def _security_member_lockout_problems(
             continue
         removed = {
             (
-                (canonical_security_member_type(change.member_type) or change.member_type).lower(),
+                holder_kind_key(canonical_security_member_type(change.member_type) or change.member_type),
                 change.member_value or "",
             )
             for change in grouped
@@ -639,7 +642,7 @@ def _security_member_lockout_problems(
         surviving = [
             pair
             for pair in current
-            if ((canonical_security_member_type(pair[0]) or pair[0]).lower(), pair[1]) not in removed
+            if (holder_kind_key(canonical_security_member_type(pair[0]) or pair[0]), pair[1]) not in removed
         ]
         bound = [proj for proj in snapshot.projects.values() if proj.issue_security_scheme_id == scheme_snap.id]
         contexts: list[tuple[str, set[str]]] = []

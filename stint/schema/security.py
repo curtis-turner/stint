@@ -23,27 +23,21 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from stint.exceptions import RegistryError
+from stint.holders import SECURITY_HOLDER_KINDS, HolderKind, canonical_holder_kind
 from stint.registry import registry
-
-# Canonical ``holder.type`` strings. Reads come back as PermissionHolder
-# types (``projectRole``, not the security-member bean's ``projectrole``
-# example). Writes send this same set so a reflected member matches the
-# declaration without a case-churn add/remove.
-_CANONICAL_MEMBER_TYPES: dict[str, str] = {
-    "user": "user",
-    "group": "group",
-    "projectrole": "projectRole",
-    "applicationrole": "applicationRole",
-    "reporter": "reporter",
-    "assignee": "assignee",
-    "projectlead": "projectLead",
-}
 
 # Holders whose parameter may be empty. ``applicationRole`` with no name
 # means any logged-in user, matching permission-scheme grants.
-_OPTIONAL_PARAMETER_TYPES: frozenset[str] = frozenset({"applicationRole", "reporter", "assignee", "projectLead"})
+_OPTIONAL_PARAMETER_TYPES: frozenset[str] = frozenset(
+    {
+        HolderKind.APPLICATION_ROLE.value,
+        HolderKind.REPORTER.value,
+        HolderKind.ASSIGNEE.value,
+        HolderKind.PROJECT_LEAD.value,
+    }
+)
 
-MANAGED_SECURITY_MEMBER_TYPES: frozenset[str] = frozenset(_CANONICAL_MEMBER_TYPES.values())
+MANAGED_SECURITY_MEMBER_TYPES: frozenset[str] = frozenset(kind.value for kind in SECURITY_HOLDER_KINDS)
 
 
 def canonical_security_member_type(raw: str) -> str | None:
@@ -53,7 +47,10 @@ def canonical_security_member_type(raw: str) -> str | None:
     ``userCustomField``, ``anyone``, and anything else). Those stay unmanaged:
     shrink never removes a holder the next revision could not put back.
     """
-    return _CANONICAL_MEMBER_TYPES.get(raw.strip().lower())
+    kind = canonical_holder_kind(raw)
+    if kind is None or kind not in SECURITY_HOLDER_KINDS:
+        return None
+    return kind.value
 
 
 def security_member_requires_value(member_type: str) -> bool:

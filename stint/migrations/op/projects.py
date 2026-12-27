@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from stint.exceptions import ConfigurationError, NotFoundError
+from stint.holders import HolderKind, canonical_holder_kind, is_holder_kind
 from stint.lockout import (
     DEFAULT_ROLE_GUARD_PERMISSIONS,
 )
@@ -238,11 +239,13 @@ async def add_project_role_actor(
     ctx = get_context()
     project = _require_existing("add_project_role_actor", project_alias, ctx.state.projects)
     _refuse_tmp(project, project_alias, "add_project_role_actor", ctx.state.jira_url)
-    if actor_type not in ("user", "group"):
+    kind = canonical_holder_kind(actor_type)
+    if kind is None or kind not in (HolderKind.USER, HolderKind.GROUP):
         raise ConfigurationError(
             f"add_project_role_actor: unknown actor_type {actor_type!r}; expected 'user' or 'group'"
         )
-    parameter = await ctx.engine.dialect.resolve_user(actor_value) if actor_type == "user" else actor_value
+    actor_type = kind.value
+    parameter = await ctx.engine.dialect.resolve_user(actor_value) if kind is HolderKind.USER else actor_value
     recorded = project.role_actors.setdefault(role_name, [])
     role_id = await ctx.engine.dialect.resolve_project_role_id(project.id, role_name)
     recorded_now = any(m.get("type") == actor_type and m.get("parameter") == parameter for m in recorded)
@@ -255,7 +258,7 @@ async def add_project_role_actor(
         ]
         recorded = project.role_actors[role_name]
         ctx.persist()
-    if actor_type == "user":
+    if is_holder_kind(actor_type, HolderKind.USER):
         await ctx.engine.dialect.add_project_role_actors(project.id, role_id=role_id, users=[parameter])
     else:
         await ctx.engine.dialect.add_project_role_actors(project.id, role_id=role_id, groups=[parameter])
@@ -282,10 +285,12 @@ async def remove_project_role_actor(
     ctx = get_context()
     project = _require_existing("remove_project_role_actor", project_alias, ctx.state.projects)
     _refuse_tmp(project, project_alias, "remove_project_role_actor", ctx.state.jira_url)
-    if actor_type not in ("user", "group"):
+    kind = canonical_holder_kind(actor_type)
+    if kind is None or kind not in (HolderKind.USER, HolderKind.GROUP):
         raise ConfigurationError(
             f"remove_project_role_actor: unknown actor_type {actor_type!r}; expected 'user' or 'group'"
         )
+    actor_type = kind.value
     dialect = ctx.engine.dialect
     if not allow_lockout:
         await _guard_role_removal(
@@ -297,7 +302,7 @@ async def remove_project_role_actor(
             required=required_permissions or list(DEFAULT_ROLE_GUARD_PERMISSIONS),
         )
     role_id = await dialect.resolve_project_role_id(project.id, role_name)
-    if actor_type == "user":
+    if is_holder_kind(actor_type, HolderKind.USER):
         await dialect.remove_project_role_actor(project.id, role_id=role_id, user=actor_parameter)
     else:
         await dialect.remove_project_role_actor(project.id, role_id=role_id, group=actor_parameter)

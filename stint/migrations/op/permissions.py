@@ -7,6 +7,7 @@ from typing import Any
 
 from stint.dialects.base import CmpDialect
 from stint.exceptions import ConfigurationError
+from stint.holders import holder_kind_key
 from stint.lockout import (
     DEFAULT_SCHEME_GUARD_PERMISSIONS,
 )
@@ -244,7 +245,7 @@ async def _permission_grant_is_live(
     scheme = await dialect.get_permission_scheme(scheme_id)
     return any(
         grant.permission == permission
-        and grant.holder_type.casefold() == holder_type.casefold()
+        and holder_kind_key(grant.holder_type) == holder_kind_key(holder_type)
         and grant.holder_parameter == parameter
         for grant in scheme.grants
     )
