@@ -504,13 +504,13 @@ async def _guard_allowed_writer_check(
 
 
 __all__ = [
-    "_guard_role_removal",
     "_bound_projects",
-    "_guard_security_member_removal",
-    "_guard_grant_change",
-    "_guard_transition_changes",
-    "_guard_project_scheme_switch",
-    "_scheme_transition_parameters",
     "_guard_account_exempt",
     "_guard_allowed_writer_check",
+    "_guard_grant_change",
+    "_guard_project_scheme_switch",
+    "_guard_role_removal",
+    "_guard_security_member_removal",
+    "_guard_transition_changes",
+    "_scheme_transition_parameters",
 ]

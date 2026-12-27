@@ -32,6 +32,10 @@ AuthMode = Literal["pat", "basic", "api-token"]
 DialectName = Literal["jira_cloud", "jira_cloud_tmp"]
 
 
+def _state_file_exists(path: Path) -> bool:
+    return path.exists()
+
+
 @app.command
 async def stamp(
     *,
@@ -100,7 +104,7 @@ async def stamp(
         # load-stamp-save, not the reflect alone. That includes the (slow)
         # reflect; a narrow window between reflect and save would still let
         # a concurrent writer's mappings be clobbered by this save.
-        if state_path.exists():
+        if _state_file_exists(state_path):
             state_file = StateFile.load(state_path)
             # Refuse a tenant/env mismatch (M7): stamp binds aliases to ids by
             # name-matching, so a wrong-tenant file would record foreign ids.

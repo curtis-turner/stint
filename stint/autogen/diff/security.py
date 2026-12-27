@@ -354,9 +354,9 @@ def _diff_security_default_level(
 
 
 __all__ = [
-    "_diff_security_schemes",
-    "_security_level_replacement",
-    "_resolve_declared_security_member",
-    "_diff_security_level_members",
     "_diff_security_default_level",
+    "_diff_security_level_members",
+    "_diff_security_schemes",
+    "_resolve_declared_security_member",
+    "_security_level_replacement",
 ]

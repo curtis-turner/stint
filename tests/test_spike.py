@@ -13,7 +13,7 @@ Covers the five gates from plan_stint.md Section 17:
 
 import importlib
 import sys
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 import pytest
 from pydantic import ValidationError
@@ -143,7 +143,7 @@ def test_tmp_project_with_screen_scheme_rejected_at_definition_time():
         class TmpProject(Project):
             __key__ = "TMP"
             __style__ = "team-managed"
-            __issuetypes__ = [TmpBug]
+            __issuetypes__: ClassVar[list] = [TmpBug]
 
     assert "team-managed" in str(excinfo.value).lower()
     assert "screenscheme" in str(excinfo.value).lower()
@@ -161,7 +161,7 @@ def test_tmp_project_without_schemes_accepted():
     class TmpProject2(Project):
         __key__ = "TMP2"
         __style__ = "team-managed"
-        __issuetypes__ = [TmpStory]
+        __issuetypes__: ClassVar[list] = [TmpStory]
 
     assert TmpProject2 in registry.projects.values()
 
@@ -181,7 +181,7 @@ def test_cmp_project_with_screen_scheme_accepted():
     class CmpProject(Project):
         __key__ = "CMP"
         __style__ = "company-managed"
-        __issuetypes__ = [CmpBug]
+        __issuetypes__: ClassVar[list] = [CmpBug]
 
     assert CmpProject in registry.projects.values()
 
@@ -198,7 +198,7 @@ def test_project_missing_key_fails():
     with pytest.raises(ConfigurationError):
 
         class BadProject(Project):
-            __issuetypes__ = []  # also will fail, but key check comes first
+            __issuetypes__: ClassVar[list] = []  # also will fail, but key check comes first
 
 
 def test_invalid_style_value_fails():
@@ -212,7 +212,7 @@ def test_invalid_style_value_fails():
         class WeirdProject(Project):
             __key__ = "WEIRD"
             __style__ = "self-managed"  # type: ignore[assignment]
-            __issuetypes__ = [Story]
+            __issuetypes__: ClassVar[list] = [Story]
 
     assert "invalid __style__" in str(excinfo.value)
 
@@ -281,7 +281,7 @@ def test_project_title_defaults_to_class_name():
 
     class MyProj(Project):
         __key__ = "MYP"
-        __issuetypes__ = [Story]
+        __issuetypes__: ClassVar[list] = [Story]
 
     assert MyProj.__title__ == "MyProj"
 
@@ -429,7 +429,7 @@ def test_shadowed_customfield_name_raises_helpful_error():
     fix. On < 3.14 the unresolved name surfaces as a NameError during model
     construction instead -- still rejected, just without the tailored guidance.
     """
-    sev = CustomField(  # noqa: F841 - intentionally same name as the attr
+    sev = CustomField(
         alias="sev_shadow",
         name="Sev",
         type=SelectField,

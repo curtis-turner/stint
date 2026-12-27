@@ -9,7 +9,7 @@ identities outside the allow-list.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import pytest
@@ -59,7 +59,7 @@ def _schema() -> type[Project]:
 
     class Tracker(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Ticket]
+        __issuetypes__: ClassVar[list] = [Ticket]
 
     return Tracker
 
@@ -136,7 +136,7 @@ def test_control_fields_follow_explicit_guards_when_guards_exist():
 
     class Tracker(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Ticket]
+        __issuetypes__: ClassVar[list] = [Ticket]
         __automation_rule_scheme__ = rules
 
     assert control_fields_for_project(Tracker) == ("ticket_impact", "Labels", "cve_ids")
@@ -157,7 +157,7 @@ def test_immutable_system_fields_are_never_control_fields():
 
     class P(Project):
         __key__ = "P3"
-        __issuetypes__ = [T]
+        __issuetypes__: ClassVar[list] = [T]
 
     assert declared_control_fields(P) == {}
 
@@ -172,7 +172,7 @@ def test_declared_control_fields_empty_when_edit_covers_all():
 
     class P(Project):
         __key__ = "P1"
-        __issuetypes__ = [T]
+        __issuetypes__: ClassVar[list] = [T]
 
     assert declared_control_fields(P) == {}
 
@@ -208,7 +208,8 @@ def test_check_warns_when_edit_screen_lock_is_cosmetic():
     report = _run_check(snapshot, _state(), _schema())
     matches = [w for w in report.warnings if "JRACLOUD-98054" in w]
     assert len(matches) == 1
-    assert "ticket_impact" in matches[0] and "Labels" in matches[0]
+    assert "ticket_impact" in matches[0]
+    assert "Labels" in matches[0]
     # The projectRole holder renders as its role name, not the raw id.
     assert "project role 'Administrators'" in matches[0]
 
@@ -236,7 +237,7 @@ def test_check_silent_without_control_fields():
 
     class P(Project):
         __key__ = "TRK"
-        __issuetypes__ = [T]
+        __issuetypes__: ClassVar[list] = [T]
 
     report = _run_check(snapshot, _state(), P)
     assert not [w for w in report.warnings if "JRACLOUD-98054" in w]
@@ -308,7 +309,8 @@ async def test_audit_reports_out_of_band_writes():
     assert write.issue_key == "TRK-1"
     assert write.field == "ticket_impact"  # alias, not the raw id
     assert write.author == "acct-intruder"
-    assert write.from_value == "Low" and write.to_value == "Low"
+    assert write.from_value == "Low"
+    assert write.to_value == "Low"
     with pytest.raises(Exception, match="out-of-band writes"):
         report.raise_for_writes()
 
@@ -378,7 +380,7 @@ async def test_audit_no_control_fields_is_a_noop():
 
     class P(Project):
         __key__ = "P2"
-        __issuetypes__ = [T]
+        __issuetypes__: ClassVar[list] = [T]
 
     engine = _engine_with_mock(mock, changelog=[])
     state = _state()

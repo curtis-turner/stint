@@ -201,7 +201,8 @@ async def test_unresolvable_email_fails_that_issue_without_dropping_the_value():
     failures = excinfo.value.failures
     assert len(failures) == 1
     message = str(failures[0].error)
-    assert "assignee" in message and "ghost@example.com" in message
+    assert "assignee" in message
+    assert "ghost@example.com" in message
     # The value was NOT silently dropped: the failed instance keeps the email.
     assert failures[0].instance.assignee == "ghost@example.com"
     assert search.call_count == 2  # ghost failed (uncached), alice resolved
@@ -225,4 +226,5 @@ async def test_ambiguous_email_fails_naming_field_and_email():
             await session.commit()
     failures = excinfo.value.failures
     message = str(failures[0].error)
-    assert "approver" in message and "same@example.com" in message
+    assert "approver" in message
+    assert "same@example.com" in message

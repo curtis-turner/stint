@@ -18,7 +18,7 @@ team-managed security, see the TMP dialect in ``examples/team_managed/``.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from stint import (
     CustomField,
@@ -241,7 +241,7 @@ class SecurityPlatform(Project):
     __key__ = "SEC"
     __lead__ = "cjturner714@gmail.com"
     __style__ = "company-managed"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
     __security_scheme__ = bug_security_scheme
 
     # Optional field configuration for the project

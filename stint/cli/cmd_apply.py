@@ -51,6 +51,10 @@ AuthMode = Literal["pat", "basic", "api-token"]
 DialectName = Literal["jira_cloud", "jira_cloud_tmp"]
 
 
+def _state_file_exists(path: Path) -> bool:
+    return path.exists()
+
+
 @app.command
 async def apply(
     *,
@@ -160,7 +164,7 @@ async def apply(
         # stale by the time we hold it, and the whole-file saves below would
         # clobber whatever another process applied in between.
         with StateLock(state, force_unlock=force_unlock):
-            if state_path.exists():
+            if _state_file_exists(state_path):
                 state_file = StateFile.load(state_path)
                 # Refuse a tenant/env mismatch (M7) — same wrong-tenant hazard
                 # as the migration paths.

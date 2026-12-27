@@ -1,3 +1,5 @@
+import pytest
+
 from stint.query.adf import (
     bold,
     bullet_list,
@@ -110,7 +112,9 @@ def test_builder_shapes():
         ],
     }
     built = doc(heading(1, "Title"), bullet_list(paragraph("item")))
-    assert built["type"] == "doc" and built["version"] == 1 and len(built["content"]) == 2
+    assert built["type"] == "doc"
+    assert built["version"] == 1
+    assert len(built["content"]) == 2
 
 
 def test_builder_marks():
@@ -137,11 +141,9 @@ def test_builder_marks():
 
 
 def test_builder_heading_level_range():
-    import pytest as _pytest
-
-    with _pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="heading level must be 1-6"):
         heading(0, "x")
-    with _pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="heading level must be 1-6"):
         heading(7, "x")
 
 
@@ -187,7 +189,9 @@ def test_parse_table_and_quote():
         {"type": "blockquote", "content": [paragraph("quoted")]},
     )
     text = parse_text(rich)
-    assert "Name | Value" in text and "a | b" in text and "> quoted" in text
+    assert "Name | Value" in text
+    assert "a | b" in text
+    assert "> quoted" in text
 
 
 def test_parse_marks_and_special_nodes():
@@ -211,7 +215,10 @@ def test_parse_marks_and_special_nodes():
     assert len(parts) == 1
     flat = parts[0]
     assert "docs (https://a.b)" in flat
-    assert "@Carol" in flat and "DONE" in flat and ":grinning:" in flat and "https://x.y" in flat
+    assert "@Carol" in flat
+    assert "DONE" in flat
+    assert ":grinning:" in flat
+    assert "https://x.y" in flat
     assert flat.endswith("bics")
 
 

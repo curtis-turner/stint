@@ -81,27 +81,27 @@ async def test_paginate_forward_echo_mismatch_aligns_with_warning():
     unreflectable. Policy: refetch to rule out a transient glitch, then — if
     persistent — warn once, align to the server's echo, and terminate
     normally (no raise, no hang, no re-served pages)."""
+    # The endpoint always answers page "50" regardless of what we ask:
+    # after alignment (start=50) the next response must be either in sync
+    # or clamped (echo < start) — here we serve an in-sync echo so the
+    # page advances and the remainder clamps out on the following fetch.
+    respx.get(f"{BASE}{TEST_PATH}").mock(
+        side_effect=[
+            httpx.Response(  # requested startAt=0, echo insists 50 (glitch #1 in refetch loop)
+                200,
+                json=_paginated([{"id": "a"}], start_at=50, is_last=True),
+            ),
+            httpx.Response(  # refetch, still insisting
+                200,
+                json=_paginated([{"id": "a"}], start_at=50, is_last=True),
+            ),
+            httpx.Response(  # refetch, still insisting
+                200,
+                json=_paginated([{"id": "a"}], start_at=50, is_last=True),
+            ),
+        ]
+    )
     with pytest.warns(UserWarning, match="echoes startAt=50"):
-        # The endpoint always answers page "50" regardless of what we ask:
-        # after alignment (start=50) the next response must be either in sync
-        # or clamped (echo < start) — here we serve an in-sync echo so the
-        # page advances and the remainder clamps out on the following fetch.
-        respx.get(f"{BASE}{TEST_PATH}").mock(
-            side_effect=[
-                httpx.Response(  # requested startAt=0, echo insists 50 (glitch #1 in refetch loop)
-                    200,
-                    json=_paginated([{"id": "a"}], start_at=50, is_last=True),
-                ),
-                httpx.Response(  # refetch, still insisting
-                    200,
-                    json=_paginated([{"id": "a"}], start_at=50, is_last=True),
-                ),
-                httpx.Response(  # refetch, still insisting
-                    200,
-                    json=_paginated([{"id": "a"}], start_at=50, is_last=True),
-                ),
-            ]
-        )
         items = await _collect(common.paginate(_client(), TEST_PATH))
     assert [item["id"] for item in items] == ["a"]  # yielded once, no duplicates
 

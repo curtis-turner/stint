@@ -329,15 +329,15 @@ async def set_project_permission_scheme(*, project_alias: str, scheme_alias: str
 
 
 __all__ = [
-    "create_permission_scheme",
-    "_holder_body",
-    "_resolve_permission_holder",
     "_capture_grant_state",
     "_fill_missing_grants",
-    "update_permission_scheme",
-    "add_permission_grant",
+    "_holder_body",
     "_permission_grant_is_live",
-    "remove_permission_grant",
+    "_resolve_permission_holder",
+    "add_permission_grant",
+    "create_permission_scheme",
     "delete_permission_scheme",
+    "remove_permission_grant",
     "set_project_permission_scheme",
+    "update_permission_scheme",
 ]

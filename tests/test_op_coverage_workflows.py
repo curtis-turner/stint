@@ -584,7 +584,8 @@ async def test_workflow_task_poll_and_scheme_transition_helpers(monkeypatch):
         assert done["ok"] is True
 
         empty_params, empty_keys = await op_mod._scheme_transition_parameters(dialect, "")
-        assert empty_params == {} and empty_keys == set()
+        assert empty_params == {}
+        assert empty_keys == set()
         dialect.get_workflow_scheme = AsyncMock(
             return_value=type("S", (), {"default_workflow": "Flow", "mappings": {"1": "Flow"}})()
         )

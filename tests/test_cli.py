@@ -113,7 +113,8 @@ def test_domain_error_prints_clean_message_not_traceback(monkeypatch, capsys):
     assert rc == 1
     captured = capsys.readouterr()
     assert captured.err.startswith("ERROR: ")
-    assert "Traceback" not in captured.err and "Traceback" not in captured.out
+    assert "Traceback" not in captured.err
+    assert "Traceback" not in captured.out
 
 
 def test_reflect_missing_pat_env_exits(monkeypatch):
@@ -339,7 +340,8 @@ def test_current_derives_lone_state_file(tmp_path, monkeypatch, capsys):
     assert rc == 1
     err = capsys.readouterr().err
     assert "multiple state files" in err
-    assert "dev.yaml" in err and "prod.yaml" in err
+    assert "dev.yaml" in err
+    assert "prod.yaml" in err
 
     # No state dir at all: error says to pass --state.
     monkeypatch.chdir(tmp_path / "state")

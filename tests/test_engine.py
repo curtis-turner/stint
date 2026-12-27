@@ -22,7 +22,8 @@ def test_top_level_exports_include_the_tmp_pair_and_violation_error():
     assert stint.create_tmp_engine is create_tmp_engine
     assert stint.TmpEngine.__name__ == "TmpEngine"
     assert issubclass(stint.ControlFieldViolationError, stint.StintError)
-    assert "create_tmp_engine" in stint.__all__ and "TmpEngine" in stint.__all__
+    assert "create_tmp_engine" in stint.__all__
+    assert "TmpEngine" in stint.__all__
 
 
 # ── URL parsing ───────────────────────────────────────────────────────

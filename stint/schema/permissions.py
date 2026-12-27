@@ -31,9 +31,9 @@ from stint.registry import registry
 from stint.schema.roles import Group, User
 
 __all__ = [
-    "Assignee",
-    "ApplicationRole",
     "KNOWN_PERMISSION_KEYS",
+    "ApplicationRole",
+    "Assignee",
     "PermissionScheme",
     "ProjectLead",
     "ProjectRole",

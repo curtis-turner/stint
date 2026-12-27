@@ -7,6 +7,8 @@ helpers are pure functions over holder data.
 
 from __future__ import annotations
 
+from typing import Any, ClassVar
+
 import pytest
 
 from stint import CustomField, IssueType, Project, Screen, ScreenScheme, SelectField, registry
@@ -59,8 +61,8 @@ def test_validate_unregistered_issuetype_screens_schemes_and_hints():
     class Proj(Project):
         __key__ = "VAL"
         __lead__ = "x"
-        __issuetypes__ = [Thing]
-        __roles__ = {"Administrators": [User("svc@example.com")]}
+        __issuetypes__: ClassVar[list] = [Thing]
+        __roles__: ClassVar[dict[str, list[Any]] | None] = {"Administrators": [User("svc@example.com")]}
         __security_scheme__ = sec
         __permission_scheme__ = perms
 
@@ -133,8 +135,8 @@ def test_validate_workflow_restrict_and_automation_guard_problems():
     class Proj(Project):
         __key__ = "VAL2"
         __lead__ = "x"
-        __issuetypes__ = [Task]
-        __roles__ = {"Administrators": [User("svc@example.com")]}
+        __issuetypes__: ClassVar[list] = [Task]
+        __roles__: ClassVar[dict[str, list[Any]] | None] = {"Administrators": [User("svc@example.com")]}
         __workflow_scheme__ = ws
 
     problems = validate()
@@ -176,8 +178,8 @@ def test_validate_workflow_restrict_and_automation_guard_problems():
     class Bound(Project):
         __key__ = "VAL3"
         __lead__ = "x"
-        __issuetypes__ = [Guarded]
-        __roles__ = {"Administrators": [User("svc@example.com")]}
+        __issuetypes__: ClassVar[list] = [Guarded]
+        __roles__: ClassVar[dict[str, list[Any]] | None] = {"Administrators": [User("svc@example.com")]}
         __automation_rule_scheme__ = scheme
 
     registry.automation_rules.pop("g_val")
@@ -202,8 +204,8 @@ def test_validate_workflow_restrict_and_automation_guard_problems():
     class RoleDeclared(Project):
         __key__ = "VALR"
         __lead__ = "x"
-        __issuetypes__ = [Task]
-        __roles__ = {"Administrators": [User("svc@example.com")]}
+        __issuetypes__: ClassVar[list] = [Task]
+        __roles__: ClassVar[dict[str, list[Any]] | None] = {"Administrators": [User("svc@example.com")]}
         __permission_scheme__ = perms_ok
 
     problems = validate()
@@ -243,7 +245,7 @@ def test_validate_workflow_restrict_and_automation_guard_problems():
     class EditProj(Project):
         __key__ = "VAL4"
         __lead__ = "x"
-        __issuetypes__ = [WithField, WithoutField]
+        __issuetypes__: ClassVar[list] = [WithField, WithoutField]
         __automation_rule_scheme__ = edit_scheme
 
     problems = validate()
@@ -252,7 +254,7 @@ def test_validate_workflow_restrict_and_automation_guard_problems():
     class NoGuards(Project):
         __key__ = "VAL5"
         __lead__ = "x"
-        __issuetypes__ = [Task]
+        __issuetypes__: ClassVar[list] = [Task]
         __automation_rule_scheme__ = AutomationRuleScheme(alias="ars_plain", name="Plain", rules=[])
 
     validate()  # scheme with no guards continues

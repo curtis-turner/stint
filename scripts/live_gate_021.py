@@ -371,7 +371,7 @@ async def phase_live_revert(
     project_id: str,
     field_id: str,
     issue_key: str,
-    timeout: float,
+    timeout_s: float,
 ) -> bool:
     """Phase 3: the live revert acceptance on one issue, one field type."""
     print(f"=== phase 3: live revert on {issue_key} ({field_id}); allow-list matches nobody ===")
@@ -425,7 +425,7 @@ async def phase_live_revert(
             return False
 
         value = None
-        while time.monotonic() - t0 < timeout:
+        while time.monotonic() - t0 < timeout_s:
             await asyncio.sleep(3.0)
             status, now = await smoke.jira_get(f"/issue/{issue_key}?fields={field_id}")
             value = ((now.get("fields", {}) or {}).get(field_id) or {}).get("value") if isinstance(now, dict) else None
@@ -435,7 +435,7 @@ async def phase_live_revert(
                 break
         if restored_at is None:
             ok = False
-            print(f"FAIL: value not restored within {timeout:.0f}s (last value: {value!r})")
+            print(f"FAIL: value not restored within {timeout_s:.0f}s (last value: {value!r})")
 
         status, log = await smoke.jira_get(f"/issue/{issue_key}/changelog")
         entries = (log.get("values") or []) if isinstance(log, dict) else []
@@ -566,7 +566,7 @@ async def _run() -> int:
                 project_id=project_id,
                 field_id=args.field or "",
                 issue_key=args.issue or "",
-                timeout=args.timeout,
+                timeout_s=args.timeout,
             )
     finally:
         await smoke.cleanup()

@@ -3,7 +3,7 @@
 import ast
 import sys
 from collections.abc import Awaitable, Callable
-from typing import cast
+from typing import ClassVar, cast
 
 import pytest
 
@@ -154,11 +154,11 @@ def test_desired_snapshot_scoped_excludes_sibling_module_projects():
 
     class InScopeProject(Project):
         __key__ = "INSC"
-        __issuetypes__ = [InScopeType]
+        __issuetypes__: ClassVar[list] = [InScopeType]
 
     class LeakedProject(Project):
         __key__ = "LEAK"
-        __issuetypes__ = [LeakedType]
+        __issuetypes__: ClassVar[list] = [LeakedType]
 
     # Simulate LeakedProject being defined in a sibling module that the
     # --schema module imported for reuse (the documented sharing pattern).
@@ -207,11 +207,11 @@ def test_desired_snapshot_scoped_walks_reachability():
 
     class KeepProject(Project):
         __key__ = "KEEP"
-        __issuetypes__ = [KeepType]
+        __issuetypes__: ClassVar[list] = [KeepType]
 
     class DropProject(Project):
         __key__ = "DROP"
-        __issuetypes__ = [DropType]
+        __issuetypes__: ClassVar[list] = [DropType]
 
     DropProject.__module__ = "sibling_schema"
     # The sibling module declared its own screens/schemes/FC/fields too —
@@ -582,9 +582,11 @@ def test_diff_emits_set_scheme_for_existing_project_with_drifted_binding():
     assert set_itss == []
     # The two emitted rebinds reference the right project + scheme aliases.
     its_change = next(c for c in result.changes if isinstance(c, SetProjectIssueTypeScheme))
-    assert its_change.project_alias == "SEC" and its_change.scheme_alias == "SEC_its"
+    assert its_change.project_alias == "SEC"
+    assert its_change.scheme_alias == "SEC_its"
     fcs_change = next(c for c in result.changes if isinstance(c, SetProjectFieldConfigurationScheme))
-    assert fcs_change.project_alias == "SEC" and fcs_change.scheme_alias == "SEC_fcs"
+    assert fcs_change.project_alias == "SEC"
+    assert fcs_change.scheme_alias == "SEC_fcs"
 
 
 def test_diff_set_scheme_fires_for_existing_project_even_when_scheme_pending():
@@ -905,7 +907,7 @@ async def test_unknown_field_type_upgrade_fails_loudly_at_apply():
     ns: dict[str, object] = {}
     exec(source, ns)
     upgrade = cast("Callable[[], Awaitable[None]]", ns["upgrade"])
-    with pytest.raises(UnsupportedDowngradeError, match="com.acme.jira.plugins:lever"):
+    with pytest.raises(UnsupportedDowngradeError, match=r"com\.acme\.jira\.plugins:lever"):
         await upgrade()
 
 
@@ -1126,7 +1128,7 @@ def _declare_security_schema():
 
     class SecProject(Project):
         __key__ = "SEC"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __security_scheme__ = scheme
         __style__ = "company-managed"
 
@@ -2236,7 +2238,7 @@ def test_project_meta_rejects_team_managed_lead_role():
             __key__ = "TLR"
             __lead__ = "lead@acme.com"
             __style__ = "team-managed"
-            __issuetypes__ = [TlrType]
+            __issuetypes__: ClassVar[list] = [TlrType]
             __lead_role__ = "Browse"
 
 
@@ -2253,7 +2255,7 @@ def test_project_meta_rejects_blank_lead_role():
         class CmpBlankLeadRole(Project):
             __key__ = "BLR"
             __lead__ = "lead@acme.com"
-            __issuetypes__ = [BlrType]
+            __issuetypes__: ClassVar[list] = [BlrType]
             __lead_role__ = "  "
             __lead_role__ = "  "
 

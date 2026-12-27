@@ -27,10 +27,11 @@ Use uv for all Python operations in this project.
 - Coverage gate: `uv run pytest --strict-config --strict-markers --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100`
 - Install the commit hook once: `uv run prek install`. A commit that changes `stint/`, `tests/`, or `pyproject.toml` runs that coverage gate and fails below 100%.
 - Write tests in `tests/` following pytest conventions
-- Use `src/` layout imports: `from wordtools.counter import count_words`
+- Import from the installed package: `from stint import Project`
 
 ## Code quality
 
 - Format: `uv run ruff format .`
 - Lint: `uv run ruff check --fix .`
+- Typecheck: `uv run ty check`
 - Ruff config lives in pyproject.toml

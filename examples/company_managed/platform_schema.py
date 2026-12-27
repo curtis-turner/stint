@@ -20,7 +20,7 @@ inconsistencies. (CLI not implemented in M0 spike; see tests/test_m0_spike.py.)
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from stint import (
     AutomationRule,
@@ -183,5 +183,5 @@ class Platform(Project):
     __title__ = "SecurityPlatform"
     __lead__ = "cturner@example.com"
     __style__ = "company-managed"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
     __automation_rule_scheme__ = plat_rules  # every rule scopes to the bound projects

@@ -86,7 +86,7 @@ class FieldsV2Mixin(CloudDialectBase):
             # Transient/infra failure: answer v1 for this call only,
             # without caching, so the next call re-probes (H6).
             version = self.FIELD_CONFIG_API_V1
-        except Exception:  # noqa: BLE001 - capability probes must never break a run
+        except Exception:
             # Same rule: never cache on unexpected failures.
             version = self.FIELD_CONFIG_API_V1
         else:
@@ -124,7 +124,7 @@ class FieldsV2Mixin(CloudDialectBase):
             return "unknown"
         except PermissionError:
             return "unknown"
-        except Exception:  # noqa: BLE001 - a preflight probe must not raise
+        except Exception:
             return "unknown"
         return self.FIELD_CONFIG_API_V2
 
@@ -791,7 +791,7 @@ class FieldsV2Mixin(CloudDialectBase):
             async for entry in self._iter_custom_field_payloads():
                 if entry.get("id"):
                     ids.add(str(entry["id"]))
-        except Exception:  # noqa: BLE001 - broadening association is best-effort
+        except Exception:
             return frozenset()
         result = frozenset(ids)
         self._all_field_ids_cache = result
@@ -811,7 +811,7 @@ class FieldsV2Mixin(CloudDialectBase):
             return
         try:
             await self.associate_fields_with_field_scheme(scheme_id, field_ids=field_ids)
-        except Exception as exc:  # noqa: BLE001 - see docstring
+        except Exception as exc:
             warnings.warn(
                 f"could not associate all fields with field scheme {scheme_id}: {exc}",
                 stacklevel=2,
@@ -829,7 +829,7 @@ class FieldsV2Mixin(CloudDialectBase):
             return self._work_type_ids_cache
         try:
             raw = await self.client.get_json(f"{self.api_root}/issuetype")
-        except Exception:  # noqa: BLE001 - best-effort restriction computation
+        except Exception:
             return frozenset()
         if not isinstance(raw, list):
             return frozenset()

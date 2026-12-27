@@ -234,7 +234,8 @@ def test_parse_role_actors_skips_unknown_and_non_dict():
         ]
     )
     types = {a.type for a in actors}
-    assert "user" in types and "group" in types
+    assert "user" in types
+    assert "group" in types
     assert all(a.name != "portal" for a in actors)
 
 
@@ -326,7 +327,8 @@ def test_is_select_style_and_custom_field_and_issuetype():
     assert mapping.issuetype_id == "default"
     assert common.parse_field_configuration_header({"id": 4, "description": None}).description == ""
     item = common.parse_field_configuration_item({"id": "summary", "required": True, "hidden": True})
-    assert item.required and item.hidden
+    assert item.required
+    assert item.hidden
     scheme_item = common.parse_field_scheme_field(
         {"fieldId": "summary", "parameters": {"isRequired": False}, "workTypeParameters": [{"isRequired": True}]}
     )
@@ -335,7 +337,8 @@ def test_is_select_style_and_custom_field_and_issuetype():
     fcs_map = common.parse_fcs_mapping({})
     assert fcs_map.issuetype_id == "default"
     name, rid = common.parse_global_role({})
-    assert name == "" and rid == ""
+    assert name == ""
+    assert rid == ""
     grant = common.parse_permission_grant({})
     assert grant.holder_type == ""
     scheme_header = common.parse_issuetype_scheme_header({"id": 6})
@@ -581,8 +584,9 @@ async def test_find_automation_actor_pages_and_raises(monkeypatch: pytest.Monkey
     assert await dialect.find_automation_actor_id() == "cached"
     dialect._automation_actor_cache = None
 
-    page1 = [{"accountType": "atlassian", "displayName": "Human"}] + [
-        {"accountType": "app", "displayName": "Other", "accountId": "x"}
+    page1 = [
+        {"accountType": "atlassian", "displayName": "Human"},
+        {"accountType": "app", "displayName": "Other", "accountId": "x"},
     ]
     # pad to page_size 200 so the pager continues
     page1 = page1 + [{"accountType": "atlassian"}] * (200 - len(page1))

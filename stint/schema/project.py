@@ -200,7 +200,7 @@ class ProjectMeta(StintMeta):
         # Track inverse linkage: each issuetype learns which project(s) include
         # it. Used by AsyncSession.add() to infer project when unambiguous.
         for it in issuetypes:
-            it.__projects__ = tuple(getattr(it, "__projects__", ())) + (key,)
+            it.__projects__ = (*tuple(getattr(it, "__projects__", ())), key)
 
         registry.register_project(cls)
         return cls

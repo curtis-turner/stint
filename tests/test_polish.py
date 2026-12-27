@@ -206,10 +206,14 @@ def test_state_lock_refuses_when_already_held(tmp_path):
 def test_state_lock_context_manager_releases_on_exception(tmp_path):
     state_path = tmp_path / "state.yaml"
     lock_file = tmp_path / "state.yaml.lock"
-    with pytest.raises(RuntimeError):
+
+    def boom() -> None:
         with StateLock(state_path):
             assert lock_file.exists()
             raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        boom()
     assert not lock_file.exists()
 
 
@@ -225,7 +229,7 @@ def test_state_lock_write_failure_removes_the_empty_lock_file(tmp_path, monkeypa
 
     monkeypatch.setattr("stint.state.lock.os.write", broken_write)
     lock = StateLock(state_path)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="disk full"):
         lock.acquire()
     assert not lock_file.exists()
 
@@ -550,7 +554,7 @@ def test_cli_upgrade_refuses_when_state_lock_held(tmp_path, monkeypatch, capsys)
 
 
 _APPLY_SCHEMA = """
-from typing import Annotated
+from typing import ClassVar, Annotated
 
 from stint import CustomField, IssueType, Project
 from stint.fields import TextField
@@ -567,7 +571,7 @@ class Bug(IssueType):
 class Vuln(Project):
     __key__ = "VM"
     __style__ = "team-managed"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
 """
 
 
@@ -869,7 +873,8 @@ async def test_delete_json_returns_body():
         body = await client.delete_json(f"{CLOUD_ROOT}/config/fieldschemes/scheme/123/fields", json={})
     finally:
         await client.close()
-    assert isinstance(body, list) and len(body) == 2
+    assert isinstance(body, list)
+    assert len(body) == 2
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1056,7 +1061,7 @@ def test_env_config_fills_in_missing_flags(tmp_path, monkeypatch):
 
     from stint.cli.env_config import resolve_connection
 
-    url, auth, dialect, token_env, user_env, no_verify_ssl = resolve_connection(
+    url, auth, dialect, _token_env, _user_env, _no_verify_ssl = resolve_connection(
         env="prod",
         url=None,
         auth=None,
@@ -1181,7 +1186,7 @@ def test_resolve_connection_reads_token_and_user_env_from_yaml(tmp_path, monkeyp
     monkeypatch.setenv("STINT_CONFIG_DIR", str(cfg_dir))
     from stint.cli.env_config import resolve_connection
 
-    url, auth, dialect, token_env, user_env, no_verify_ssl = resolve_connection(
+    url, auth, _dialect, token_env, user_env, _no_verify_ssl = resolve_connection(
         env="cloud",
         url=None,
         auth=None,
@@ -1256,7 +1261,9 @@ def test_resolve_connection_defaults_when_no_yaml_at_all(tmp_path, monkeypatch):
         user_env=None,
         no_verify_ssl=False,
     )
-    assert url is None and auth is None and dialect is None
+    assert url is None
+    assert auth is None
+    assert dialect is None
     assert token_env == "STINT_TOKEN"
     assert user_env == "STINT_USER"
 

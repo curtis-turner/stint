@@ -15,7 +15,7 @@ separately-typed engines avoid that collapse while still sharing the same
 URL-prefix selection UX.
 
 Referencing ``TmpDialect`` here is the one sanctioned exception to the
-isolation rule in ``tmp_dialect_design.md`` ("nothing outside
+isolation rule ("nothing outside
 stint/dialects/jira/tmp/ imports from inside it except the dialect registry
 at selection time"): this module *is* that registry. Taken literally, "at
 selection time" means the import itself must not happen any earlier than

@@ -8,7 +8,7 @@ exercise the comparison logic.
 from __future__ import annotations
 
 import sys
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, ClassVar, Literal, cast
 
 import pytest
 import respx
@@ -63,7 +63,7 @@ class Bug(IssueType):
 
 class Platform(Project):
     __key__ = "PLAT"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
 
 
 cascading_env_field = CustomField(
@@ -84,7 +84,7 @@ class CascBug(IssueType):
 
 class CascProject(Project):
     __key__ = "CASC"
-    __issuetypes__ = [CascBug]
+    __issuetypes__: ClassVar[list] = [CascBug]
 
 
 class _StubDialect:
@@ -378,7 +378,7 @@ async def test_degraded_check_verifies_create_screen_coverage_without_snapshot()
     """reflect 403s (Administer Jira missing) -> the degraded check: no
     errors when the create-screen contract holds, and an info line naming
     what was NOT verified."""
-    engine, stub = _engine_reflect_403(_CREATE_FIELDS)
+    engine, _stub = _engine_reflect_403(_CREATE_FIELDS)
     report = await engine.check(Platform, _state())
     assert report.errors == []
     assert any("Administer Jira" in info for info in report.infos)
@@ -457,7 +457,7 @@ async def test_snake_case_camelcase_system_field_matches_createmeta():
 
     class FixProject(Project):
         __key__ = "FIXP"
-        __issuetypes__ = [FixBug]
+        __issuetypes__: ClassVar[list] = [FixBug]
 
     snap = Snapshot(server_info=ServerInfoSnapshot(deployment_type="Cloud", version="1000", base_url=BASE))
     proj = ProjectSnapshot(id="proj-3", key="FIXP", name="Fixes", issuetype_scheme_id="its-3")
@@ -495,7 +495,7 @@ def test_check_reports_field_configuration_flag_drift():
 
     class FcProject(Project):
         __key__ = "PLAT"
-        __issuetypes__ = [FcBug]
+        __issuetypes__: ClassVar[list] = [FcBug]
 
     state = _state()
     state.field_configurations["bug_fc"] = FieldConfigurationMapping(id="fc-1")
@@ -537,7 +537,7 @@ async def test_check_reports_security_level_the_schema_dropped():
 
     class SecProject(Project):
         __key__ = "PLAT"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __security_scheme__ = scheme
 
     class _Dialect:
@@ -642,7 +642,7 @@ async def test_check_reports_undeclared_grant_as_allow_delete_drift():
     class GrantProject(Project):
         __key__ = "PLAT"
         __title__ = "Platform"
-        __issuetypes__ = [GrantBug]
+        __issuetypes__: ClassVar[list] = [GrantBug]
         __permission_scheme__ = scheme
 
     registry.register_custom_field(severity_field)
@@ -692,8 +692,8 @@ async def test_check_resolves_role_actor_emails_before_diff():
     class RoleProject(Project):
         __key__ = "PLAT"
         __title__ = "Platform"
-        __issuetypes__ = [RoleBug]
-        __roles__ = {"Administrators": [User("svc@example.com")]}
+        __issuetypes__: ClassVar[list] = [RoleBug]
+        __roles__: ClassVar[dict[str, list[Any]] | None] = {"Administrators": [User("svc@example.com")]}
 
     registry.register_custom_field(severity_field)
     state = _stamped_platform_state()

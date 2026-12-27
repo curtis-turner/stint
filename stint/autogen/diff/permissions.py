@@ -312,10 +312,10 @@ def _resolve_project_key(
 
 __all__ = [
     "_diff_permission_schemes",
-    "_resolve_grant_parameter",
-    "_project_role_id",
-    "_live_role_by_name",
-    "_diff_role_objects",
     "_diff_project_roles",
+    "_diff_role_objects",
+    "_live_role_by_name",
+    "_project_role_id",
+    "_resolve_grant_parameter",
     "_resolve_project_key",
 ]

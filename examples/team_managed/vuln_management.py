@@ -27,7 +27,7 @@ examples/README.md's "Team-managed (TMP)" walkthrough.
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from stint import (
     AutomationRuleScheme,
@@ -97,5 +97,5 @@ vuln_rules = AutomationRuleScheme(
 class VulnManagement(Project):
     __key__ = "VM"
     __style__ = "team-managed"
-    __issuetypes__ = [Vulnerability]
+    __issuetypes__: ClassVar[list] = [Vulnerability]
     __automation_rule_scheme__ = vuln_rules  # rules scope to the bound projects

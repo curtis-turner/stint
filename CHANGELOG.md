@@ -8,6 +8,8 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Team-managed risk record lives in the docs. The experimental `TmpDialect` warning cites that page instead of a gitignored spike note.
+
 - The state lock records hostname and PID. A same-host lock whose PID is gone is reclaimed automatically. `upgrade`, `downgrade`, `stamp`, and `apply` accept `--force-unlock` to break a lock that still looks live. Docs describe this in State and locking, and name CI on `main` as the supported multi-writer pattern.
 - Sync `Session` exposes the same issue operations as `AsyncSession`: `get(..., fresh=)`, transitions, comments, changelog, attachments, and links. `changelog()` returns the collected list.
 - HTTP 400 raises `BadRequestError` and HTTP 409 raises `ConflictError`. Both keep `status_code` and the full response `body`.

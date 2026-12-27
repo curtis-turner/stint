@@ -20,6 +20,12 @@ from stint.migrations.runner import upgrade as run_upgrade
 from stint.state.file import StateFile
 
 
+def _load_state_if_present(state_path: str | Path, fallback: StateFile) -> StateFile:
+    if Path(state_path).exists():
+        return StateFile.load(state_path)
+    return fallback
+
+
 class FailNthHttp:
     """Count HTTP calls on ``engine.client`` and fail call ``n``.
 
@@ -94,7 +100,7 @@ async def upgrade_failing_nth_then_rerun(
     with FailNthHttp(engine, n):
         with pytest.raises(TransportError, match="injected failure"):
             await run_upgrade(engine, state, graph, state_path)
-    resumed = StateFile.load(state_path) if Path(state_path).exists() else state
+    resumed = _load_state_if_present(state_path, state)
     await run_upgrade(engine, resumed, graph, state_path)
     return resumed
 
@@ -112,6 +118,6 @@ async def downgrade_failing_nth_then_rerun(
     with FailNthHttp(engine, n):
         with pytest.raises(TransportError, match="injected failure"):
             await run_downgrade(engine, state, graph, state_path, target=target)
-    resumed = StateFile.load(state_path) if Path(state_path).exists() else state
+    resumed = _load_state_if_present(state_path, state)
     await run_downgrade(engine, resumed, graph, state_path, target=target)
     return resumed

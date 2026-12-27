@@ -8,7 +8,7 @@ metadata needs eager evaluation (see tests/test_field_types.py).
 
 import sys
 from datetime import UTC, date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 import httpx
 import pytest
@@ -161,7 +161,8 @@ def test_parse_text_rejects_non_documents_and_flattens_odd_inlines():
     assert "raw-leafok" in text.replace("\n", "")
     assert ":wave:" in text
     assert "https://card.example" in text
-    assert "in-panel" in text and "in-expand" in text
+    assert "in-panel" in text
+    assert "in-expand" in text
     assert "- outer" in text
     assert "inner" in text
 
@@ -250,7 +251,7 @@ class TmpTicket(IssueType):
 class TmpBoard(Project):
     __key__ = "QTM"
     __style__ = "team-managed"
-    __issuetypes__ = [TmpTicket]
+    __issuetypes__: ClassVar[list] = [TmpTicket]
 
 
 def test_unmapped_tmp_column_uses_team_managed_message():
@@ -580,7 +581,7 @@ class WatchTicket(IssueType):
 
 class WatchProject(Project):
     __key__ = "QPL"
-    __issuetypes__ = [WatchTicket]
+    __issuetypes__: ClassVar[list] = [WatchTicket]
 
 
 def _watch_state() -> StateFile:

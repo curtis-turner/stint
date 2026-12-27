@@ -36,7 +36,9 @@ def test_object_spec_covers_simple_diffs_and_stamp_copies():
         assert spec.state_attr
         assert spec.snapshot_attr
         if spec.simple_diff:
-            assert spec.create_cls and spec.update_cls and spec.delete_cls
+            assert spec.create_cls
+            assert spec.update_cls
+            assert spec.delete_cls
             assert spec.compare_fields
         assert spec.stamp
         assert spec.stamp_mapping is not None

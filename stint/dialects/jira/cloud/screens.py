@@ -80,7 +80,7 @@ class ScreensMixin(CloudDialectBase):
         # costs one round trip instead of one per tab).
         field_payloads = await asyncio.gather(
             *(
-                self.client.get_json(f"{self.api_root}/screens/{screen_id}/tabs/{str(tab.get('id', ''))}/fields")
+                self.client.get_json(f"{self.api_root}/screens/{screen_id}/tabs/{tab.get('id', '')!s}/fields")
                 for tab in raw_tabs
             )
         )

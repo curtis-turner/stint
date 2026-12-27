@@ -7,7 +7,7 @@ permission reads.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 import pytest
 
@@ -51,7 +51,7 @@ def _schema():
 
     class Tracker(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Ticket]
+        __issuetypes__: ClassVar[list] = [Ticket]
 
     return Tracker
 
@@ -103,7 +103,7 @@ def test_guard_helpers_writer_labels_and_value_parsing():
 
     class Bare(Project):
         __key__ = "BARE"
-        __issuetypes__ = [BareIssue]
+        __issuetypes__: ClassVar[list] = [BareIssue]
 
     assert declared_guards(Bare) == []
 
@@ -135,7 +135,7 @@ def test_guard_helpers_writer_labels_and_value_parsing():
 
     class Twin(Project):
         __key__ = "TWIN"
-        __issuetypes__ = [A, B]
+        __issuetypes__: ClassVar[list] = [A, B]
 
     assert guard_rule_aliases(derived, Twin) == ["g3"]  # one unique key: Labels
 
@@ -152,7 +152,7 @@ def test_guard_helpers_writer_labels_and_value_parsing():
 
     class Mixed(Project):
         __key__ = "MIX"
-        __issuetypes__ = _schema().__issuetypes__
+        __issuetypes__: ClassVar[list] = _schema().__issuetypes__
         __automation_rule_scheme__ = mixed_scheme
 
     # explicit_declared wins; derived guard is skipped; duplicate field refs dedupe.
@@ -328,7 +328,7 @@ async def test_audit_guard_mode_matches_fields_skips_junk_and_classifies_reverts
 
     class Tracker(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Ticket]
+        __issuetypes__: ClassVar[list] = [Ticket]
         __automation_rule_scheme__ = scheme
 
     dialect = _AuditDialect(

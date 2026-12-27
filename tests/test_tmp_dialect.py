@@ -4,7 +4,7 @@ warning.
 
 All HTTP is mocked via respx against the exact shapes captured from a live
 tenant and confirmed working over token auth 2026-07-05 (see
-tmp_internal_endpoints.md). TmpDialect is not registered as a selectable
+docs/guides/team-managed.md). TmpDialect is not registered as a selectable
 dialect yet (it doesn't satisfy BaseDialect until later build phases), so
 these tests construct it directly rather than through create_engine.
 """
@@ -944,7 +944,7 @@ async def test_reflect_assembles_snapshot_and_layouts():
 
 # ── Experimental warning + check_capabilities ───────────────────────────
 def test_tmp_dialect_emits_experimental_warning_on_construction():
-    with pytest.warns(UserWarning, match="experimental"):
+    with pytest.warns(UserWarning, match="docs/guides/team-managed.md"):
         TmpDialect(_client())
 
 

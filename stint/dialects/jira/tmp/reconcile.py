@@ -8,8 +8,7 @@ files. TMP writes are full-replacement, so its plan is coarser (a handful of
 Change kinds, no separate "render to Python source" step) and executes
 directly against ``TmpDialect``/``TmpState`` rather than through
 ``stint.migrations``. See ``ops.py``'s module docstring for the full
-rationale, and ``tmp_dialect_design.md``'s "Reconcile / diff" section for the
-design record this implements.
+rationale.
 """
 
 from __future__ import annotations

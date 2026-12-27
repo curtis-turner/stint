@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import textwrap
 from pathlib import Path
+from typing import ClassVar
 
 from stint import registry
 from stint.cli.main import main
@@ -32,7 +33,7 @@ def test_validate_by_file_path_works(tmp_path, capsys):
     schema = _write_schema(
         tmp_path,
         """
-        from typing import Annotated, Literal
+        from typing import ClassVar, Annotated, Literal
 
         from stint import (
             CustomField, IssueType, Project, Screen, ScreenScheme,
@@ -62,7 +63,7 @@ def test_validate_by_file_path_works(tmp_path, capsys):
             __key__ = "PRJ"
             __lead__ = "x"
             __style__ = "company-managed"
-            __issuetypes__ = [Thing]
+            __issuetypes__: ClassVar[list] = [Thing]
         """,
     )
     rc = main(["validate", "--schema", str(schema)])
@@ -100,7 +101,7 @@ def test_validate_surfaces_metaclass_configuration_error(tmp_path, capsys):
     schema = _write_schema(
         tmp_path,
         """
-        from typing import Annotated, Literal
+        from typing import ClassVar, Annotated, Literal
 
         from stint import (
             CustomField, IssueType, Project, Screen, ScreenScheme,
@@ -130,7 +131,7 @@ def test_validate_surfaces_metaclass_configuration_error(tmp_path, capsys):
             __key__ = "PRJ"
             __lead__ = "x"
             __style__ = "team-managed"
-            __issuetypes__ = [Thing]
+            __issuetypes__: ClassVar[list] = [Thing]
         """,
     )
     rc = main(["validate", "--schema", str(schema)])
@@ -178,7 +179,7 @@ def test_validate_catches_workflow_scheme_mismatched_project_hint_and_unregister
     class Proj(Project):
         __key__ = "PRJ"
         __lead__ = "x"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __workflow_scheme__ = ws
 
     problems = validate()
@@ -207,14 +208,14 @@ def test_validate_catches_automation_rule_scheme_mismatched_project_hint_and_unr
     class OtherProj(Project):
         __key__ = "OTHER"
         __lead__ = "x"
-        __issuetypes__ = [Task]
+        __issuetypes__: ClassVar[list] = [Task]
 
     ars = AutomationRuleScheme(alias="ars_wrong_hint", rules=[], project="OTHER")
 
     class Proj(Project):
         __key__ = "PRJ"
         __lead__ = "x"
-        __issuetypes__ = [Task]
+        __issuetypes__: ClassVar[list] = [Task]
         __automation_rule_scheme__ = ars
 
     problems = validate()

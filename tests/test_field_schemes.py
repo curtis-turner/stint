@@ -610,7 +610,7 @@ async def test_remove_fields_raises_on_unexpected_per_field_failure():
             )
 
 
-# ── Per-item 400 tolerance (SECURITY_SCHEME_ISSUE findings 1–3) ──────
+# ── Per-item 400 tolerance (SECURITY_SCHEME_ISSUE findings 1-3) ──────
 @pytest.mark.asyncio
 @respx.mock
 async def test_associate_fields_drops_doesnt_exist_ids_and_retries():

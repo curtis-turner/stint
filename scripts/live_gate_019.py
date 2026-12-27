@@ -26,22 +26,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "examples"))
 from stint import StateFile, create_engine
 
 
+def _read_text(path: str) -> str:
+    return Path(path).read_text()
+
+
 async def main() -> int:
-    import examples.company_managed.security_scheme as schema_module  # noqa: F401
+    import examples.company_managed.security_scheme as schema_module
     from stint import op  # noqa: F401
     from stint.autogen.desired import build_desired_snapshot
     from stint.autogen.diff import diff
 
-    state_path = Path("examples/company_managed/state/devel.yaml")
-    state = StateFile.from_yaml(state_path.read_text())
+    state = StateFile.from_yaml(_read_text("examples/company_managed/state/devel.yaml"))
 
-    env_path = Path(".stint/devel.yaml")
+    env_path = ".stint/devel.yaml"
     url = None
-    for line in env_path.read_text().splitlines():
+    for line in _read_text(env_path).splitlines():
         if line.strip().startswith("url:"):
             url = line.split(":", 1)[1].strip()
             break
-    assert url and url.startswith("jira_cloud+"), f"unexpected url in {env_path}: {url!r}"
+    assert url, f"unexpected url in {env_path}: {url!r}"
+    assert url.startswith("jira_cloud+"), f"unexpected url in {env_path}: {url!r}"
 
     user = os.environ.get("STINT_USER")
     token = os.environ.get("STINT_TOKEN")

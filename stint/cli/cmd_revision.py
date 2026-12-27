@@ -194,7 +194,8 @@ def _run_autogenerate(
             print(f"ERROR: --autogenerate requires --{name}")
             return 2
     # Narrow for the type checker; the loop above already guaranteed each is set.
-    assert schema is not None and env is not None
+    assert schema is not None
+    assert env is not None
     # The state file defaults to the repo convention (state/<env>.yaml) when
     # --state was not given; autogenerate both reads it (revision pinning)
     # and rewrites it after the diff.

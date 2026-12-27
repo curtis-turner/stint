@@ -347,7 +347,8 @@ async def test_reflect_sends_each_chunk_with_its_own_ids():
         request_url = str(call.request.url)
         id_counts.append(request_url.count("projectId="))
     assert len(id_counts) == 2
-    assert id_counts[0] == 50 and id_counts[1] == 5
+    assert id_counts[0] == 50
+    assert id_counts[1] == 5
 
 
 # ── Issue security schemes: levels actually reflected (H8, M16) ──────
