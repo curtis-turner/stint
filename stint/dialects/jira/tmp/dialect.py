@@ -1,13 +1,13 @@
 """TmpDialect: the team-managed-project (TMP) write surface.
 
-Builds incrementally across the TMP dialect build phases (see
-``tmp_dialect_design.md``). Phase 2 added field create/edit/delete on the
+Builds incrementally across the TMP dialect build phases. Phase 2 added
+field create/edit/delete on the
 fields gateway plus two reads (field enumeration, work-type layout). Phase 3
 added work-type create/delete (simplified REST) and the layout write (full-
 replacement PUT, needs the ``layoutId`` from ``read_layout``). There is no
 separate work-type *update*: renaming/re-describing a work type happens
 through ``write_layout``'s owner data -- in TMP the work-type edit screen IS
-the issue-layout screen (see ``tmp_crud_surface.md``).
+the issue-layout screen.
 
 Phase 4 adds ``reflect``: resolves a project by key (cloud id, numeric
 project id, and project uuid all live in different places), lists its work
@@ -23,10 +23,10 @@ satisfy ``BaseDialect`` (no ``detect``, and the ``reflect`` signature above),
 so it is never registered in ``Engine``/``create_engine``'s CMP-only
 dialect registry -- it is reachable only through the separate
 ``stint.engine.create_tmp_engine``/``TmpEngine`` pair (core wiring, done
-2026-07-05; see ``tmp_dialect_design.md``).
+2026-07-05).
 
 Every shape here was captured from a live tenant and confirmed working over
-stint's existing token auth (see ``tmp_internal_endpoints.md``); the query
+stint's existing token auth (see ``docs/guides/team-managed.md``); the query
 text below is the hand-written, non-persisted form stint owns, not a replay
 of a frontend persisted-query hash.
 
@@ -44,10 +44,8 @@ against this class. Phase 6 adds ``check_capabilities`` (a read-only
 pre-flight against a live tenant) and an experimental-use warning emitted on
 construction. Core wiring (``stint.engine.create_tmp_engine``, `stint reflect
 --dialect jira_cloud_tmp --project-key`, and ``TmpState`` persistence via
-``StateFile.tmp_projects``) followed as a separate pass -- see
-``tmp_dialect_design.md``'s build-status section for what that did and did
-not cover (notably: no CLI apply/upgrade path, since that pipeline assumes
-CmpDialect's op set throughout).
+``StateFile.tmp_projects``) followed as a separate pass. That pipeline
+assumes CmpDialect's op set throughout, so TMP uses ``stint apply``.
 """
 
 from __future__ import annotations
@@ -83,7 +81,7 @@ _EXPERIMENTAL_NOTICE = (
     "undocumented, unsupported Atlassian internal APIs that may change or "
     "break without notice. Reachable only via stint.engine.create_tmp_engine "
     "(dialect='jira_cloud_tmp'), never through create_engine. See "
-    "tmp_spike_conclusion.md for the full risk record."
+    "docs/guides/team-managed.md for the full risk record."
 )
 
 # Public REST root. TMP is Cloud-only, so this is fixed.

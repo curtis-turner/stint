@@ -381,12 +381,12 @@ def _maybe_emit_set_workflow_scheme(
 
 
 __all__ = [
-    "_declared_transition_specs",
     "_declared_status_properties",
-    "_restrict_comparable",
-    "_diff_workflows",
+    "_declared_transition_specs",
     "_diff_workflow_schemes",
+    "_diff_workflows",
     "_mappings_by_alias",
-    "_resolved_scheme_mappings",
     "_maybe_emit_set_workflow_scheme",
+    "_resolved_scheme_mappings",
+    "_restrict_comparable",
 ]

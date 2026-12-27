@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import pytest
@@ -155,8 +155,8 @@ def test_project_team_managed_rejects_roles_and_permission_scheme():
                 "__roles__": {"Admins": [User("svc@example.com")]},
             },
         )
+    scheme = PermissionScheme(alias="tm_ps")
     with pytest.raises(ConfigurationError, match="team-managed but references a PermissionScheme"):
-        scheme = PermissionScheme(alias="tm_ps")
         type(
             "T",
             (Project,),
@@ -201,10 +201,13 @@ def test_desired_snapshot_carries_roles_and_permission_scheme():
         grants={"BROWSE_PROJECTS": [ProjectRole("Viewers"), User("svc@example.com")]},
     )
 
-    class Tracker(Project):  # noqa: N801
+    class Tracker(Project):
         __key__ = "TRK"
-        __issuetypes__ = [_dummy_issuetype()]
-        __roles__ = {"Administrators": [User("svc@example.com")], "Viewers": [Group("all-staff")]}
+        __issuetypes__: ClassVar[list] = [_dummy_issuetype()]
+        __roles__: ClassVar[dict[str, list[Any]] | None] = {
+            "Administrators": [User("svc@example.com")],
+            "Viewers": [Group("all-staff")],
+        }
         __permission_scheme__ = registry.permission_schemes["perm"]
 
     try:

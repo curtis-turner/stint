@@ -8,7 +8,7 @@ plan/apply layer built on top.
 """
 
 import json
-from typing import Annotated, Literal, cast
+from typing import Annotated, ClassVar, Literal, cast
 from unittest.mock import patch
 
 import httpx
@@ -98,7 +98,7 @@ def _make_project() -> type[Project]:
     class _Vuln(Project):
         __key__ = "VM"
         __style__ = "team-managed"
-        __issuetypes__ = [_Bug]
+        __issuetypes__: ClassVar[list] = [_Bug]
 
     return _Vuln
 
@@ -150,7 +150,7 @@ def test_build_tmp_desired_excludes_fields_wired_elsewhere():
     class _CmpProject(Project):
         __key__ = "CMPP"
         __style__ = "company-managed"
-        __issuetypes__ = [_CmpThing]
+        __issuetypes__: ClassVar[list] = [_CmpThing]
 
     desired = build_tmp_desired(_make_project())
     assert "cmp_only" not in desired.fields

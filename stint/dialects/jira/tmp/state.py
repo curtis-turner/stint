@@ -3,9 +3,9 @@
 Persists via ``stint.state.file.StateFile.tmp_projects`` (keyed by the
 project's alias): that field holds ``TmpProjectState``, a plain-dict record
 shaped identically to this class but defined in core so ``stint/state/file.py``
-never has to import from here (the isolation rule in ``tmp_dialect_design.md``
-is one-directional -- this module may import core, core must never import
-this). ``to_project_state``/``from_project_state`` below are the round-trip
+never has to import from here (the isolation rule is one-directional --
+this module may import core, core must never import this).
+``to_project_state``/``from_project_state`` below are the round-trip
 between the two.
 """
 

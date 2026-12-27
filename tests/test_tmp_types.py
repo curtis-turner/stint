@@ -15,7 +15,7 @@ makes the custom_field_map come back empty). The sibling file
 ``test_tmp_reconcile.py`` also avoids the import for the same reason.
 """
 
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 import pytest
 
@@ -83,7 +83,8 @@ def test_supported_types_round_trip_through_lookup():
     """Every supported type resolves to a non-empty Jira type id."""
     for field_type in TMP_FIELD_TYPE_KEYS:
         key = tmp_type_key_for(field_type)
-        assert key and key.startswith(TMP_TYPE_KEY_PREFIX)
+        assert key
+        assert key.startswith(TMP_TYPE_KEY_PREFIX)
 
 
 # ── eager error on unsupported ─────────────────────────────────────
@@ -137,7 +138,7 @@ def test_build_tmp_desired_runs_mapping_for_supported_type():
     class _VM(Project):
         __key__ = "VM"
         __style__ = "team-managed"
-        __issuetypes__ = [_Bug]
+        __issuetypes__: ClassVar[list] = [_Bug]
 
     desired = build_tmp_desired(_VM)
     assert desired.fields["sev"].type_key == TMP_FIELD_TYPE_KEYS[SelectField]
@@ -157,7 +158,7 @@ def test_build_tmp_desired_raises_eagerly_for_unsupported_type():
     class _VM(Project):
         __key__ = "VM"
         __style__ = "team-managed"
-        __issuetypes__ = [_Bug]
+        __issuetypes__: ClassVar[list] = [_Bug]
 
     with pytest.raises(TmpFieldTypeError) as exc_info:
         build_tmp_desired(_VM)

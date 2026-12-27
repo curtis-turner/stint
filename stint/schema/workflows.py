@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 from stint.exceptions import RegistryError
 from stint.registry import registry
-from stint.schema.permissions import ProjectRole  # noqa: F401  (re-exported restrict holder)
+from stint.schema.permissions import ProjectRole
 from stint.schema.roles import Group, User
 
 __all__ = [

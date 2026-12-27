@@ -347,12 +347,13 @@ def test_autogenerate_lockout_returns_nonzero(tmp_path, monkeypatch, capsys):
     state.save(state_path)
     schema_path = tmp_path / "roles_schema.py"
     schema_path.write_text(
+        "from typing import Any, ClassVar\n"
         "from stint import IssueType, Project, Group\n\n"
         "class Bug(IssueType):\n    __alias__ = 'bug'\n\n"
         "class Tracker(Project):\n"
         "    __key__ = 'SEC'\n"
-        "    __issuetypes__ = [Bug]\n"
-        "    __roles__ = {'Administrators': [Group('contractors')]}\n",
+        "    __issuetypes__: ClassVar[list] = [Bug]\n"
+        "    __roles__: ClassVar[dict[str, list[Any]] | None] = {'Administrators': [Group('contractors')]}\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("STINT_TOKEN", "tok")
@@ -374,6 +375,8 @@ def test_autogenerate_resolves_declared_user_emails(tmp_path, monkeypatch, capsy
     schema = tmp_path / "users.py"
     schema.write_text(
         """
+from typing import Any, ClassVar
+
 from stint import IssueType, PermissionScheme, Project, SecurityLevel, SecurityLevelMember, SecurityScheme, User
 
 scheme = SecurityScheme(
@@ -404,8 +407,10 @@ class Bug(IssueType):
 
 class Tracker(Project):
     __key__ = "SEC"
-    __issuetypes__ = [Bug]
-    __roles__ = {"Administrators": [User("svc@example.com"), User("other@example.com")]}
+    __issuetypes__: ClassVar[list] = [Bug]
+    __roles__: ClassVar[dict[str, list[Any]] | None] = {
+        "Administrators": [User("svc@example.com"), User("other@example.com")]
+    }
     __permission_scheme__ = perms
     __security_scheme__ = scheme
 """,
@@ -427,6 +432,8 @@ def test_autogenerate_resolves_permission_grant_users(tmp_path, monkeypatch, cap
     schema = tmp_path / "grants.py"
     schema.write_text(
         """
+from typing import Any, ClassVar
+
 from stint import Group, IssueType, PermissionScheme, Project, User
 
 perms = PermissionScheme(
@@ -443,7 +450,7 @@ class Bug(IssueType):
 
 class Tracker(Project):
     __key__ = "SEC"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
     __permission_scheme__ = perms
 """,
         encoding="utf-8",
@@ -497,6 +504,8 @@ def _write_automation_schema(tmp_path, *, owner: str, actor: str | None) -> str:
     schema = tmp_path / "automation_users.py"
     schema.write_text(
         f"""
+from typing import ClassVar
+
 from stint import AutomationRule, AutomationRuleScheme, Group, IssueType, Project, User
 
 rule = AutomationRule(
@@ -514,7 +523,7 @@ class Bug(IssueType):
 class Tracker(Project):
     __key__ = "TRK"
     __title__ = "Tracker"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
     __automation_rule_scheme__ = scheme
 """,
         encoding="utf-8",
@@ -666,6 +675,8 @@ def test_autogenerate_automation_emails_in_sync_and_passthrough(tmp_path, monkey
     )
     schema.write_text(
         """
+from typing import ClassVar
+
 from stint import AutomationRule, AutomationRuleScheme, Group, IssueType, Project, User
 
 rule = AutomationRule(
@@ -696,7 +707,7 @@ class Bug(IssueType):
 class Tracker(Project):
     __key__ = "TRK"
     __title__ = "Tracker"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
     __automation_rule_scheme__ = scheme
 """,
         encoding="utf-8",
@@ -1270,4 +1281,5 @@ def test_security_member_lockout_skip_and_unbound():
         account_sees_security_level=account_sees_security_level,
         canonical_security_member_type=canonical_security_member_type,
     )
-    assert problems and "SEC" in problems[0]
+    assert problems
+    assert "SEC" in problems[0]

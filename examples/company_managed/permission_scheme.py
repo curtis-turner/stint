@@ -23,7 +23,7 @@ Run `stint validate --schema examples.company_managed.permission_scheme`
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from stint import (
     CustomField,
@@ -138,7 +138,7 @@ class Tracker(Project):
     __key__ = "TRK"
     __lead__ = "svc-automation@example.com"
     __style__ = "company-managed"
-    __issuetypes__ = [Ticket]
+    __issuetypes__: ClassVar[list] = [Ticket]
     __permission_scheme__ = tracker_permissions
 
     # Declared role memberships: the service account runs the project, a
@@ -146,7 +146,7 @@ class Tracker(Project):
     # unmanaged, so adopting stint never wipes existing memberships.
     # The lockout guard refuses a plan that would remove the service
     # account's last role granting BROWSE/ADMINISTER (see docs/guides/schema.md).
-    __roles__ = {
+    __roles__: ClassVar[dict[str, list[Any]] | None] = {
         "Administrators": [User("svc-automation@example.com")],
         "Viewers": [Group("all-staff")],
     }

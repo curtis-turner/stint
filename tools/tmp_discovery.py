@@ -8,7 +8,7 @@ response. Running this against a live team-managed project verifies the internal
 APIs still behave as captured, and pinpoints exactly what changed when they do.
 
 Why this exists: TMP config is only reachable through undocumented, experimental
-internal endpoints (see tmp_spike_conclusion.md). Atlassian can change them on
+internal endpoints (see docs/guides/team-managed.md). Atlassian can change them on
 any frontend deploy. This probe is how a maintainer answers "did they change it,
 and which call?" in one command instead of another HAR safari.
 
@@ -56,7 +56,7 @@ OPTIN_CREATE_FIELD = "JiraProjectFieldsPageCreateCustomField"
 OPTIN_DELETE_FIELD = "JiraProjectFieldsPageDeleteCustomField"
 # Unconfirmed: following the same convention as create/delete above. The
 # gateway names the real key in an OptInException if this guess is wrong
-# (see tmp_internal_endpoints.md), so a failed run here is self-correcting.
+# (see docs/guides/team-managed.md), so a failed run here is self-correcting.
 OPTIN_EDIT_FIELD = "JiraProjectFieldsPageEditCustomField"
 
 # A standard system issue-type avatar id. Adjust if a tenant rejects it.
@@ -523,7 +523,7 @@ PROBES: list[Probe] = [
     ),
 ]
 
-# All operations stint needs have now been captured (see tmp_crud_surface.md).
+# All operations stint needs have now been captured (see docs/guides/team-managed.md).
 # layout_roundtrip confirmed live 2026-07-05 (promoted to verified=True). What
 # remains: rerun field_edit and field_enumeration with --include-unverified
 # after their bug fixes (enum literal, X-ExperimentalApi header) to get a clean
@@ -544,7 +544,7 @@ def run(ctx: Ctx, include_unverified: bool = False) -> int:
             try:
                 detail = p.run(ctx)
                 results.append((p.name, "OK" if p.verified else "CONFIRMED", detail))
-            except Exception as e:  # noqa: BLE001 -- diagnostic tool, report everything
+            except Exception as e:
                 status = "BROKEN" if p.verified else "UNCONFIRMED"
                 results.append((p.name, status, f"{type(e).__name__}: {e}"))
     finally:
@@ -552,7 +552,7 @@ def run(ctx: Ctx, include_unverified: bool = False) -> int:
         for c in reversed(ctx.cleanups):
             try:
                 c()
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 results.append(("cleanup", "WARN", f"{type(e).__name__}: {e}"))
 
     broken = sum(1 for _, s, _ in results if s == "BROKEN")

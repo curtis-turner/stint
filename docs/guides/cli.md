@@ -20,7 +20,7 @@ $ stint --help
 | `stint downgrade` | Roll back to a prior revision (`--revision base` = unwind everything). |
 | `stint current` | Print the revision recorded in the state file. |
 | `stint history` | List all migrations in revision order. |
-| `stint apply` ⚠️ | Team-managed only (`jira_cloud_tmp` dialect): reflect the project, diff it against schema, show a terraform-style plan, confirm, apply. Flags: `--dry-run`, `--auto-approve`, `--allow-delete`. |
+| `stint apply` ⚠️ | Team-managed only (`jira_cloud_tmp` dialect): reflect the project, diff it against schema, show a terraform-style plan, confirm, apply. Flags: `--dry-run`, `--auto-approve`, `--allow-delete`. See [Team-managed projects](team-managed.md). |
 
 ## Shared flags
 

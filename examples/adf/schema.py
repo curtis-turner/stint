@@ -1,13 +1,13 @@
 # examples/adf/schema.py
 """Minimal schema for the ADF integration example.
 
-* Project:  TEST (team‑managed)
+* Project:  TEST (team-managed)
 * IssueType:  Foo
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 from stint import IssueType, Project
 
@@ -33,4 +33,4 @@ class Foo(IssueType):
 class ADFProject(Project):
     __key__ = "TEST"
     __style__ = "team-managed"
-    __issuetypes__ = [Foo]
+    __issuetypes__: ClassVar[list] = [Foo]

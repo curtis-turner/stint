@@ -166,8 +166,8 @@ def _build_probes() -> list[Probe]:
             cf_type=DateField,
             pre_set="2026-12-10",
             violation="2026-12-20",
-            candidates=scalar_or_text
-            + [
+            candidates=[
+                *scalar_or_text,
                 _op({"type": "SMART", "value": FROM_STRING}),
                 _op({"type": "SMART", "value": SPLIT_COMMA_FROM_STRING}),
             ],
@@ -177,8 +177,8 @@ def _build_probes() -> list[Probe]:
             cf_type=DateTimeField,
             pre_set="2026-12-10T10:00:00.000+0000",
             violation="2026-12-20T10:00:00.000+0000",
-            candidates=scalar_or_text
-            + [
+            candidates=[
+                *scalar_or_text,
                 _op({"type": "SMART", "value": FROM_STRING}),
                 _op({"type": "SMART", "value": SPLIT_COMMA_FROM_STRING}),
             ],
@@ -222,7 +222,7 @@ def _build_probes() -> list[Probe]:
             violation=["probe-viol-1", "probe-viol-2"],
             candidates=[_adv({"{{stint.field.probe_matrix}}": SPLIT_SPACE_ARRAY})],
         ),
-        Probe("user", cf_type=UserField, needs_users=True, candidates=scalar_candidates + [_op(FROM_STRING)]),
+        Probe("user", cf_type=UserField, needs_users=True, candidates=[*scalar_candidates, _op(FROM_STRING)]),
         Probe("multiuser", cf_type=MultiUserField, needs_users=True, candidates=multi_candidates),
         Probe(
             "group",
@@ -254,7 +254,7 @@ def _build_probes() -> list[Probe]:
         Probe("multiversion", cf_type=MultiVersionField, needs_versions=True, candidates=multi_candidates),
         # ── system fields ────────────────────────────────────────────
         Probe(
-            "priority", system_id="priority", needs_priorities=True, candidates=scalar_candidates + [_op(FROM_STRING)]
+            "priority", system_id="priority", needs_priorities=True, candidates=[*scalar_candidates, _op(FROM_STRING)]
         ),
         Probe(
             "labels-system",
@@ -263,7 +263,7 @@ def _build_probes() -> list[Probe]:
             violation=["probe-viol-1", "probe-viol-2"],
             candidates=[_adv({"labels": SPLIT_SPACE_ARRAY}), _op(SMART_FROM)],
         ),
-        Probe("assignee", system_id="assignee", needs_users=True, candidates=scalar_candidates + [_op(FROM_STRING)]),
+        Probe("assignee", system_id="assignee", needs_users=True, candidates=[*scalar_candidates, _op(FROM_STRING)]),
         Probe("duedate", system_id="duedate", pre_set="2026-12-15", violation="2026-12-25", candidates=scalar_or_text),
         Probe(
             "environment",

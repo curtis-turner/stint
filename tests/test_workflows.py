@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import textwrap
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import pytest
@@ -150,7 +150,7 @@ def test_project_rejects_unknown_mapping_key():
 
         class Bad(Project):
             __key__ = "BAD"
-            __issuetypes__ = [Bug]
+            __issuetypes__: ClassVar[list] = [Bug]
             __workflow_scheme__ = bad
 
 
@@ -160,8 +160,8 @@ def test_validate_flags_undeclared_project_role_restrict():
 
     class Tracked(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug]
-        __roles__ = {"Administrators": [User("svc@example.com")]}
+        __issuetypes__: ClassVar[list] = [Bug]
+        __roles__: ClassVar[dict[str, list[Any]] | None] = {"Administrators": [User("svc@example.com")]}
         __workflow_scheme__ = WorkflowScheme(
             alias="wfs",
             default=_flow(
@@ -237,10 +237,13 @@ def test_parse_workflow_resolves_references_and_rules():
     workflow = common.parse_workflow(payload["values"][0], statuses)
     assert workflow.id == "c5ef565c-1b1e-427e-bc3b-e677b0dc027c"
     assert [s.name for s in workflow.statuses] == ["Open", "Done"]
-    assert workflow.version_id == "v-1" and workflow.version_number == 3
+    assert workflow.version_id == "v-1"
+    assert workflow.version_number == 3
     initial, done_transition = workflow.transitions[0], workflow.transitions[1]
-    assert initial.is_initial and initial.to_status == "Open"
-    assert done_transition.from_statuses == ("Open",) and done_transition.to_status == "Done"
+    assert initial.is_initial
+    assert initial.to_status == "Open"
+    assert done_transition.from_statuses == ("Open",)
+    assert done_transition.to_status == "Done"
     assert restrict_rule_parameters(done_transition.conditions) == {"permissionKeys": "ADMINISTER_PROJECTS"}
     assert done_transition.validators[0].raw["ruleKey"] == "system:validate-field-value"
     assert done_transition.postfunctions[0].raw["ruleKey"] == "system:update-field"
@@ -284,14 +287,14 @@ def _schema(**flow_overrides: Any) -> tuple[type[Project], Workflow, WorkflowSch
 
     class Tracked(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __workflow_scheme__ = scheme
 
     return Tracked, workflow, scheme
 
 
 def test_desired_snapshot_carries_workflows_and_scheme():
-    project_cls, _workflow, _scheme = _schema()
+    _project_cls, _workflow, _scheme = _schema()
     desired = build_desired_snapshot()
     flow = desired.workflows["tracker_flow"]
     assert flow.name == "Tracker Workflow"
@@ -299,9 +302,8 @@ def test_desired_snapshot_carries_workflows_and_scheme():
     assert [s.name for s in flow.statuses] == ["Open", "In Progress", "Done"]
     close = flow.transitions[1]
     assert close.to_status == "Done"
-    assert (
-        close.restrict_to[0].holder_type == "projectRole" and close.restrict_to[0].holder_parameter == "Administrators"
-    )
+    assert close.restrict_to[0].holder_type == "projectRole"
+    assert close.restrict_to[0].holder_parameter == "Administrators"
     scheme = desired.workflow_schemes["tracker_wfs"]
     assert scheme.default == "tracker_flow"
     assert desired.projects["TRK"].workflow_scheme == "tracker_wfs"
@@ -321,7 +323,7 @@ def _state() -> StateFile:
 
 
 def test_diff_greenfield_emits_create_family():
-    project_cls, _workflow, _scheme = _schema()
+    _project_cls, _workflow, _scheme = _schema()
     state = _state()
     del state.projects["TRK"]  # the project is created by this same migration
     result = diff(desired=build_desired_snapshot(), snapshot=_snapshot(), state=state)
@@ -338,7 +340,7 @@ def test_diff_greenfield_emits_create_family():
 
 
 def test_diff_adopts_existing_workflow_and_scheme_by_name():
-    project_cls, workflow, scheme = _schema()
+    _project_cls, _workflow, _scheme = _schema()
     snap = _snapshot()
     payload = _search_payload()
     statuses = common.parse_workflow_status_map(payload["statuses"])
@@ -355,7 +357,7 @@ def test_diff_adopts_existing_workflow_and_scheme_by_name():
 
 
 def test_diff_update_carries_declared_and_preserves_live():
-    project_cls, workflow, scheme = _schema()
+    _project_cls, _workflow, _scheme = _schema()
     snap = _snapshot()
     payload = _search_payload()
     statuses = common.parse_workflow_status_map(payload["statuses"])
@@ -615,7 +617,7 @@ def test_diff_workflow_scheme_default_compares_names_not_aliases():
 
 
 def test_diff_orphan_deletes_behind_allow_delete():
-    project_cls, _workflow, _scheme = _schema()
+    _project_cls, _workflow, _scheme = _schema()
     state = _state()
     state.workflows["orphan_flow"] = WorkflowMapping(id="dead-beef", name="Orphan")
     state.workflow_schemes["orphan_wfs"] = WorkflowSchemeMapping(id="20000")
@@ -699,7 +701,7 @@ def test_diff_flags_status_property_drift():
     """Live properties that differ from declared (different values, or
     properties where the schema declares none) emit an UpdateWorkflow
     carrying the declared maps; exact match emits none."""
-    project_cls, _workflow, _scheme = _schema(status_properties={"Open": {"jira.issue.editable": "false"}})
+    _project_cls, _workflow, _scheme = _schema(status_properties={"Open": {"jira.issue.editable": "false"}})
     snap = _snapshot()
     snap.project_roles["Administrators"] = "10360"  # role name resolvable for the restrict comparison
 
@@ -726,7 +728,7 @@ def test_diff_flags_status_property_drift():
 
 # ── Emit ─────────────────────────────────────────────────────────────
 def test_render_create_workflow_roundtrips_through_compile():
-    project_cls, _workflow, _scheme = _schema()
+    _project_cls, _workflow, _scheme = _schema()
     result = diff(desired=build_desired_snapshot(), snapshot=_snapshot(), state=_state())
     workflow_changes = [
         c for c in result.changes if isinstance(c, (CreateWorkflow, CreateWorkflowScheme, SetProjectWorkflowScheme))
@@ -1117,7 +1119,8 @@ async def test_adopt_workflow_records_without_rewrite():
         await _run_in_ctx(engine, state, lambda: op.adopt_workflow(alias="tracker_flow", name="Tracker Workflow"))
     mapping = state.workflows["tracker_flow"]
     assert mapping.id == "c5ef565c-1b1e-427e-bc3b-e677b0dc027c"
-    assert mapping.version_id == "v-1" and mapping.version_number == 3
+    assert mapping.version_id == "v-1"
+    assert mapping.version_number == 3
     assert mapping.status_ids == {"Open": "10001", "Done": "10002"}
     # Nothing was written.
     assert not [c for c in mock.calls if c.request.method == "POST"]

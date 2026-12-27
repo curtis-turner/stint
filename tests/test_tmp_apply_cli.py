@@ -27,7 +27,7 @@ TENANT_INFO_URL = f"{BASE}/_edge/tenant_info"
 ISSUETYPE_PROJECT_URL = f"{API_ROOT}/issuetype/project"
 
 _TMP_SCHEMA = """
-from typing import Annotated
+from typing import ClassVar, Annotated
 
 from stint import CustomField, IssueType, Project
 from stint.fields import TextField
@@ -46,12 +46,12 @@ class Bug(IssueType):
 class Vuln(Project):
     __key__ = "VM"
     __style__ = "team-managed"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
 
 
 class Widgets(Project):
     __key__ = "CMP"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
 """
 
 # Same project (VM) with a guard bound, for the precheck tests.
@@ -71,7 +71,7 @@ vuln_rules = AutomationRuleScheme(alias="vuln_rules", name="VM Automation", rule
 class VulnGuarded(Project):
     __key__ = "VM"
     __style__ = "team-managed"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
     __automation_rule_scheme__ = vuln_rules
 """
 

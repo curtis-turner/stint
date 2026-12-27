@@ -15,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import pytest
@@ -141,7 +141,8 @@ def test_automation_rule_rejects_bad_payload_and_refs(tmp_path: Any):
 def test_control_field_guard_registers_and_validates():
     guard = _guard()
     assert registry.automation_rules["trk_control_guard"] is guard
-    assert guard.is_guard and guard.name == "TRK: revert control-field edits"
+    assert guard.is_guard
+    assert guard.name == "TRK: revert control-field edits"
     with pytest.raises(RegistryError, match="allowed_writers is required"):
         ControlFieldGuard(alias="bad", allowed_writers=[])
     with pytest.raises(RegistryError, match="unsupported on_violation"):
@@ -197,7 +198,7 @@ def test_team_managed_guard_requirements():
 
         class Bad(Project):
             __key__ = "BAD"
-            __issuetypes__ = [Bug]
+            __issuetypes__: ClassVar[list] = [Bug]
             __style__ = "team-managed"
             __automation_rule_scheme__ = scheme
 
@@ -209,7 +210,7 @@ def test_team_managed_guard_requirements():
 
         class AlsoBad(Project):
             __key__ = "ALSO_BAD"
-            __issuetypes__ = [Bug]
+            __issuetypes__: ClassVar[list] = [Bug]
             __style__ = "team-managed"
             __automation_rule_scheme__ = role_scheme
 
@@ -220,7 +221,7 @@ def test_team_managed_guard_requirements():
 
     class Good(Project):
         __key__ = "GOOD"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __style__ = "team-managed"
         __automation_rule_scheme__ = ok_scheme
 
@@ -235,7 +236,7 @@ def test_validate_flags_undeclared_guard_role():
 
     class Tracked(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __automation_rule_scheme__ = scheme
 
     problems = validate()
@@ -402,7 +403,7 @@ def test_guard_comment_template_project_without_binding_raises():
 def test_guard_comment_template_validated_at_declaration():
     with pytest.raises(RegistryError, match="comment template is empty"):
         ControlFieldGuard(alias="g", allowed_writers=[User("s@example.com")], comment="   ")
-    with pytest.raises(RegistryError, match="unknown placeholder {token}"):
+    with pytest.raises(RegistryError, match=r"unknown placeholder \{token\}"):
         ControlFieldGuard(alias="g", allowed_writers=[User("s@example.com")], comment="bad {token} here")
     with pytest.raises(RegistryError, match="unbalanced braces"):
         ControlFieldGuard(alias="g", allowed_writers=[User("s@example.com")], comment="stray } brace")
@@ -596,7 +597,7 @@ def _controlled_schema(**guard_overrides: Any) -> tuple[type[Project], ControlFi
 
     class Tracked(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __automation_rule_scheme__ = scheme
 
     return Tracked, guard
@@ -613,7 +614,7 @@ def _screen_scheme() -> ScreenScheme:
 
 
 def test_desired_guard_derives_control_fields():
-    project_cls, guard = _controlled_schema()
+    _project_cls, _guard = _controlled_schema()
     desired = build_desired_snapshot()
     rule = desired.automation_rules["trk_control_guard"]
     assert rule.is_guard
@@ -653,7 +654,7 @@ def test_desired_multi_field_guard_expands_to_one_rule_per_field():
 
     class Tracked(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug, Task]
+        __issuetypes__: ClassVar[list] = [Bug, Task]
         __automation_rule_scheme__ = rules
 
     desired = build_desired_snapshot()
@@ -666,7 +667,8 @@ def test_desired_multi_field_guard_expands_to_one_rule_per_field():
     assert severity_rule.payload["trigger"]["value"]["fields"] == [
         {"value": "{{stint.field.severity}}", "type": "field"}
     ]
-    assert severity_rule.is_guard and severity_rule.scope_projects == ("TRK",)
+    assert severity_rule.is_guard
+    assert severity_rule.scope_projects == ("TRK",)
     cve_rule = guard_rules["trk_guard.cve_ids"]
     assert cve_rule.payload["trigger"]["value"]["fields"] == [{"value": "{{stint.field.cve_ids}}", "type": "field"}]
 
@@ -697,7 +699,7 @@ def test_desired_guard_no_control_fields_raises():
 
     class Flat(Project):
         __key__ = "FLT"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __automation_rule_scheme__ = scheme
 
     with pytest.raises(RegistryError, match="derives no control fields"):
@@ -713,7 +715,7 @@ def test_desired_plain_rule_carries_payload_and_refs(tmp_path: Any):
 
     class Tracked(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __automation_rule_scheme__ = AutomationRuleScheme(alias="rules2", rules=[rule])
 
     desired = build_desired_snapshot()
@@ -752,7 +754,8 @@ def test_diff_greenfield_emits_create_and_scope():
     result = diff(desired=build_desired_snapshot(), snapshot=_snapshot(), state=_state())
     changes = sort_changes(result.changes)
     kinds = [type(c).__name__ for c in changes]
-    assert "CreateAutomationRule" in kinds and "SetAutomationRuleScope" in kinds
+    assert "CreateAutomationRule" in kinds
+    assert "SetAutomationRuleScope" in kinds
     assert kinds.index("CreateAutomationRule") < kinds.index("SetAutomationRuleScope")
     (scope,) = [c for c in changes if isinstance(c, SetAutomationRuleScope)]
     assert scope.scope_projects == ("TRK",)
@@ -817,7 +820,7 @@ def test_diff_flags_actor_drift():
 
     class Tracked(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __automation_rule_scheme__ = AutomationRuleScheme(alias="trk_rules", rules=[guard])
 
     desired = build_desired_snapshot()
@@ -886,7 +889,7 @@ def test_diff_user_ref_email_overrides_recorded_refs_when_group_blocks_resolve(t
 
     class Tracked(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __automation_rule_scheme__ = AutomationRuleScheme(alias="trk_rules", rules=[rule])
 
     desired = build_desired_snapshot()
@@ -1138,7 +1141,8 @@ async def test_create_automation_rule_resolves_refs_and_records_state(tmp_path: 
     assert payload["name"] == "TRK: notify owner on close"  # declaration wins
     assert payload["state"] == "ENABLED"
     comment = payload["components"][0]["value"]["comment"]
-    assert "customfield_10056" in comment and "acc-svc-1" not in comment  # owner resolves via user search
+    assert "customfield_10056" in comment
+    assert "acc-svc-1" not in comment
     mapping = state.automation_rules["trk_notify_on_close"]
     assert mapping.id == "uuid-new"
     assert mapping.enabled is True
@@ -1222,7 +1226,7 @@ async def test_create_automation_rule_probe_403_fails_before_write(tmp_path: Any
     state = _state()
     rule = _rule(tmp_path)
     async with engine:
-        with pytest.raises(Exception, match="cannot manage rules|403"):
+        with pytest.raises(Exception, match=r"cannot manage rules|403"):
             await _run_in_ctx(
                 engine,
                 state,
@@ -1488,8 +1492,8 @@ async def test_guard_writer_check_verifies_project_role_membership():
         # No bound project resolvable: roles never exempt, and the error
         # names that limitation. (Fresh engine per case: memberships cache
         # on the dialect instance would otherwise pin the first answer.)
+        engine2 = _engine()
         with pytest.raises(Exception, match="verifiable"):
-            engine2 = _engine()
             async with engine2:
                 await _run_in_ctx(
                     engine2,
@@ -1507,8 +1511,8 @@ async def test_guard_writer_check_verifies_project_role_membership():
         mock.get(f"{CLOUD_ROOT}/project/10010/role/10360").mock(
             return_value=httpx.Response(200, json={"name": "Administrators", "actors": []})
         )
+        engine3 = _engine()
         with pytest.raises(Exception, match="not among the guard's allowed writers"):
-            engine3 = _engine()
             async with engine3:
                 await _run_in_ctx(
                     engine3,
@@ -1750,7 +1754,7 @@ async def test_check_guard_drift_disabled_and_allow_list():
 
     class Other(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug2]
+        __issuetypes__: ClassVar[list] = [Bug2]
         __automation_rule_scheme__ = scheme
 
     state = _state()
@@ -1770,7 +1774,7 @@ async def test_check_lockout_recorded_is_info_not_drift():
     must not warn on every run)."""
     mock = respx.mock
     _stub_automation(mock)
-    project_cls, _unused_guard = _controlled_schema()
+    _project_cls, _unused_guard = _controlled_schema()
     want = build_desired_snapshot().automation_rules["trk_control_guard"]
     drift_guard = _guard(allowed_writers=[User("someone-else@example.com")])
     scheme = AutomationRuleScheme(alias="trk_rules_other", name="TRK Automation", rules=[drift_guard])
@@ -1781,7 +1785,7 @@ async def test_check_lockout_recorded_is_info_not_drift():
 
     class Other(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug2]
+        __issuetypes__: ClassVar[list] = [Bug2]
         __automation_rule_scheme__ = scheme
 
     state = _state()
@@ -1810,7 +1814,7 @@ async def test_check_actor_not_in_allow_list_warns():
 
     class Other(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug3]
+        __issuetypes__: ClassVar[list] = [Bug3]
         __automation_rule_scheme__ = scheme
 
     want = build_desired_snapshot().automation_rules["trk_control_guard"]
@@ -1838,7 +1842,7 @@ def _guard_runtime_schema() -> tuple[type[Project], Any]:
 
     class Tracked(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __automation_rule_scheme__ = rules
 
     return Tracked, guard

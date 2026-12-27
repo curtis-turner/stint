@@ -17,7 +17,7 @@ import json
 import sys
 import warnings
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import pytest
@@ -301,7 +301,7 @@ def test_stamp_classifies_next_gen_as_team_managed():
     class _Growth(Project):
         __key__ = "GRW"
         __style__ = "team-managed"
-        __issuetypes__ = [_Task]
+        __issuetypes__: ClassVar[list] = [_Task]
 
     state = StateFile(env="dev", jira_url=BASE)
     snap = _empty_snapshot()
@@ -325,7 +325,7 @@ def test_stamp_classifies_classic_as_company_managed():
 
     class _Plat(Project):
         __key__ = "PLAT"
-        __issuetypes__ = [_Bug]
+        __issuetypes__: ClassVar[list] = [_Bug]
 
     state = StateFile(env="dev", jira_url=BASE)
     snap = _empty_snapshot()
@@ -351,7 +351,7 @@ def test_stamp_backfills_style_on_pre_m7_state():
     class _Growth(Project):
         __key__ = "GRW"
         __style__ = "team-managed"
-        __issuetypes__ = [_Task]
+        __issuetypes__: ClassVar[list] = [_Task]
 
     state = StateFile(env="dev", jira_url=BASE)
     state.projects["GRW"] = ProjectMapping(id="p-1")  # no style, no key
@@ -376,7 +376,7 @@ def test_stamp_skips_id_divergence_without_overwriting_style():
 
     class _Plat(Project):
         __key__ = "PLAT"
-        __issuetypes__ = [_Bug]
+        __issuetypes__: ClassVar[list] = [_Bug]
 
     state = StateFile(env="dev", jira_url=BASE)
     state.projects["PLAT"] = ProjectMapping(
@@ -408,7 +408,7 @@ def test_diff_warns_on_style_mismatch():
     class _Plat(Project):
         __key__ = "PLAT"
         __style__ = "team-managed"  # schema says TMP …
-        __issuetypes__ = [_Bug]
+        __issuetypes__: ClassVar[list] = [_Bug]
 
     desired = build_desired_snapshot()
     state = StateFile(env="dev", jira_url=BASE)
@@ -440,7 +440,7 @@ def test_diff_quiet_when_styles_match():
 
     class _Plat(Project):
         __key__ = "PLAT"
-        __issuetypes__ = [_Bug]
+        __issuetypes__: ClassVar[list] = [_Bug]
 
     desired = build_desired_snapshot()
     state = StateFile(env="dev", jira_url=BASE)
@@ -471,7 +471,7 @@ def test_desired_project_reads_style():
     class _Growth(Project):
         __key__ = "GRW"
         __style__ = "team-managed"
-        __issuetypes__ = [_Task]
+        __issuetypes__: ClassVar[list] = [_Task]
 
     desired = build_desired_snapshot()
     assert desired.projects["GRW"].style == "team-managed"
@@ -489,7 +489,7 @@ def test_project_metaclass_rejects_unknown_style():
         class _Bad(Project):
             __key__ = "BAD"
             __style__ = "hybrid"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
 
 
 def test_project_metaclass_rejects_tmp_with_screen_scheme():
@@ -503,12 +503,12 @@ def test_project_metaclass_rejects_tmp_with_screen_scheme():
         __screen_scheme__ = ss
         summary: str
 
-    with pytest.raises(ConfigurationError, match="team-managed.*ScreenScheme"):
+    with pytest.raises(ConfigurationError, match=r"team-managed.*ScreenScheme"):
 
         class _Bad(Project):
             __key__ = "BAD"
             __style__ = "team-managed"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
 
 
 def test_project_metaclass_rejects_tmp_with_field_configuration():
@@ -521,12 +521,12 @@ def test_project_metaclass_rejects_tmp_with_field_configuration():
         __field_configuration__ = fc
         summary: str
 
-    with pytest.raises(ConfigurationError, match="team-managed.*FieldConfiguration"):
+    with pytest.raises(ConfigurationError, match=r"team-managed.*FieldConfiguration"):
 
         class _Bad(Project):
             __key__ = "BAD"
             __style__ = "team-managed"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
 
 
 # ── Automation rules on team-managed projects ─────────────────────────
@@ -572,7 +572,7 @@ def _tmp_schema_project(**guard_overrides: Any) -> Any:
     class VulnProject(Project):
         __key__ = "VULN"
         __style__ = "team-managed"
-        __issuetypes__ = [Vuln]
+        __issuetypes__: ClassVar[list] = [Vuln]
         __automation_rule_scheme__ = scheme
 
     return VulnProject
@@ -672,7 +672,7 @@ def test_plan_tmp_automation_create_adopt_update_delete():
 
     # allow_delete removes a state-tracked rule no longer declared.
     changes, _ = plan_tmp_automation({}, reflected, state, {}, allow_delete=True)
-    assert [c for c in changes if isinstance(c, DeleteAutomationRule)][0].alias == "vuln_control_guard"
+    assert next(c for c in changes if isinstance(c, DeleteAutomationRule)).alias == "vuln_control_guard"
 
 
 @pytest.mark.asyncio

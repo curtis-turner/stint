@@ -6,6 +6,7 @@ Practical walkthroughs for the two halves of stint. Read in order if you're new;
 |---|---|
 | [Quick start](quick-start.md) | End-to-end: declare → validate → migrate → apply → query |
 | [Schema as code](schema.md) | Custom fields, screens, schemes, issue types, projects, security schemes, validation |
+| [Team-managed projects](team-managed.md) | Experimental TMP dialect, internal APIs, opt-in risk |
 | [Migrations](migrations.md) | Revision graph, autogeneration, the `op` namespace, brownfield `stamp` |
 | [State and locking](state-and-locking.md) | State file, local lock, stale reclaim, `--force-unlock`, CI on `main` |
 | [Querying and writing](querying.md) | Sync/async sessions, identity mapping, dirty tracking, JQL, partial commits |

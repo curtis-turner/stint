@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import sys
 from types import SimpleNamespace
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, ClassVar, Literal, cast
 
 import pytest
 
@@ -123,7 +123,7 @@ class Bug(IssueType):
 
 class Platform(Project):
     __key__ = "CHKCV"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
 
 
 def _state() -> StateFile:
@@ -314,12 +314,12 @@ def test_declared_workflow_and_restrict_parameters():
 
     class P(Project):
         __key__ = "WF"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __workflow_scheme__ = scheme
 
     class Bare(Project):
         __key__ = "BARE"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
 
     assert _declared_workflow(Bare, "wf_default") is None
     assert _declared_workflow(P, "wf_default") is default
@@ -410,7 +410,7 @@ async def test_degraded_check_covers_state_gaps_and_system_fields():
 
     class SysProject(Project):
         __key__ = "CHKCV"
-        __issuetypes__ = [SysBug]
+        __issuetypes__: ClassVar[list] = [SysBug]
 
     dialect = _Dialect()
     state = _state()
@@ -460,7 +460,7 @@ def test_field_configuration_skips_missing_mapping_and_reports_absent_live_confi
 
     class FcProject(Project):
         __key__ = "CHKCV"
-        __issuetypes__ = [FcBug, FcBug2]
+        __issuetypes__: ClassVar[list] = [FcBug, FcBug2]
 
     report = CheckReport(project="CHKCV")
     _check_field_configurations(FcProject, _state(), _snap(), report)
@@ -492,8 +492,8 @@ def test_field_configuration_skips_missing_mapping_and_reports_absent_live_confi
 async def test_roles_cover_missing_unresolvable_absent_and_extra_actors():
     class RoleProject(Project):
         __key__ = "CHKCV"
-        __issuetypes__ = [Bug]
-        __roles__ = {
+        __issuetypes__: ClassVar[list] = [Bug]
+        __roles__: ClassVar[dict[str, list[Any]] | None] = {
             "Administrators": [User("svc@example.com"), Group("jira-admins")],
             "Viewers": [User("ghost@example.com")],
         }
@@ -541,7 +541,7 @@ async def test_permission_scheme_reports_binding_resolution_and_grant_drift():
 
     class PermProject(Project):
         __key__ = "CHKCV"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __permission_scheme__ = scheme
 
     dialect = _Dialect()
@@ -659,7 +659,7 @@ async def test_security_scheme_covers_binding_levels_members_and_resolution():
 
     class SecProject(Project):
         __key__ = "CHKCV"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __security_scheme__ = scheme
 
     dialect = _Dialect()
@@ -819,7 +819,7 @@ async def test_screen_lock_guard_coverage_paths():
 
     class OpenProject(Project):
         __key__ = "OPEN"
-        __issuetypes__ = [OpenTicket]
+        __issuetypes__: ClassVar[list] = [OpenTicket]
         __automation_rule_scheme__ = rules
 
     grants = (PermissionGrantSnapshot(id="g1", permission="EDIT_ISSUES", holder_type="group", holder_parameter="all"),)
@@ -1129,11 +1129,11 @@ async def test_workflows_early_returns_and_drift():
     report = CheckReport(project="CHKCV")
     await _check_workflows(dialect, Platform, _state(), _snap(), report)
 
-    _open_s, wf, scheme = _wf_objects()
+    _open_s, _wf, scheme = _wf_objects()
 
     class WfProject(Project):
         __key__ = "CHKCV"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __workflow_scheme__ = scheme
 
     await _check_workflows(dialect, WfProject, _state(), Snapshot(server_info=_snap().server_info), report)
@@ -1270,7 +1270,7 @@ async def test_check_reports_workflow_rename():
 
     class WfProject(Project):
         __key__ = "CHKCV"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __workflow_scheme__ = scheme
 
     dialect = _Dialect()
@@ -1295,7 +1295,7 @@ async def test_check_reports_transition_target_and_source_drift():
 
     class WfProject(Project):
         __key__ = "CHKCV"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __workflow_scheme__ = scheme
 
     dialect = _Dialect()
@@ -1329,11 +1329,11 @@ async def test_check_reports_transition_target_and_source_drift():
     )
     assert not any("goes to" in e or "starts from" in e or "name is" in e for e in report.errors)
 
-    _open_s, status_wf, status_scheme = _wf_objects()
+    _open_s, _status_wf, status_scheme = _wf_objects()
 
     class StatusWfProject(Project):
         __key__ = "CHKCV"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __workflow_scheme__ = status_scheme
 
     report = CheckReport(project="CHKCV")
@@ -1353,7 +1353,7 @@ async def test_check_finds_workflow_by_name_when_recorded_id_is_gone():
 
     class WfProject(Project):
         __key__ = "CHKCV"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __workflow_scheme__ = scheme
 
     dialect = _Dialect()
@@ -1374,7 +1374,7 @@ async def test_workflow_lockout_error_when_restrict_strands_the_account():
 
     class WfProject(Project):
         __key__ = "CHKCV"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
         __workflow_scheme__ = scheme
 
     dialect = _Dialect()
@@ -1423,7 +1423,7 @@ async def test_schema_drift_formats_changes_and_filters_warnings(monkeypatch):
 
     class Gone(Project):
         __key__ = "GONE"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
 
     await _report_schema_drift(_Dialect(), Gone, _snap(), _state(), report)  # not registered
 

@@ -298,10 +298,10 @@ def _diff_resolve_refs(
 
 
 __all__ = [
-    "_diff_automation_rules",
-    "_desired_scope_projects",
-    "_scope_apis",
     "_actor_drift",
-    "_rule_payload_comparable",
+    "_desired_scope_projects",
+    "_diff_automation_rules",
     "_diff_resolve_refs",
+    "_rule_payload_comparable",
+    "_scope_apis",
 ]

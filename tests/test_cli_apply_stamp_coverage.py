@@ -25,7 +25,7 @@ STAMP_BASE = "https://jira.example.com"
 STAMP_ROOT = f"{STAMP_BASE}/rest/api/3"
 
 _TMP_SCHEMA = """
-from typing import Annotated
+from typing import ClassVar, Annotated
 
 from stint import CustomField, IssueType, Project
 from stint.fields import TextField
@@ -44,7 +44,7 @@ class Bug(IssueType):
 class Vuln(Project):
     __key__ = "VM"
     __style__ = "team-managed"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
 """
 
 _GUARD_SCHEMA = (
@@ -65,12 +65,14 @@ vuln_rules = AutomationRuleScheme(alias="vuln_rules", name="VM Automation", rule
 class VulnGuarded(Project):
     __key__ = "VM"
     __style__ = "team-managed"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
     __automation_rule_scheme__ = vuln_rules
 """
 )
 
 _CMP_SCHEMA = """
+from typing import ClassVar
+
 from stint import IssueType, Project
 
 class Bug(IssueType):
@@ -78,7 +80,7 @@ class Bug(IssueType):
 
 class Widgets(Project):
     __key__ = "CMP"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
 """
 
 
@@ -546,13 +548,15 @@ def test_stamp_skipped_alias_already_mapped(tmp_path, monkeypatch, capsys):
     schema = tmp_path / "schema.py"
     schema.write_text(
         """
+from typing import ClassVar
+
 from stint import CustomField, IssueType, Project, TextField
 sev = CustomField(alias="sev", name="Severity", type=TextField)
 class Bug(IssueType):
     __alias__ = "bug"
 class Widgets(Project):
     __key__ = "CMP"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
 """,
         encoding="utf-8",
     )

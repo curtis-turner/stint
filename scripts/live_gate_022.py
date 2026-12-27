@@ -412,7 +412,7 @@ async def phase_live_revert(
     issue_key: str,
     kind: str,
     field_id: str,
-    timeout: float,
+    timeout_s: float,
 ) -> bool:
     """Full round trip on one issue: violate, poll the VALUE back."""
     print(f"=== phase 4: live revert on {issue_key} ({kind}: {field_id}); allow-list matches nobody ===")
@@ -490,7 +490,7 @@ async def phase_live_revert(
             return sorted(value or []) == current
 
         value: Any = None
-        while time.monotonic() - t0 < timeout:
+        while time.monotonic() - t0 < timeout_s:
             await asyncio.sleep(3.0)
             status, now = await smoke.jira_get(f"/issue/{issue_key}?fields={field_id}")
             value = (now.get("fields", {}) or {}).get(field_id) if isinstance(now, dict) else None
@@ -500,7 +500,7 @@ async def phase_live_revert(
                 break
         if restored_at is None:
             ok = False
-            print(f"FAIL: value not restored within {timeout:.0f}s (last value: {json.dumps(value)[:200]})")
+            print(f"FAIL: value not restored within {timeout_s:.0f}s (last value: {json.dumps(value)[:200]})")
 
         status, log = await smoke.jira_get(f"/issue/{issue_key}/changelog")
         for e in (log.get("values") or []) if isinstance(log, dict) else []:
@@ -647,7 +647,7 @@ async def _run() -> int:
             results[3] = await phase_permissions_check(smoke)
         if 4 in phases:
             results[4] = await phase_live_revert(
-                smoke, issue_key=args.issue or "", kind=args.kind, field_id=args.field or "", timeout=args.timeout
+                smoke, issue_key=args.issue or "", kind=args.kind, field_id=args.field or "", timeout_s=args.timeout
             )
     finally:
         await smoke.cleanup()

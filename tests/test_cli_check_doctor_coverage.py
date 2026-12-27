@@ -36,6 +36,8 @@ _GLOBAL_KEYS = sorted({k for op in OPERATIONS for k in op.global_keys})
 _PROJECT_KEYS = sorted({k for op in OPERATIONS for k in op.project_keys})
 
 _MIN_SCHEMA = """
+from typing import ClassVar
+
 from stint import IssueType, Project
 
 class Bug(IssueType):
@@ -43,7 +45,7 @@ class Bug(IssueType):
 
 class Platform(Project):
     __key__ = "PLAT"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
 """
 
 _SCHEMA_NO_KEY_PROJECT = """
@@ -265,8 +267,10 @@ def test_resolve_connection_merges_env_config(tmp_path, monkeypatch):
         no_verify_ssl=False,
     )
     assert url == "https://partial"
-    assert auth is None and dialect is None
-    assert token_env == "STINT_TOKEN" and user_env == "STINT_USER"
+    assert auth is None
+    assert dialect is None
+    assert token_env == "STINT_TOKEN"
+    assert user_env == "STINT_USER"
     assert no_verify is False
 
     (cfg_dir / "bad-auth.yaml").write_text("auth: oauth\nurl: https://x\n", encoding="utf-8")

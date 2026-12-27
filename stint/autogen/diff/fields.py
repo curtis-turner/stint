@@ -178,7 +178,7 @@ def _diff_field_configurations(
 
 __all__ = [
     "_diff_custom_fields",
-    "_diff_issuetypes",
     "_diff_fcs",
     "_diff_field_configurations",
+    "_diff_issuetypes",
 ]

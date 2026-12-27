@@ -75,7 +75,7 @@ async def doctor_cmd(
             if key and key not in project_keys:
                 project_keys.append(key)
 
-    url_, auth_, dialect_, token_env_, user_env_, no_verify_ssl_ = resolve_connection(
+    url_, auth_, _dialect, token_env_, user_env_, no_verify_ssl_ = resolve_connection(
         env=env,
         url=url,
         auth=auth,

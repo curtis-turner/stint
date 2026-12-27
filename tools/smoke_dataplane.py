@@ -659,7 +659,7 @@ async def run(args: argparse.Namespace) -> int:
                                 session.delete(fresh)
                         await session.commit()
                         print(f"cleanup: deleted {len(deletable)} smoke issue(s)")
-                except Exception as e:  # noqa: BLE001 — cleanup is best-effort by design
+                except Exception as e:
                     keys = [i.key for i in created if i.key]
                     print(f"cleanup FAILED: {e}; delete manually: {keys}", file=sys.stderr)
             elif args.keep:

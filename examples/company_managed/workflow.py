@@ -23,6 +23,8 @@ network) to confirm internal consistency.
 
 from __future__ import annotations
 
+from typing import Any, ClassVar
+
 from stint import (
     IssueType,
     Permission,
@@ -80,8 +82,8 @@ class Bug(IssueType):
 
 class Tracker(Project):
     __key__ = "TRK"
-    __issuetypes__ = [Bug]
+    __issuetypes__: ClassVar[list] = [Bug]
     __workflow_scheme__ = tracker_wfs
-    __roles__ = {
+    __roles__: ClassVar[dict[str, list[Any]] | None] = {
         "Administrators": [User("svc-automation@example.com")],
     }

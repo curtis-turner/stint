@@ -437,7 +437,8 @@ async def test_field_scheme_payloads_caches_and_lookups():
         before = field_list.call_count
         first, second = await asyncio.gather(dialect._all_field_ids(), dialect._all_field_ids())
         assert first is second
-        assert "summary" in first and "customfield_1" in first
+        assert "summary" in first
+        assert "customfield_1" in first
         assert field_list.call_count == before + 1
         assert await dialect._all_field_ids() is first
         dialect._all_field_ids_cache = None
@@ -531,8 +532,8 @@ async def test_roles_permissions_groups_and_task_reads():
         assert await dialect.resolve_project_role_id("1", "developers") == "10"
         with pytest.raises(ConfigurationError, match="no project role"):
             await dialect.resolve_project_role_id("1", "Missing")
+        respx.get(f"{ROOT}/project/2/role").mock(return_value=httpx.Response(200, json="x"))
         with pytest.raises(ReflectionError, match="role-name"):
-            respx.get(f"{ROOT}/project/2/role").mock(return_value=httpx.Response(200, json="x"))
             await dialect.get_project_roles("2")
 
         with pytest.raises(ConfigurationError, match="requires a role name"):
@@ -606,7 +607,8 @@ async def test_roles_permissions_groups_and_task_reads():
         proj = await dialect.my_project_permissions("1", ["EDIT", "BROWSE"])
         assert proj["EDIT"] is True
         glob = await dialect.my_global_permissions(["EDIT", "ADMINISTER"])
-        assert glob["EDIT"] is True and glob["ADMINISTER"] is False
+        assert glob["EDIT"] is True
+        assert glob["ADMINISTER"] is False
         by_key = await dialect.my_project_permissions_by_key("CLS", ["EDIT"])
         assert by_key["EDIT"] is True
     finally:
@@ -727,7 +729,8 @@ async def test_permission_workflow_named_and_search_reads(monkeypatch: pytest.Mo
             )
         )
         found = await dialect.read_workflow_by_name("wf")
-        assert found is not None and found.name == "WF"
+        assert found is not None
+        assert found.name == "WF"
         respx.get(f"{ROOT}/workflows/search").mock(
             return_value=httpx.Response(200, json={"values": [], "statuses": [], "isLast": True})
         )

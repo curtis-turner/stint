@@ -372,6 +372,7 @@ def test_autogenerate_scopes_to_schema_module_projects(tmp_path, monkeypatch, ca
     touch that project (CMP-B)."""
     _stub_empty_jira(respx.mock)
     (tmp_path / "schema_b.py").write_text(
+        "from typing import ClassVar\n"
         "from stint import IssueType, Project\n"
         "\n"
         "class TaskB(IssueType):\n"
@@ -380,11 +381,12 @@ def test_autogenerate_scopes_to_schema_module_projects(tmp_path, monkeypatch, ca
         "class ProjB(Project):\n"
         "    __key__ = 'BBB'\n"
         "    __style__ = 'company-managed'\n"
-        "    __issuetypes__ = [TaskB]\n",
+        "    __issuetypes__: ClassVar[list] = [TaskB]\n",
         encoding="utf-8",
     )
     (tmp_path / "schema_a.py").write_text(
         "import schema_b  # noqa: F401 -- reuse import; registers ProjB as a side effect\n"
+        "from typing import ClassVar\n"
         "from stint import IssueType, Project\n"
         "\n"
         "class TaskA(IssueType):\n"
@@ -393,7 +395,7 @@ def test_autogenerate_scopes_to_schema_module_projects(tmp_path, monkeypatch, ca
         "class ProjA(Project):\n"
         "    __key__ = 'AAA'\n"
         "    __style__ = 'company-managed'\n"
-        "    __issuetypes__ = [TaskA]\n",
+        "    __issuetypes__: ClassVar[list] = [TaskA]\n",
         encoding="utf-8",
     )
     monkeypatch.syspath_prepend(str(tmp_path))
@@ -558,12 +560,13 @@ def test_autogenerate_lockout_guard_refuses_role_removal(tmp_path, monkeypatch, 
 
     schema_path = tmp_path / "roles_schema.py"
     schema_path.write_text(
+        "from typing import Any, ClassVar\n"
         "from stint import IssueType, Project, Group\n\n"
         "class Bug(IssueType):\n    __alias__ = 'bug'\n\n"
         "class Tracker(Project):\n"
         "    __key__ = 'SEC'\n"
-        "    __issuetypes__ = [Bug]\n"
-        "    __roles__ = {'Administrators': [Group('contractors')]}\n",
+        "    __issuetypes__: ClassVar[list] = [Bug]\n"
+        "    __roles__: ClassVar[dict[str, list[Any]] | None] = {'Administrators': [Group('contractors')]}\n",
         encoding="utf-8",
     )
 
@@ -596,8 +599,8 @@ def test_autogenerate_lockout_guard_refuses_role_removal(tmp_path, monkeypatch, 
     assert not list(mig_dir.glob("*.py"))
 
     # The escape hatch writes the migration with allow_lockout=True baked in.
-    rc = main(common + ["--allow-lockout"])
+    rc = main([*common, "--allow-lockout"])
     assert rc == 0
-    src = list(mig_dir.glob("*.py"))[0].read_text(encoding="utf-8")
+    src = next(iter(mig_dir.glob("*.py"))).read_text(encoding="utf-8")
     assert "op.remove_project_role_actor(" in src
     assert "allow_lockout=True" in src

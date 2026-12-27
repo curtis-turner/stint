@@ -47,6 +47,12 @@ from stint.schema.automation import ControlFieldGuard
 from stint.schema.roles import User
 
 VERIFY_ENV = Path(".stint/verify.env")
+
+
+def _read_verify_env() -> str:
+    return VERIFY_ENV.read_text()
+
+
 PROJECT_KEY = "SEC"
 PROJECT_ID = "10100"
 CLOUD_ID = "db4af41e-c12f-4cf7-8619-87223f09d63f"
@@ -572,7 +578,7 @@ async def _run() -> int:
     args = parser.parse_args()
 
     env: dict[str, str] = {}
-    for line in VERIFY_ENV.read_text().splitlines():
+    for line in _read_verify_env().splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             key, _, value = line.partition("=")

@@ -1,10 +1,10 @@
 """Atlassian Document Format (ADF) support.
 
-* ``wrap_plain_text`` – plain-text → ADF wrapper used by the Cloud write
+* ``wrap_plain_text`` - plain-text → ADF wrapper used by the Cloud write
   path (paragraphs on blank lines, ``hardBreak`` nodes within a
   paragraph).
-* ``wrap_text`` – public alias for ``wrap_plain_text``.
-* ``parse_text`` – convert an ADF document back to plain text (paragraphs,
+* ``wrap_text`` - public alias for ``wrap_plain_text``.
+* ``parse_text`` - convert an ADF document back to plain text (paragraphs,
   headings, hardBreaks; other nodes flattened).
 * Builder helpers for structured content: ``doc``, ``paragraph``,
   ``heading``, ``bullet_list``, ``ordered_list``, ``code_block``,
@@ -37,7 +37,7 @@ def wrap_plain_text(text: str) -> dict:
     """Wrap a plain string in the ADF document shape Cloud accepts.
 
     Blank lines (``\\n\\n``) split paragraphs. A single ``\\n`` becomes a
-    ``hardBreak`` node inside the paragraph — ADF text nodes do not render
+    ``hardBreak`` node inside the paragraph - ADF text nodes do not render
     embedded newlines (live-verified: a text/hardBreak/text paragraph
     round-trips verbatim, notes/adf_research.md).
     """

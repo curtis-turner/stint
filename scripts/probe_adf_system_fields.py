@@ -96,7 +96,7 @@ class Probe:
         body: Any = None if self.original_environment is None else self.original_environment
         try:
             await self.client.put_json(f"/rest/api/3/issue/{self.issue_key}", json={"fields": {"environment": body}})
-            print(f"restored environment ({body is None and 'unset' or 'ADF'})")
+            print(f"restored environment ({(body is None and 'unset') or 'ADF'})")
         except StintError as e:
             print(f"restore FAILED: {e} -- issue {self.issue_key} environment={self.original_environment!r}")
 

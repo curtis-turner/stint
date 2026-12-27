@@ -50,7 +50,7 @@ def _diff_itss(
 
 
 __all__ = [
-    "_diff_screens",
-    "_diff_screen_schemes",
     "_diff_itss",
+    "_diff_screen_schemes",
+    "_diff_screens",
 ]

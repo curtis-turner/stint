@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import warnings
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import pytest
@@ -300,7 +300,7 @@ def test_wired_fields_on_screens_and_field_configurations_are_excluded():
     class _Vuln(Project):
         __key__ = "VM"
         __style__ = "team-managed"
-        __issuetypes__ = [_Bug]
+        __issuetypes__: ClassVar[list] = [_Bug]
 
     desired = build_tmp_desired(_Vuln)
     assert "on_screen" not in desired.fields
@@ -319,7 +319,7 @@ def test_unwired_field_from_another_module_is_not_claimed():
     class _Vuln(Project):
         __key__ = "VM"
         __style__ = "team-managed"
-        __issuetypes__ = [_Bug]
+        __issuetypes__: ClassVar[list] = [_Bug]
         _declared_module = "this_schema"
 
     desired = build_tmp_desired(_Vuln)
@@ -334,7 +334,7 @@ def test_issuetype_without_description_defaults_to_empty():
     class _Vuln(Project):
         __key__ = "VM"
         __style__ = "team-managed"
-        __issuetypes__ = [_Bare]
+        __issuetypes__: ClassVar[list] = [_Bare]
 
     desired = build_tmp_desired(_Vuln)
     assert desired.worktypes["bare"].description == ""

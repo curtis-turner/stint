@@ -7,7 +7,8 @@ experimental team-managed (TMP) dialect. It uses the schema in
 field. No screens/schemes -- team-managed projects don't have them.
 
 This path talks to Atlassian's undocumented internal APIs (see
-`tmp_dialect_design.md` at the repo root for the full design record). It is
+[Team-managed projects](https://curtis-turner.github.io/stint/guides/team-managed/)
+for the risk record). It is
 opt-in, experimental, and separate from the [company-managed
 walkthrough](../company_managed/): different dialect (`jira_cloud_tmp`, not
 `jira_cloud`), different CLI command (`stint apply`, not `stint

@@ -2,21 +2,44 @@
 
 ## `ci.yml`
 
-Runs on every push to `main` and every pull request:
+Runs on every push to `main` and every pull request. The token is
+`contents: read`. In-progress runs on `main` are left alone; pull
+request runs cancel when a newer commit lands.
 
-- `ruff format --check .`
-- `ruff check .`
-- `pytest` across Python 3.10–3.13
+Jobs:
+
+- `test` across Python 3.11, 3.12, 3.13, 3.14, and 3.15:
+  - `uv sync --locked --all-extras --dev`
+  - `ruff format --check .`
+  - `ruff check .`
+  - `ty check`
+  - `pytest` with the 100% branch-coverage gate
+- `floors` on Python 3.11: install every direct dependency at its
+  lowest declared version, then run the same pytest coverage gate
+
+`scripts/test-all.sh` reproduces the pytest matrix locally.
+
+## `docs.yml`
+
+Runs on pull requests and on push to `main`:
+
+- `uv sync --group docs`
+- `mkdocs build --strict`
+
+Pages deploy runs only after a merge to `main`.
 
 ## `publish.yml`
 
-Runs when a GitHub **release** is published. Builds once, then routes by
-channel:
+Runs when a GitHub **release** is published. The `gate` job reuses
+`ci.yml` (the 3.11–3.15 matrix and `floors`) against the tagged commit,
+then the workflow builds once and routes by channel:
 
 1. `classify` — decides the channel. A release is a **pre-release** when its
    tag carries a PEP 440 pre-release/dev marker (`a1`, `b2`, `rc1`, `.dev3`)
    **or** the GitHub "Set as a pre-release" checkbox is ticked.
-2. `build` — `uv build` produces the sdist + wheel, uploaded as an artifact.
+2. `build` — checks that the tag matches `pyproject.toml`,
+   `stint/__init__.py`, and `uv.lock`, then `uv build` produces the sdist
+   and wheel.
 3. `testpypi` — runs **only for pre-releases**. A dry run to validate the
    publish path before cutting a prod release.
 4. `pypi` — runs **only for final releases**. Publishes to PyPI prod.

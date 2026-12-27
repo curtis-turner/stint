@@ -8,7 +8,7 @@ metadata can name local or module-level CustomField objects.
 import sys
 import typing
 from types import NoneType
-from typing import Annotated, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import pytest
 
@@ -161,14 +161,14 @@ def test_project_rejects_empty_issuetypes_and_bad_role_names():
 
         class Empty(Project):
             __key__ = "EMP"
-            __issuetypes__ = []
+            __issuetypes__: ClassVar[list] = []
 
     with pytest.raises(ConfigurationError, match="invalid role name"):
 
         class BadRole(Project):
             __key__ = "BR"
-            __issuetypes__ = [_Bug]
-            __roles__ = {"": [User("a@b.c")]}
+            __issuetypes__: ClassVar[list] = [_Bug]
+            __roles__: ClassVar[dict[str, list[Any]] | None] = {"": [User("a@b.c")]}
 
 
 def test_team_managed_project_rejects_security_and_other_schemes():
@@ -178,14 +178,14 @@ def test_team_managed_project_rejects_security_and_other_schemes():
         class TmpSec(Project):
             __key__ = "TS"
             __style__ = "team-managed"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
             __security_scheme__ = scheme
 
     with pytest.raises(ConfigurationError, match="no alias"):
 
         class BlankSec(Project):
             __key__ = "BS"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
             __security_scheme__ = type("S", (), {"alias": ""})()
 
     perm = PermissionScheme(alias="perm_cov", grants={"BROWSE_PROJECTS": [ProjectRole("Admins")]})
@@ -194,14 +194,14 @@ def test_team_managed_project_rejects_security_and_other_schemes():
         class TmpPerm(Project):
             __key__ = "TP"
             __style__ = "team-managed"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
             __permission_scheme__ = perm
 
     with pytest.raises(ConfigurationError, match="no alias"):
 
         class BlankPerm(Project):
             __key__ = "BP"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
             __permission_scheme__ = type("P", (), {"alias": ""})()
 
     wf = Workflow(alias="wf_cov", statuses=[Status(name="Open")], initial=Status(name="Open"))
@@ -211,14 +211,14 @@ def test_team_managed_project_rejects_security_and_other_schemes():
         class TmpWf(Project):
             __key__ = "TW"
             __style__ = "team-managed"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
             __workflow_scheme__ = wfs
 
     with pytest.raises(ConfigurationError, match="no alias"):
 
         class BlankWf(Project):
             __key__ = "BW"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
             __workflow_scheme__ = type("W", (), {"alias": "", "mappings": {}})()
 
     mapped = WorkflowScheme(alias="wfs_map", default=wf, mappings={"other": wf})
@@ -226,7 +226,7 @@ def test_team_managed_project_rejects_security_and_other_schemes():
 
         class MapWf(Project):
             __key__ = "MW"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
             __workflow_scheme__ = mapped
 
 
@@ -235,7 +235,7 @@ def test_project_automation_scheme_guards():
 
         class BlankAuto(Project):
             __key__ = "BA"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
             __automation_rule_scheme__ = type("A", (), {"alias": "", "rules": []})()
 
     guard = ControlFieldGuard(alias="g_tmp", allowed_writers=[User("svc@example.com")])
@@ -245,7 +245,7 @@ def test_project_automation_scheme_guards():
         class TmpGuard(Project):
             __key__ = "TG"
             __style__ = "team-managed"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
             __automation_rule_scheme__ = scheme
 
     registry.reset()
@@ -260,7 +260,7 @@ def test_project_automation_scheme_guards():
         class TmpRole(Project):
             __key__ = "TR"
             __style__ = "team-managed"
-            __issuetypes__ = [_Bug]
+            __issuetypes__: ClassVar[list] = [_Bug]
             __automation_rule_scheme__ = role_scheme
 
 
@@ -278,7 +278,7 @@ def test_tmp_project_skips_non_guard_automation_rules(tmp_path):
     class TmpMix(Project):
         __key__ = "TMIX"
         __style__ = "team-managed"
-        __issuetypes__ = [_Bug]
+        __issuetypes__: ClassVar[list] = [_Bug]
         __automation_rule_scheme__ = scheme
 
     assert TmpMix.__key__ == "TMIX"

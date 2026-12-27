@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from types import SimpleNamespace
+from typing import Any, ClassVar
 
 import pytest
 
@@ -112,9 +113,12 @@ def test_desired_declared_items_custom_field_and_system_name():
     field = CustomField(alias="sev_item", name="Severity", type=TextField)
     fc = FieldConfiguration(alias="item_fc", name="Item FC", required=[field], hidden=["Environment", field])
     items = declared_field_configuration_items(fc)
-    assert items[0].field_alias == "sev_item" and items[0].required is True
-    assert items[1].field_alias == "Environment" and items[1].hidden is True
-    assert items[2].field_alias == "sev_item" and items[2].hidden is True
+    assert items[0].field_alias == "sev_item"
+    assert items[0].required is True
+    assert items[1].field_alias == "Environment"
+    assert items[1].hidden is True
+    assert items[2].field_alias == "sev_item"
+    assert items[2].hidden is True
 
 
 def test_desired_roles_unknown_actor_is_skipped_and_field_ref_lookup():
@@ -209,11 +213,11 @@ def _declare_rich_schema(tmp_path):
 
     class Tracker(Project):
         __key__ = "TRK"
-        __issuetypes__ = [Bug, Bug2]
+        __issuetypes__: ClassVar[list] = [Bug, Bug2]
         __security_scheme__ = security
         __permission_scheme__ = perms
         __workflow_scheme__ = wfs
-        __roles__ = {"Agents": [User("lead@example.com"), Group("ops")]}
+        __roles__: ClassVar[dict[str, list[Any]] | None] = {"Agents": [User("lead@example.com"), Group("ops")]}
         __lead_role__ = "Administrators"
 
     return Tracker
@@ -291,7 +295,7 @@ def test_desired_scoped_skips_workflow_when_scheme_default_is_none():
 
     class ScopeProj(Project):
         __key__ = "SCP"
-        __issuetypes__ = [PType]
+        __issuetypes__: ClassVar[list] = [PType]
 
     open_status = Status("Open", category="new")
     flow = Workflow(alias="scope_flow", name="Scope Flow", statuses=[open_status], initial=open_status)
@@ -358,7 +362,7 @@ def test_desired_project_without_issuetypes_and_subtask_only():
 
     class SubProject(Project):
         __key__ = "SUBO"
-        __issuetypes__ = [Sub]
+        __issuetypes__: ClassVar[list] = [Sub]
 
     desired = build_desired_snapshot()
     assert desired.projects["SUBO"].issuetype_scheme is None
@@ -386,7 +390,7 @@ def test_desired_guard_empty_fields_derived_fields_and_unreachable_else(tmp_path
 
     class GProj(Project):
         __key__ = "GRD"
-        __issuetypes__ = [G1, G2]
+        __issuetypes__: ClassVar[list] = [G1, G2]
 
     guard = ControlFieldGuard(alias="derived_guard", allowed_writers=[User("svc@example.com")])
     records = _guard_rule_records(guard, bound_projects=("GRD",), proj_cls=GProj)
@@ -412,7 +416,7 @@ def test_desired_guard_empty_fields_derived_fields_and_unreachable_else(tmp_path
 
     class WideProj(Project):
         __key__ = "WIDE"
-        __issuetypes__ = [Wide]
+        __issuetypes__: ClassVar[list] = [Wide]
 
     with pytest.raises(RegistryError, match="derives no control fields"):
         _guard_rule_records(guard, bound_projects=("WIDE",), proj_cls=WideProj)
@@ -421,7 +425,8 @@ def test_desired_guard_empty_fields_derived_fields_and_unreachable_else(tmp_path
     payload.write_text('{"name": "One"}', encoding="utf-8")
     rule = AutomationRule(alias="plain_rule", name="Plain Rule", payload=payload)
     plain = automation_rule_records(rule, bound_projects=("GRD",), proj_cls=GProj)
-    assert plain[0].alias == "plain_rule" and plain[0].is_guard is False
+    assert plain[0].alias == "plain_rule"
+    assert plain[0].is_guard is False
 
 
 def test_stamp_unwraps_tmp_snapshot_and_matches_roles_and_already_mapped():
@@ -434,7 +439,7 @@ def test_stamp_unwraps_tmp_snapshot_and_matches_roles_and_already_mapped():
 
     class StampProj(Project):
         __key__ = "STP"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
 
     Role(alias="admins", name="Administrators")
     Role(alias="fresh_role", name="Fresh Role")
@@ -492,11 +497,11 @@ def test_stamp_unmatched_conflicts_and_workflow_scheme_live_mappings(tmp_path):
     class StampP(Project):
         __key__ = "STM"
         __style__ = "company-managed"
-        __issuetypes__ = [MissType, ConflictType]
+        __issuetypes__: ClassVar[list] = [MissType, ConflictType]
 
     class GoneIts(Project):
         __key__ = "NOITS"
-        __issuetypes__ = [MissType]
+        __issuetypes__: ClassVar[list] = [MissType]
 
     Role(alias="miss_role", name="Missing Role")
     Role(alias="conflict_role", name="Conflict Role")
@@ -611,11 +616,11 @@ def test_stamp_already_mapped_same_id_and_project_backfill_and_unmatched_project
 
     class SameProj(Project):
         __key__ = "SAME"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
 
     class GoneProj(Project):
         __key__ = "GONE"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
 
     CustomField(alias="same_cf", name="Same CF", type=TextField)
     Screen(alias="same_scr", name="Same Screen", fields=["Summary"])
@@ -715,7 +720,7 @@ def test_stamp_fresh_named_matches_fill_workflow_scheme_ids(tmp_path):
 
     class WProj(Project):
         __key__ = "WPR"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
 
     open_status = Status("Open", category="new")
     flow = Workflow(alias="wf_fresh", name="WF Fresh", statuses=[open_status], initial=open_status)
@@ -753,7 +758,7 @@ def test_stamp_fresh_named_matches_fill_workflow_scheme_ids(tmp_path):
 
     class LProj(Project):
         __key__ = "LNY"
-        __issuetypes__ = [Lonely]
+        __issuetypes__: ClassVar[list] = [Lonely]
 
     open_status = Status("Open", category="new")
     lonely_flow = Workflow(alias="wf_lonely", name="WF Lonely", statuses=[open_status], initial=open_status)
@@ -780,7 +785,7 @@ def test_stamp_issuetype_ambiguous_and_screen_conflicts_unmatched_schemes():
 
     class P(Project):
         __key__ = "AMB"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
 
     Screen(alias="un_scr", name="Unmatched Screen", fields=["Summary"])
     snap = _empty_snapshot()
@@ -808,11 +813,11 @@ def test_stamp_derived_schemes_same_id_and_unmatched_itss_fcs():
 
     class SchProj(Project):
         __key__ = "SCH"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
 
     class MissSch(Project):
         __key__ = "MSH"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
 
     snap = _empty_snapshot()
     snap.issuetype_screen_schemes["itss"] = IssueTypeScreenSchemeSnapshot(

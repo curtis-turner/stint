@@ -14,7 +14,7 @@ Declarative <strong>schema-as-code</strong> and <strong>ORM</strong> for work-ma
 1. **Schema-as-code** — declare your Jira Cloud admin objects (custom fields, screens, screen schemes, field configurations, issue types, projects, security schemes) as Python classes in version control, then apply them through **versioned migrations**.
 2. **ORM** — use the *same* model classes to insert, read, update, and delete issues, with queries translated to JQL under the hood.
 
-The primary target is **Jira Cloud company-managed** projects. An experimental `jira_cloud_tmp` dialect supports team-managed projects via a terraform-style apply. Jira Data Center is out of scope.
+The primary target is **Jira Cloud company-managed** projects. An experimental `jira_cloud_tmp` dialect supports team-managed projects via a terraform-style apply. See [Team-managed projects](guides/team-managed.md) for the risk record. Jira Data Center is out of scope.
 
 ## Install
 

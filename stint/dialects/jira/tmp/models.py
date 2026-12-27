@@ -59,8 +59,8 @@ class TmpWorkType:
     """A TMP project-scoped work type (issue type), as returned by create.
 
     There is no separate update endpoint: renaming/re-describing a work type
-    happens through ``write_layout``'s owner data (see ``tmp_crud_surface.md``
-    -- the work-type edit screen IS the issue-layout screen).
+    happens through ``write_layout``'s owner data -- the work-type edit
+    screen IS the issue-layout screen.
     """
 
     id: str

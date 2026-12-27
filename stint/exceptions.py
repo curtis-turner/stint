@@ -52,7 +52,7 @@ class AuthenticationError(StintError):
     """401 from the backend."""
 
 
-class PermissionError(StintError):  # noqa: A001 - intentionally shadows builtin in stint namespace
+class PermissionError(StintError):
     """403 from the backend. Often a Site Admin / Org Admin requirement."""
 
 
@@ -128,7 +128,7 @@ class TmpApiError(StintError):
     reader) returned a GraphQL-level error, or a response shape that doesn't
     match the captured contract. These endpoints are undocumented and
     unsupported by Atlassian; this error means the shape moved -- see
-    tmp_spike_conclusion.md. Distinct from TransportError (HTTP-level
+    docs/guides/team-managed.md. Distinct from TransportError (HTTP-level
     failures), since these calls often return HTTP 200 with a populated
     `errors` array."""
 

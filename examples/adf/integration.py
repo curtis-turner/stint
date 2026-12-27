@@ -40,12 +40,12 @@ async def main():
 
     # --- Ensure project exists and create state mapping -------------------------------------------------
     project_key = "TEST"
-    # In‑memory state object; no persistence needed for this demo
+    # In-memory state object; no persistence needed for this demo
     state_file = StateFile(env=env_name, jira_url=url, projects={}, issuetypes={})
-    # Create in‑memory state file with project and issuetype mappings
+    # Create in-memory state file with project and issuetype mappings
     # Ensure project mapping exists
     if project_key not in state_file.projects:
-        # Create project as team‑managed (next‑gen) without a lead
+        # Create project as team-managed (next-gen) without a lead
         created_proj = await engine.dialect.create_project(
             key=project_key,
             name="Test Project for ADF integration",
@@ -56,7 +56,7 @@ async def main():
 
     # Ensure issuetype mapping exists
     if "bug" not in state_file.issuetypes:
-        # Fetch the ID of the built‑in Foo issuetype
+        # Fetch the ID of the built-in Foo issuetype
         issuetype_id = await engine.dialect.find_issuetype_id_by_name("Foo")
         if not issuetype_id:
             raise RuntimeError("Could not find issuetype 'Foo' in Jira")

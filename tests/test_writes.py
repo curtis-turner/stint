@@ -7,6 +7,7 @@ from typing import Annotated
 import httpx
 import pytest
 import respx
+from pydantic import Field
 
 import examples.adf.schema as p
 from stint import (
@@ -231,8 +232,8 @@ def test_hydrate_list_of_name_system_fields():
 class DefaultListFieldsIT(IssueType):
     __alias__ = "default_list_fields_it"
     summary: str
-    components: list[str] = []
-    labels: list[str] = []
+    components: list[str] = Field(default_factory=list)
+    labels: list[str] = Field(default_factory=list)
 
 
 def test_hydrate_skips_null_system_fields_like_custom_fields():
@@ -756,7 +757,8 @@ async def test_subtask_guard_surfaces_through_partial_commit():
     assert len(failed) == 1
     err = failed[0].error
     assert isinstance(err, ConfigurationError)
-    assert "parent" in str(err) and "__subtask__" in str(err)
+    assert "parent" in str(err)
+    assert "__subtask__" in str(err)
 
 
 # ── add / delete plumbing (no commit) ────────────────────────────────

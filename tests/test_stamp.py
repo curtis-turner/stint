@@ -2,6 +2,7 @@
 
 import json
 import sys
+from typing import ClassVar
 
 import httpx
 import pytest
@@ -90,7 +91,8 @@ def test_stamp_ambiguous_display_name_is_skipped_with_both_ids():
     conflict_entries = [s for s in report.skipped if s[1] == "bug_severity"]
     assert len(conflict_entries) == 1
     reason = conflict_entries[0][2]
-    assert "customfield_10042" in reason and "customfield_10421" in reason
+    assert "customfield_10042" in reason
+    assert "customfield_10421" in reason
 
 
 def test_stamp_matches_select_field_with_options():
@@ -162,7 +164,7 @@ def test_stamp_project_backfill_preserves_role_actors_and_workflow_scheme_id():
 
     class Plat(Project):
         __key__ = "PLAT"
-        __issuetypes__ = [Bug]
+        __issuetypes__: ClassVar[list] = [Bug]
 
     state = StateFile(env="dev", jira_url="x")
     actors = {"Administrators": [{"type": "user", "parameter": "acc-1"}]}
@@ -478,7 +480,7 @@ def test_cli_stamp_refuses_when_state_lock_held(tmp_path, monkeypatch, capsys):
 # ── TMP stamp (jira_cloud_tmp): fill tmp_projects, not CMP tables ────
 def _make_tmp_project():
     """Declare one team-managed project with a select + a text field."""
-    from typing import Annotated, Literal
+    from typing import Annotated, ClassVar, Literal
 
     from stint import CustomField, IssueType, Project
 
@@ -494,7 +496,7 @@ def _make_tmp_project():
     class TmpProj(Project):
         __key__ = "VM"
         __style__ = "team-managed"
-        __issuetypes__ = [Vuln]
+        __issuetypes__: ClassVar[list] = [Vuln]
 
     return TmpProj
 

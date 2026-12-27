@@ -6,7 +6,7 @@ from ``state.tmp_projects[key].fields``.
 """
 
 import sys
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 import httpx
 import pytest
@@ -152,12 +152,12 @@ def _two_project_models():
     class Alpha(Project):
         __key__ = "AA"
         __style__ = "team-managed"
-        __issuetypes__ = [Ticket]
+        __issuetypes__: ClassVar[list] = [Ticket]
 
     class Beta(Project):
         __key__ = "BB"
         __style__ = "team-managed"
-        __issuetypes__ = [Ticket]
+        __issuetypes__: ClassVar[list] = [Ticket]
 
     return Ticket
 

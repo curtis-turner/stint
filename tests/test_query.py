@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 import httpx
 import pytest
 import respx
+from pydantic import Field
 
 from stint import (
     AsyncSession,
@@ -174,13 +175,13 @@ def test_compile_none_ordering_and_contains_raise():
 
     state = _platform_state()
     with pytest.raises(ConfigurationError, match="None"):
-        select(p.Bug).where(p.Bug.c.created > None).compile(state)  # noqa: E711
+        select(p.Bug).where(p.Bug.c.created > None).compile(state)
     with pytest.raises(ConfigurationError, match="None"):
-        select(p.Bug).where(p.Bug.c.created >= None).compile(state)  # noqa: E711
+        select(p.Bug).where(p.Bug.c.created >= None).compile(state)
     with pytest.raises(ConfigurationError, match="None"):
-        select(p.Bug).where(p.Bug.c.created < None).compile(state)  # noqa: E711
+        select(p.Bug).where(p.Bug.c.created < None).compile(state)
     with pytest.raises(ConfigurationError, match="None"):
-        select(p.Bug).where(p.Bug.c.created <= None).compile(state)  # noqa: E711
+        select(p.Bug).where(p.Bug.c.created <= None).compile(state)
     with pytest.raises(ConfigurationError, match="None"):
         select(p.Bug).where(p.Bug.c.summary.contains(None)).compile(state)  # ty: ignore[invalid-argument-type]
 
@@ -273,9 +274,9 @@ def _typed_model():
         summary: str
         duedate: str | None = None
         status_category: str | None = None
-        fix_versions: list[str] = []
-        components: list[str] = []
-        affects_versions: list[str] = []
+        fix_versions: list[str] = Field(default_factory=list)
+        components: list[str] = Field(default_factory=list)
+        affects_versions: list[str] = Field(default_factory=list)
         location: Annotated[tuple[Literal["USA"], Literal["New York"] | None] | None, cascading_cf] = None
         short_note: Annotated[str | None, text_cf] = None
         external_ref: Annotated[str | None, readonly_cf] = None
