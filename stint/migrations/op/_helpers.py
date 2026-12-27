@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from stint.dialects.base import CmpDialect
 from stint.exceptions import ConfigurationError, NotFoundError
 from stint.migrations.context import MigrationContext
 from stint.migrations.exceptions import UnsupportedDowngradeError
@@ -72,7 +73,7 @@ async def _delete_tolerate_404(delete_call: Any) -> None:
         return
 
 
-async def _resume_automation_uuid(dialect: Any, marker: PendingCreate, name: str) -> str | None:
+async def _resume_automation_uuid(dialect: CmpDialect, marker: PendingCreate, name: str) -> str | None:
     """Live rule uuid for a pending create, preferring the minted token."""
     if marker.token:
         getter = getattr(dialect, "get_rule", None)

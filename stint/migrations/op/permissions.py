@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from stint.dialects.base import CmpDialect
 from stint.exceptions import ConfigurationError
 from stint.lockout import (
     DEFAULT_SCHEME_GUARD_PERMISSIONS,
@@ -113,7 +114,7 @@ def _holder_body(holder_type: str, parameter: str) -> dict[str, str]:
 
 
 async def _resolve_permission_holder(
-    dialect: Any,
+    dialect: CmpDialect,
     holder_type: str,
     holder_parameter: str,
     *,
@@ -233,7 +234,7 @@ async def add_permission_grant(
 
 
 async def _permission_grant_is_live(
-    dialect: Any,
+    dialect: CmpDialect,
     *,
     scheme_id: str,
     permission: str,

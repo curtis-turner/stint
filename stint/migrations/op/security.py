@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from stint.dialects.base import CmpDialect
 from stint.exceptions import ConfigurationError, NotFoundError, StintError
 from stint.migrations.context import get_context
 from stint.migrations.exceptions import MigrationError
@@ -217,7 +218,7 @@ async def add_issue_security_level_member(
 
 
 async def _security_member_is_live(
-    dialect: Any,
+    dialect: CmpDialect,
     *,
     scheme_id: str,
     level_id: str,
@@ -419,7 +420,7 @@ def _drop_security_level(mapping: Any, level_alias: str, level_id: str) -> None:
 
 
 async def _resolve_security_member_id(
-    dialect: Any,
+    dialect: CmpDialect,
     *,
     scheme_id: str,
     level_id: str,

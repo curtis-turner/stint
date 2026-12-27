@@ -305,9 +305,6 @@ async def remove_project_role_actor(
     project.role_actors[role_name] = [
         m for m in recorded if not (m.get("type") == actor_type and m.get("parameter") == actor_parameter)
     ]
-    # The account's cached role memberships are now stale (this run's later
-    # guards must see the removal).
-    dialect._role_membership_cache.pop((project.id, await dialect.my_account_id()), None)  # ty: ignore[unresolved-attribute]
     ctx.persist()
 
 

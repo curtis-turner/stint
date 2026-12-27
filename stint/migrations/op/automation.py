@@ -6,6 +6,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from stint.dialects.base import CmpDialect
 from stint.dialects.jira.automation import complete_rule_payload, mint_rule_uuid
 from stint.exceptions import ConfigurationError, NotFoundError
 from stint.migrations.context import get_context
@@ -100,7 +101,7 @@ async def create_automation_rule(
 
 
 async def _automation_create_core(
-    dialect: Any,
+    dialect: CmpDialect,
     state: Any,
     persist: Any,
     *,
@@ -251,7 +252,7 @@ async def update_automation_rule(
 
 
 async def _automation_update_core(
-    dialect: Any,
+    dialect: CmpDialect,
     state: Any,
     persist: Any,
     *,
@@ -317,7 +318,7 @@ async def _automation_update_core(
     return mapping.id
 
 
-async def _automation_actor_id(dialect: Any, actor: str | None) -> str:
+async def _automation_actor_id(dialect: CmpDialect, actor: str | None) -> str:
     """The rule actor's accountId: the declared User, else Jira's
     "Automation for Jira" app account."""
     if actor:
@@ -326,7 +327,7 @@ async def _automation_actor_id(dialect: Any, actor: str | None) -> str:
 
 
 async def _scope_apis_for_keys(
-    dialect: Any,
+    dialect: CmpDialect,
     state: Any,
     persist: Any,
     scope_projects: Iterable[str],
@@ -393,7 +394,7 @@ async def delete_automation_rule(*, alias: str) -> None:
     await _automation_delete_core(ctx.engine.dialect, ctx.state, ctx.persist, alias)
 
 
-async def _automation_delete_core(dialect: Any, state: Any, persist: Any, alias: str) -> None:
+async def _automation_delete_core(dialect: CmpDialect, state: Any, persist: Any, alias: str) -> None:
     """The delete body, context-free: shared with the team-managed apply path."""
     mapping = state.automation_rules.get(alias)
     if mapping is None:
@@ -409,7 +410,7 @@ async def _automation_delete_core(dialect: Any, state: Any, persist: Any, alias:
 
 
 async def _resolve_automation_refs(
-    dialect: Any,
+    dialect: CmpDialect,
     state: Any,
     refs: Iterable[Mapping[str, str]],
     *,

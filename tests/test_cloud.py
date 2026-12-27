@@ -1006,6 +1006,56 @@ async def test_project_role_memberships_include_group_actors():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_role_writes_invalidate_cached_memberships():
+    """Add, remove, and rename drop the membership cache so the next read is live."""
+    roles = respx.get(f"{CLOUD_ROOT}/project/10010/role").mock(
+        return_value=httpx.Response(
+            200,
+            json={"Administrators": f"{CLOUD_ROOT}/project/10010/role/10360"},
+        )
+    )
+    actors = respx.get(f"{CLOUD_ROOT}/project/10010/role/10360").mock(
+        return_value=httpx.Response(200, json={"actors": []})
+    )
+    respx.get(f"{CLOUD_ROOT}/user").mock(
+        return_value=httpx.Response(200, json={"accountId": "acct-svc", "groups": {"size": 0, "items": []}})
+    )
+    respx.post(f"{CLOUD_ROOT}/project/10010/role/10360").mock(return_value=httpx.Response(200, json={}))
+    respx.delete(url__regex=rf"^{CLOUD_ROOT}/project/10010/role/10360").mock(return_value=httpx.Response(204))
+    respx.put(f"{CLOUD_ROOT}/role/10360").mock(return_value=httpx.Response(204))
+    engine = _cloud_engine()
+    async with engine:
+        dialect = engine.dialect
+        assert await dialect.project_role_memberships("10010", "acct-svc") == set()
+        assert roles.call_count == 1
+        actors.mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "actors": [
+                        {
+                            "type": "atlassian-user-role-actor",
+                            "actorUser": {"accountId": "acct-svc"},
+                        }
+                    ]
+                },
+            )
+        )
+        await dialect.add_project_role_actors("10010", role_id="10360", users=["acct-svc"])
+        assert await dialect.project_role_memberships("10010", "acct-svc") == {"Administrators"}
+        actors.mock(return_value=httpx.Response(200, json={"actors": []}))
+        await dialect.remove_project_role_actor("10010", role_id="10360", user="acct-svc")
+        assert await dialect.project_role_memberships("10010", "acct-svc") == set()
+        dialect.invalidate_role_memberships()
+        await dialect.update_project_role("10360", name="Admins", description="")
+        assert dialect._role_membership_cache == {}
+        await dialect.add_project_role_actor("10010", role_name="Administrators", account_id="acct-svc")
+        assert dialect._role_membership_cache == {}
+    assert roles.call_count >= 3
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_add_project_role_actor_resolves_role_by_name():
     """POST /project grants the lead no role; __lead_role__ adds the lead to
     a named role so tenants granting BROWSE_PROJECTS only through roles

@@ -6,6 +6,7 @@ import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from stint.dialects.base import CmpDialect
 from stint.exceptions import ConfigurationError, NotFoundError
 from stint.migrations.context import get_context
 from stint.migrations.exceptions import MigrationError
@@ -48,7 +49,7 @@ def _status_reference(name: str) -> str:
 
 
 async def _resolve_restrict_parameters(
-    dialect: Any,
+    dialect: CmpDialect,
     restrict_to: Iterable[Mapping[str, Any]],
     *,
     op_name: str,
@@ -165,7 +166,7 @@ def _workflow_payload_transitions(
 
 
 async def _resolve_workflow_statuses(
-    dialect: Any,
+    dialect: CmpDialect,
     ctx: Any,
     statuses: Iterable[Mapping[str, Any]],
     *,

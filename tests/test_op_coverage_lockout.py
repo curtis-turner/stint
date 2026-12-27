@@ -63,7 +63,6 @@ async def test_role_removal_skips_guard_when_scheme_unbound_or_lockout_allowed()
     dialect.get_project_permission_scheme_id = AsyncMock(return_value=None)
     dialect.resolve_project_role_id = AsyncMock(return_value="10")
     dialect.remove_project_role_actor = AsyncMock()
-    dialect._role_membership_cache = {}
     try:
         await _guard_role_removal(
             dialect,

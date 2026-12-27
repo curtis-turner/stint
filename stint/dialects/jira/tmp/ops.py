@@ -24,9 +24,10 @@ import dataclasses
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from stint.autogen.desired import DesiredAutomationRule
+from stint.dialects.base import CmpDialect
 from stint.dialects.jira.tmp.desired import TmpDesired, TmpDesiredField, TmpDesiredWorkType
 from stint.dialects.jira.tmp.dialect import TmpDialect
 from stint.dialects.jira.tmp.models import (
@@ -432,7 +433,7 @@ async def tmp_upsert_automation_rule(
     )
     if change.action == "create":
         await _automation_create_core(
-            ctx.dialect, ctx.file_state, ctx.persist, allow_lockout=ctx.allow_lockout, **kwargs
+            cast(CmpDialect, ctx.dialect), ctx.file_state, ctx.persist, allow_lockout=ctx.allow_lockout, **kwargs
         )
         return
     if change.action == "adopt":
@@ -441,7 +442,7 @@ async def tmp_upsert_automation_rule(
             # Adopted plans are advisory (the reflect snapshot could have
             # aged a few seconds); a create resolves it just as well.
             await _automation_create_core(
-                ctx.dialect, ctx.file_state, ctx.persist, allow_lockout=ctx.allow_lockout, **kwargs
+                cast(CmpDialect, ctx.dialect), ctx.file_state, ctx.persist, allow_lockout=ctx.allow_lockout, **kwargs
             )
             return
         ctx.file_state.automation_rules[change.alias] = AutomationRuleMapping(
@@ -454,12 +455,18 @@ async def tmp_upsert_automation_rule(
         # scope still pins it to the bound project, like the CMP adopt.
         if want.scope_projects:
             apis = await _scope_apis_for_keys(
-                ctx.dialect, ctx.file_state, ctx.persist, want.scope_projects, op_name="adopt_automation_rule"
+                cast(CmpDialect, ctx.dialect),
+                ctx.file_state,
+                ctx.persist,
+                want.scope_projects,
+                op_name="adopt_automation_rule",
             )
             await ctx.dialect.set_rule_scope(live_uuid, apis)
         return
     # action == "update": the recorded uuid gets the full declared payload.
-    await _automation_update_core(ctx.dialect, ctx.file_state, ctx.persist, allow_lockout=ctx.allow_lockout, **kwargs)
+    await _automation_update_core(
+        cast(CmpDialect, ctx.dialect), ctx.file_state, ctx.persist, allow_lockout=ctx.allow_lockout, **kwargs
+    )
 
 
 async def tmp_delete_automation_rule(ctx: TmpApplyContext, alias: str) -> None:
@@ -469,4 +476,4 @@ async def tmp_delete_automation_rule(ctx: TmpApplyContext, alias: str) -> None:
             "automation rules need the shared state file on TmpApplyContext (file_state); "
             "their alias->uuid mappings live there, not in tmp_projects."
         )
-    await _automation_delete_core(ctx.dialect, ctx.file_state, ctx.persist, alias)
+    await _automation_delete_core(cast(CmpDialect, ctx.dialect), ctx.file_state, ctx.persist, alias)
