@@ -91,6 +91,9 @@ class JiraCloudDialect(
         self._user_groups_cache: dict[str, frozenset[str]] = {}
         self._role_membership_cache: dict[tuple[str, str], set[str]] = {}
         self._global_roles_cache: dict[str, str] | None = None
+        self._global_roles_folded: dict[str, str] | None = None
+        self._project_roles_cache: dict[str, dict[str, str]] = {}
+        self._project_roles_folded: dict[str, dict[str, str]] = {}
         # Automation rule-management client state (mixin attributes).
         self._cloud_id_cache: str | None = None
         self._automation_actor_cache: str | None = None

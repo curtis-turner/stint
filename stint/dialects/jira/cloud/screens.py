@@ -9,6 +9,7 @@ from typing import Any
 from stint.dialects.jira import common
 from stint.dialects.jira.cloud._base import CloudDialectBase
 from stint.dialects.jira.cloud._helpers import (
+    _body,
     _expect_id,
     _transport_body,
 )
@@ -143,11 +144,7 @@ class ScreensMixin(CloudDialectBase):
         name: str | None = None,
         description: str | None = None,
     ) -> None:
-        body: dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if description is not None:
-            body["description"] = description
+        body = _body(name=name, description=description)
         if not body:
             return
         await self.client.put_json(f"{self.api_root}/screens/{screen_id}", json=body)
@@ -209,13 +206,7 @@ class ScreensMixin(CloudDialectBase):
         description: str | None = None,
         screens: dict[str, str] | None = None,
     ) -> None:
-        body: dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if description is not None:
-            body["description"] = description
-        if screens is not None:
-            body["screens"] = screens
+        body = _body(name=name, description=description, screens=screens)
         if not body:
             return
         await self.client.put_json(
@@ -256,11 +247,7 @@ class ScreensMixin(CloudDialectBase):
         name: str | None = None,
         description: str | None = None,
     ) -> None:
-        body: dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if description is not None:
-            body["description"] = description
+        body = _body(name=name, description=description)
         if not body:
             return
         await self.client.put_json(

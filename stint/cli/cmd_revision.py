@@ -24,6 +24,7 @@ from stint.cli.env_config import (
     resolve_connection,
 )
 from stint.holders import HolderKind, holder_kind_key, is_holder_kind
+from stint.lockout import AccountFacts
 from stint.migrations.exceptions import MigrationGraphError
 from stint.migrations.loader import load_migrations
 
@@ -411,8 +412,9 @@ async def _enforce_lockout_guard(
     auth_obj = _build_auth(auth, token_env, user_env)
     engine = create_engine(url, auth=auth_obj, dialect=dialect, verify_ssl=not no_verify_ssl)
     try:
-        account_id = await engine.dialect.my_account_id()
-        account_groups = await engine.dialect.user_groups(account_id)
+        facts = await AccountFacts.load(engine.dialect)
+        account_id = facts.account_id
+        account_groups = facts.groups
     finally:
         await engine.close()
 

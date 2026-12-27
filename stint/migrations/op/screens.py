@@ -9,7 +9,7 @@ from stint.fields import jira_system_field_wire_id
 from stint.migrations.context import get_context
 from stint.migrations.op._helpers import (
     _clear_pending,
-    _delete_tolerate_404,
+    _delete_tracked,
     _existing_id_or_none,
     _require_alias,
     _require_existing,
@@ -51,12 +51,12 @@ async def create_screen(*, alias: str, name: str, description: str = "") -> str:
 async def delete_screen(*, alias: str) -> None:
     """Idempotent: no-op when alias is absent from state."""
     ctx = get_context()
-    mapping = ctx.state.screens.get(alias)
-    if mapping is None:
-        return
-    await _delete_tolerate_404(ctx.engine.dialect.delete_screen(mapping.id))
-    del ctx.state.screens[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.screens,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_screen(mapping.id),
+    )
 
 
 async def update_screen(
@@ -166,12 +166,12 @@ async def create_screen_scheme(
 async def delete_screen_scheme(*, alias: str) -> None:
     """Idempotent: no-op when alias is absent from state."""
     ctx = get_context()
-    mapping = ctx.state.screen_schemes.get(alias)
-    if mapping is None:
-        return
-    await _delete_tolerate_404(ctx.engine.dialect.delete_screen_scheme(mapping.id))
-    del ctx.state.screen_schemes[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.screen_schemes,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_screen_scheme(mapping.id),
+    )
 
 
 async def update_screen_scheme(
@@ -249,12 +249,12 @@ async def create_issuetype_screen_scheme(
 async def delete_issuetype_screen_scheme(*, alias: str) -> None:
     """Idempotent: no-op when alias is absent from state."""
     ctx = get_context()
-    mapping = ctx.state.issuetype_screen_schemes.get(alias)
-    if mapping is None:
-        return
-    await _delete_tolerate_404(ctx.engine.dialect.delete_issuetype_screen_scheme(mapping.id))
-    del ctx.state.issuetype_screen_schemes[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.issuetype_screen_schemes,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_issuetype_screen_scheme(mapping.id),
+    )
 
 
 async def update_issuetype_screen_scheme(

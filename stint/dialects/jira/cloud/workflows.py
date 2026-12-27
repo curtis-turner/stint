@@ -7,6 +7,7 @@ from typing import Any
 from stint.dialects.jira import common
 from stint.dialects.jira.cloud._base import CloudDialectBase
 from stint.dialects.jira.cloud._helpers import (
+    _body,
     _expect_id,
 )
 from stint.exceptions import (
@@ -204,12 +205,7 @@ class WorkflowsMixin(CloudDialectBase):
         The restrict-issue-transition rule's ``roleIds`` parameter carries
         role *ids* while declarations name roles."""
         try:
-            out: dict[str, str] = {}
-            async for entry in common.paginate(self.client, f"{self.api_root}/role"):
-                name, role_id = common.parse_global_role(entry)
-                if name and role_id:
-                    out[name] = role_id
-            return out
+            return dict(await self._load_global_roles())
         except NotFoundError:
             return {}
 
@@ -275,15 +271,12 @@ class WorkflowsMixin(CloudDialectBase):
         apply immediately, and scheme *rebinds* on live projects go through
         ``switch_project_workflow_scheme`` instead.
         """
-        body: dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if description is not None:
-            body["description"] = description
-        if default_workflow is not None:
-            body["defaultWorkflow"] = default_workflow
-        if issue_type_mappings is not None:
-            body["issueTypeMappings"] = issue_type_mappings
+        body = _body(
+            name=name,
+            description=description,
+            defaultWorkflow=default_workflow,
+            issueTypeMappings=issue_type_mappings,
+        )
         if not body:
             return
         await self.client.put_json(f"{self.api_root}/workflowscheme/{scheme_id}", json=body)

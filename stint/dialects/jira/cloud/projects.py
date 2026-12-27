@@ -11,6 +11,7 @@ from stint.dialects.jira.cloud._base import CloudDialectBase
 from stint.dialects.jira.cloud._helpers import (
     _anonymous_credentials_problem,
     _as_api_int,
+    _body,
     _expect_id,
     _transport_body,
 )
@@ -21,6 +22,7 @@ from stint.exceptions import (
     PermissionError,
     ReflectionError,
 )
+from stint.roles import casefold_role_index
 from stint.state.snapshot import (
     IssueTypeSchemeSnapshot,
     IssueTypeSnapshot,
@@ -115,24 +117,29 @@ class ProjectsMixin(CloudDialectBase):
         """
         if not project_ids:
             return {}
-        if not await self._field_config_api_is_v2():
+
+        async def v1() -> dict[str, str]:
             return await self._reflect_project_scheme_bindings(
                 f"{self.api_root}/fieldconfigurationscheme/project",
                 project_ids=project_ids,
                 scheme_key="fieldConfigurationScheme",
             )
-        out: dict[str, str] = {}
-        for chunk in self._chunked_ids(project_ids, self.PROJECT_FILTER_BATCH_SIZE):
-            async for entry in common.paginate(
-                self.client,
-                f"{self.api_root}/{self.FIELD_SCHEMES_SEGMENT}/projects",
-                extra_params={"projectId": [_as_api_int(pid) for pid in chunk]},
-            ):
-                project_id = entry.get("projectId")
-                scheme_id = entry.get("schemeId")
-                if project_id is not None and scheme_id is not None:
-                    out[str(project_id)] = str(scheme_id)
-        return out
+
+        async def v2() -> dict[str, str]:
+            out: dict[str, str] = {}
+            for chunk in self._chunked_ids(project_ids, self.PROJECT_FILTER_BATCH_SIZE):
+                async for entry in common.paginate(
+                    self.client,
+                    f"{self.api_root}/{self.FIELD_SCHEMES_SEGMENT}/projects",
+                    extra_params={"projectId": [_as_api_int(pid) for pid in chunk]},
+                ):
+                    project_id = entry.get("projectId")
+                    scheme_id = entry.get("schemeId")
+                    if project_id is not None and scheme_id is not None:
+                        out[str(project_id)] = str(scheme_id)
+            return out
+
+        return await self._v1_or_v2(v1, v2)
 
     async def _reflect_project_scheme_bindings(
         self,
@@ -194,18 +201,15 @@ class ProjectsMixin(CloudDialectBase):
         meanings of "role" here: this maps the *tenant's* project roles into
         one project, so role sets can differ per project.
         """
-        roles = await self.client.get_json(f"{self.api_root}/project/{project_id}/role")
-        if not isinstance(roles, dict):
-            raise ReflectionError(
-                f"GET {self.api_root}/project/{project_id}/role did not return "
-                f"a role-name → URL mapping (got {type(roles).__name__})."
-            )
+        roles = await self.get_project_roles(project_id)
         # One GET per role; they are independent so they fan out (a
         # project with a dozen roles costs one round trip instead of
         # a dozen serial ones).
-        role_ids = [str(url).rstrip("/").rsplit("/", 1)[-1] for url in roles.values()]
         payloads = await asyncio.gather(
-            *(self.client.get_json(f"{self.api_root}/project/{project_id}/role/{role_id}") for role_id in role_ids)
+            *(
+                self.client.get_json(f"{self.api_root}/project/{project_id}/role/{role_id}")
+                for role_id in roles.values()
+            )
         )
         result: dict[str, tuple[RoleActorSnapshot, ...]] = {}
         for (role_name, _), payload in zip(roles.items(), payloads, strict=True):
@@ -310,13 +314,7 @@ class ProjectsMixin(CloudDialectBase):
         description: str | None = None,
         default_issuetype_id: str | None = None,
     ) -> None:
-        body: dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if description is not None:
-            body["description"] = description
-        if default_issuetype_id is not None:
-            body["defaultIssueTypeId"] = default_issuetype_id
+        body = _body(name=name, description=description, defaultIssueTypeId=default_issuetype_id)
         if not body:
             return
         await self.client.put_json(
@@ -477,11 +475,7 @@ class ProjectsMixin(CloudDialectBase):
         name: str | None = None,
         description: str | None = None,
     ) -> None:
-        body: dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if description is not None:
-            body["description"] = description
+        body = _body(name=name, description=description)
         if not body:
             return
         await self.client.put_json(
@@ -643,16 +637,17 @@ class ProjectsMixin(CloudDialectBase):
 
     async def resolve_project_role_id(self, project_id: str, role_name: str) -> str:
         """Resolve a project role by name to its id within a project."""
-        roles = await self.client.get_json(f"{self.api_root}/project/{project_id}/role")
-        if not isinstance(roles, dict):
+        try:
+            roles = await self.get_project_roles(project_id)
+        except ReflectionError as exc:
             raise ConfigurationError(
-                f"GET /project/{project_id}/role did not return a role-name → URL mapping (got {type(roles).__name__})."
-            )
-        for name, url in roles.items():
-            if str(name).casefold() == role_name.casefold():
-                return str(url).rstrip("/").rsplit("/", 1)[-1]
+                f"GET /project/{project_id}/role did not return a role-name → URL mapping ({exc})."
+            ) from exc
+        found = self._project_roles_folded.get(project_id, {}).get(role_name.casefold())
+        if found:
+            return found
         raise ConfigurationError(
-            f"Project {project_id} has no project role named {role_name!r}. Existing roles: {sorted(map(str, roles))}."
+            f"Project {project_id} has no project role named {role_name!r}. Existing roles: {sorted(roles)}."
         )
 
     async def add_project_role_actors(
@@ -721,13 +716,19 @@ class ProjectsMixin(CloudDialectBase):
 
     async def get_project_roles(self, project_id: str) -> dict[str, str]:
         """Role name → role id for one project (the /role URL map, resolved)."""
+        cached = self._project_roles_cache.get(project_id)
+        if cached is not None:
+            return cached
         roles = await self.client.get_json(f"{self.api_root}/project/{project_id}/role")
         if not isinstance(roles, dict):
             raise ReflectionError(
                 f"GET {self.api_root}/project/{project_id}/role did not "
                 f"return a role-name → URL mapping (got {type(roles).__name__})."
             )
-        return {str(name): str(url).rstrip("/").rsplit("/", 1)[-1] for name, url in roles.items()}
+        parsed = {str(name): str(url).rstrip("/").rsplit("/", 1)[-1] for name, url in roles.items()}
+        self._project_roles_cache[project_id] = parsed
+        self._project_roles_folded[project_id] = casefold_role_index(parsed)
+        return parsed
 
     async def create_project_role(self, *, name: str, description: str = "") -> str:
         """Create a project role with no default actors.
@@ -740,7 +741,7 @@ class ProjectsMixin(CloudDialectBase):
             f"{self.api_root}/role",
             json={"name": name, "description": description},
         )
-        self._global_roles_cache = None
+        self._clear_role_caches()
         return _expect_id(result, f"POST {self.api_root}/role")
 
     async def update_project_role(self, role_id: str, *, name: str, description: str) -> None:
@@ -750,8 +751,7 @@ class ProjectsMixin(CloudDialectBase):
             json={"name": name, "description": description},
         )
         # Cached role names and memberships still carry the old name.
-        self._global_roles_cache = None
-        self.invalidate_role_memberships()
+        self._clear_role_caches()
 
     async def get_project_role(self, role_id: str) -> tuple[str, str]:
         """``(name, description)`` for one role. Used to fill a partial update."""
@@ -764,6 +764,14 @@ class ProjectsMixin(CloudDialectBase):
         """Resolve a project role name to its id via the global ``GET /role``
         listing (cached). Role ids are tenant-global, so a permission-scheme
         grant can resolve its holder before any project exists."""
+        roles = await self._load_global_roles()
+        found = (self._global_roles_folded or {}).get(name.casefold())
+        if found:
+            return found
+        raise ConfigurationError(f"No project role named {name!r} exists in Jira. Known roles: {sorted(roles)}.")
+
+    async def _load_global_roles(self) -> dict[str, str]:
+        """Global role name → id, cached with a casefolded index."""
         if self._global_roles_cache is None:
             roles: dict[str, str] = {}
             async for entry in common.paginate(self.client, f"{self.api_root}/role"):
@@ -771,13 +779,15 @@ class ProjectsMixin(CloudDialectBase):
                 if role_name and role_id:
                     roles[role_name] = role_id
             self._global_roles_cache = roles
-        folded = name.casefold()
-        for role_name, role_id in self._global_roles_cache.items():
-            if role_name.casefold() == folded:
-                return role_id
-        raise ConfigurationError(
-            f"No project role named {name!r} exists in Jira. Known roles: {sorted(self._global_roles_cache)}."
-        )
+            self._global_roles_folded = casefold_role_index(roles)
+        return self._global_roles_cache
+
+    def _clear_role_caches(self) -> None:
+        self._global_roles_cache = None
+        self._global_roles_folded = None
+        self._project_roles_cache.clear()
+        self._project_roles_folded.clear()
+        self.invalidate_role_memberships()
 
     async def get_project_lead_account_id(self, project_id: str) -> str | None:
         """The project lead's accountId (``GET /project/{id}``), or None when
@@ -821,6 +831,8 @@ class ProjectsMixin(CloudDialectBase):
     def invalidate_role_memberships(self) -> None:
         """Drop cached project-role memberships after a role write."""
         self._role_membership_cache.clear()
+        self._project_roles_cache.clear()
+        self._project_roles_folded.clear()
 
     async def my_account_id(self) -> str:
         """The accountId stint authenticates as (``GET /myself``). Cached."""
@@ -919,13 +931,7 @@ class ProjectsMixin(CloudDialectBase):
         lead: str | None = None,
         description: str | None = None,
     ) -> None:
-        body: dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if lead is not None:
-            body["leadAccountId"] = lead
-        if description is not None:
-            body["description"] = description
+        body = _body(name=name, leadAccountId=lead, description=description)
         if not body:
             return
         await self.client.put_json(

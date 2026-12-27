@@ -84,6 +84,11 @@ def _expect_id(result: Any, where: str) -> str:
     return str(result["id"])
 
 
+def _body(**fields: Any) -> dict[str, Any]:
+    """JSON object of ``fields``, dropping keys whose value is ``None``."""
+    return {key: value for key, value in fields.items() if value is not None}
+
+
 def _transport_body(exc: _BodyError) -> str:
     """The full error body when available, else the exception message.
 
@@ -266,6 +271,7 @@ __all__ = [
     "_anonymous_credentials_problem",
     "_unassociated_fields_as_hidden",
     "_expect_id",
+    "_body",
     "_BodyError",
     "_transport_body",
     "_failed_field_rows",

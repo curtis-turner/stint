@@ -8,13 +8,14 @@ from typing import Any
 
 from stint.dialects.base import CmpDialect
 from stint.dialects.jira.automation import complete_rule_payload, mint_rule_uuid
-from stint.exceptions import ConfigurationError, NotFoundError
+from stint.exceptions import ConfigurationError
 from stint.migrations.context import get_context
 from stint.migrations.op._guards import (
     _guard_allowed_writer_check,
 )
 from stint.migrations.op._helpers import (
     _clear_pending,
+    _delete_tracked,
     _existing_id_or_none,
     _pending_marker,
     _require_alias,
@@ -396,17 +397,13 @@ async def delete_automation_rule(*, alias: str) -> None:
 
 async def _automation_delete_core(dialect: CmpDialect, state: Any, persist: Any, alias: str) -> None:
     """The delete body, context-free: shared with the team-managed apply path."""
-    mapping = state.automation_rules.get(alias)
-    if mapping is None:
-        return
-    await dialect.probe_rule_management()
-    try:
+
+    async def _disable_and_delete(mapping: Any) -> None:
+        await dialect.probe_rule_management()
         await dialect.set_rule_state(mapping.id, enabled=False)
         await dialect.delete_rule(mapping.id)
-    except NotFoundError:
-        pass
-    del state.automation_rules[alias]
-    persist()
+
+    await _delete_tracked(state.automation_rules, alias, persist, _disable_and_delete)
 
 
 async def _resolve_automation_refs(
