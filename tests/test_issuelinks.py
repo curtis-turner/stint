@@ -11,7 +11,7 @@ import respx
 
 from stint import AsyncSession, PATAuth, StateFile, create_engine
 from stint.engine import Engine
-from stint.exceptions import ConfigurationError, TransportError
+from stint.exceptions import BadRequestError, ConfigurationError
 from stint.state.file import (
     ProjectMapping,
     SimpleMapping,
@@ -153,7 +153,7 @@ async def test_link_surfaces_other_400s():
         return_value=httpx.Response(400, json={"errors": {"issueLinks": "Link type 'Blocks' is missing."}})
     )
     async with AsyncSession(_cloud_engine(), _state()) as session:
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await session.link("PLAT-1", "PLAT-2", link_type="Blocks")
 
 

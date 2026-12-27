@@ -28,6 +28,7 @@ from stint.dialects.jira.cloud import (
 )
 from stint.exceptions import (
     AuthenticationError,
+    BadRequestError,
     ConfigurationError,
     PermissionError,
     ReflectionError,
@@ -882,7 +883,7 @@ def test_module_helpers_cover_error_classifiers():
     assert _field_scheme_required({"workTypeParameters": [None, {"isRequired": True}]}) is True
     assert _field_scheme_required({}) is False
 
-    exc = TransportError("msg", status_code=400, body='{"errorMessages":["x"]}')
+    exc = BadRequestError("msg", status_code=400, body='{"errorMessages":["x"]}')
     assert _transport_body(exc).startswith("{")
     exc2 = TransportError("only-message", status_code=400, body=None)
     assert _transport_body(exc2) == "only-message"

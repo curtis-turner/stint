@@ -12,7 +12,7 @@ import respx
 from stint.client.auth import APITokenAuth
 from stint.client.http import JiraHTTPClient
 from stint.dialects.jira.cloud import JiraCloudDialect
-from stint.exceptions import ConfigurationError, ReflectionError, TransportError
+from stint.exceptions import BadRequestError, ConfigurationError, ConflictError, ReflectionError, TransportError
 from stint.state.snapshot import FieldConfigurationItemSnapshot
 
 BASE = "https://acme.atlassian.net"
@@ -187,7 +187,7 @@ async def test_classic_field_config_writes_and_retired_retries():
         respx.put(f"{ROOT}/fieldconfigurationscheme/1").mock(
             return_value=httpx.Response(400, json={"errorMessages": ["other"]})
         )
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect.update_field_configuration_scheme("1", name="N")
         respx.put(f"{ROOT}/fieldconfigurationscheme/1").mock(return_value=httpx.Response(204))
 
@@ -232,14 +232,14 @@ async def test_classic_field_config_writes_and_retired_retries():
         respx.put(f"{ROOT}/fieldconfigurationscheme/1/mapping").mock(
             return_value=httpx.Response(400, json={"errorMessages": ["other"]})
         )
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect.set_field_configuration_scheme_mappings("1", mappings=[])
 
         dialect._field_config_api_cache = "v1"
         respx.put(f"{ROOT}/fieldconfigurationscheme/project").mock(
             return_value=httpx.Response(400, json={"errorMessages": ["other"]})
         )
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect.set_project_field_configuration_scheme(project_id="1", scheme_id="2")
 
         dialect._field_config_api_cache = "v1"
@@ -347,37 +347,37 @@ async def test_v2_field_scheme_writes_batches_and_tolerances():
             return_value=httpx.Response(400, text="Field created cannot have required changed")
         )
         # unparseable: the text has no `{`, so _failed_field_rows is None and the 400 re-raises
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect._put_field_scheme_parameters({"summary": [{}]})
 
         tolerable_blob = 'prefix {"results": [{"success": false, "error": "cannot have description changed"}]}'
         respx.put(f"{SCHEMES}/fields/parameters").mock(return_value=httpx.Response(400, text=tolerable_blob))
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect._put_field_scheme_parameters({"summary": [{}]})
 
         unrecognized = json.dumps({"results": [{"fieldId": "summary", "success": False, "error": "nope"}]})
         respx.put(f"{SCHEMES}/fields/parameters").mock(return_value=httpx.Response(400, text=unrecognized))
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect._put_field_scheme_parameters({"summary": [{}]})
 
         other_field = json.dumps(
             {"results": [{"fieldId": "ghost", "success": False, "error": "cannot have required changed"}]}
         )
         respx.put(f"{SCHEMES}/fields/parameters").mock(return_value=httpx.Response(400, text=other_field))
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect._put_field_scheme_parameters({"summary": [{}]})
 
         respx.put(f"{SCHEMES}/fields").mock(return_value=httpx.Response(500, json={}))
         with pytest.raises(TransportError):
             await dialect._put_field_scheme_associations({"summary": [{}]})
         respx.put(f"{SCHEMES}/fields").mock(return_value=httpx.Response(400, text="plain"))
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect._put_field_scheme_associations({"summary": [{}]})
         missing = json.dumps(
             {"results": [{"fieldId": "ghost", "success": False, "error": "Field ghost doesn't exist"}]}
         )
         respx.put(f"{SCHEMES}/fields").mock(return_value=httpx.Response(400, text=missing))
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect._put_field_scheme_associations({"summary": [{}]})
         drop_all = json.dumps(
             {"results": [{"fieldId": "summary", "success": False, "error": "Field summary doesn't exist"}]}
@@ -537,7 +537,7 @@ async def test_project_role_issuetype_and_permission_writes():
         )
         await dialect.add_project_role_actor("10", role_name="Developers", account_id="acc")
         respx.post(f"{ROOT}/project/10/role/5").mock(return_value=httpx.Response(400, json={"errorMessages": ["nope"]}))
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect.add_project_role_actor("10", role_name="Developers", account_id="acc")
 
         await dialect.add_project_role_actors("10", role_id="5")
@@ -547,7 +547,7 @@ async def test_project_role_issuetype_and_permission_writes():
         await dialect.add_project_role_actors("10", role_id="5", groups=["devs"])
         await dialect.add_project_role_actors("10", role_id="5", users=["acc"])
         respx.post(f"{ROOT}/project/10/role/5").mock(return_value=httpx.Response(400, json={"errorMessages": ["nope"]}))
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect.add_project_role_actors("10", role_id="5", users=["acc"])
 
         await dialect.remove_project_role_actor("10", role_id="5")
@@ -556,15 +556,15 @@ async def test_project_role_issuetype_and_permission_writes():
         await dialect.remove_project_role_actor("10", role_id="5", user="acc")
 
         respx.post(f"{ROOT}/role").mock(return_value=httpx.Response(409, json={"errorMessages": ["exists"]}))
-        with pytest.raises(TransportError):
+        with pytest.raises(ConflictError):
             await dialect.create_project_role(name="QA")
         respx.post(f"{ROOT}/role").mock(
             return_value=httpx.Response(400, json={"errorMessages": ["Name already exists"]})
         )
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect.create_project_role(name="QA")
         respx.post(f"{ROOT}/role").mock(return_value=httpx.Response(400, json={"errorMessages": ["invalid"]}))
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect.create_project_role(name="QA")
         respx.post(f"{ROOT}/role").mock(return_value=httpx.Response(200, json={"id": "9"}))
         assert await dialect.create_project_role(name="New", description="d") == "9"
@@ -618,7 +618,7 @@ async def test_security_permission_and_workflow_writes():
         respx.put(f"{ROOT}/issuesecurityschemes/1/level/2/member").mock(
             return_value=httpx.Response(400, json={"errorMessages": ["nope"]})
         )
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect.add_issue_security_level_member(
                 scheme_id="1", level_id="2", member_type="user", member_id_or_name="acc"
             )
@@ -669,7 +669,7 @@ async def test_security_permission_and_workflow_writes():
         respx.post(f"{ROOT}/permissionscheme/4/permission").mock(
             return_value=httpx.Response(400, json={"errorMessages": ["nope"]})
         )
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await dialect.add_permission_grant("4", permission="BROWSE", holder_type="anyone")
         respx.post(f"{ROOT}/permissionscheme/4/permission").mock(return_value=httpx.Response(200, json={"id": 11}))
         assert await dialect.add_permission_grant("4", permission="BROWSE", holder_type="anyone") == "11"
@@ -791,7 +791,7 @@ async def test_security_permission_and_workflow_writes():
 async def test_retry_v2_helper_and_create_fc_retired_success():
     dialect = _dialect(api="v1")
     try:
-        retired = TransportError("x", status_code=400, body=RETIRED)
+        retired = BadRequestError("x", status_code=400, body=RETIRED)
         respx.get(SCHEMES).mock(return_value=httpx.Response(200, json=_paginated([])))
 
         async def _v2() -> str:

@@ -40,11 +40,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar, cast
 
 from stint.exceptions import (
+    BadRequestError,
     ConfigurationError,
     NotFoundError,
     PartialCommitError,
     TransitionError,
-    TransportError,
 )
 from stint.fields import MultiUserField, UserField
 from stint.query import adf
@@ -667,11 +667,11 @@ class AsyncSession:
                 outward_key=source_key,
                 inward_key=target_key,
             )
-        except TransportError as exc:
+        except BadRequestError as exc:
             # Lost the race with another writer: Jira 400s a duplicate pair.
             # "already ..." in the body is the same state we pre-checked, so
             # treat it as done (same tolerance as add_project_role_actor).
-            if exc.status_code == 400 and "already" in (exc.body or "").lower():
+            if "already" in (exc.body or "").lower():
                 return
             raise
 

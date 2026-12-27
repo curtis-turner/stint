@@ -60,6 +60,45 @@ class NotFoundError(StintError):
     """404 from the backend."""
 
 
+class BadRequestError(StintError):
+    """400 from the backend.
+
+    ``status_code`` is always 400. ``body`` is the full response body
+    (untruncated) so dialect helpers can classify per-field Jira errors
+    from the JSON body.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 400,
+        body: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.body = body
+
+
+class ConflictError(StintError):
+    """409 from the backend.
+
+    ``status_code`` is always 409. ``body`` is the full response body
+    (untruncated).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 409,
+        body: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.body = body
+
+
 # ── State / reflection ────────────────────────────────────────────────
 class StateFileError(StintError):
     """Base for state-file problems."""

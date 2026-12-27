@@ -15,11 +15,11 @@ from stint.dialects.jira.cloud._helpers import (
     _transport_body,
 )
 from stint.exceptions import (
+    BadRequestError,
     ConfigurationError,
     NotFoundError,
     PermissionError,
     ReflectionError,
-    TransportError,
 )
 from stint.state.snapshot import (
     IssueTypeSchemeSnapshot,
@@ -340,7 +340,7 @@ class ProjectsMixin(CloudDialectBase):
           - ``DELETE /issuetypescheme/{id}/issuetype/{issueTypeId}`` removes
             each surplus member. Jira 400s removals it cannot do (member in
             use by issues, last standard member, members of the global
-            default scheme); that surfaces as a TransportError rather than
+            default scheme); that surfaces as a BadRequestError rather than
             being swallowed.
           - ``PUT /issuetypescheme/{id}/issuetype/move`` fixes the ordering.
         """
@@ -634,8 +634,8 @@ class ProjectsMixin(CloudDialectBase):
                 f"{self.api_root}/project/{project_id}/role/{role_id}",
                 json={"user": [account_id]},
             )
-        except TransportError as exc:
-            if exc.status_code == 400 and "already" in _transport_body(exc).lower():
+        except BadRequestError as exc:
+            if "already" in _transport_body(exc).lower():
                 self.invalidate_role_memberships()
                 return
             raise
@@ -681,8 +681,8 @@ class ProjectsMixin(CloudDialectBase):
                 f"{self.api_root}/project/{project_id}/role/{role_id}",
                 json=body,
             )
-        except TransportError as exc:
-            if exc.status_code == 400 and "already" in _transport_body(exc).lower():
+        except BadRequestError as exc:
+            if "already" in _transport_body(exc).lower():
                 self.invalidate_role_memberships()
                 return
             raise

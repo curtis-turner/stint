@@ -497,6 +497,10 @@ async def test_user_project_permissions_shapes_and_errors():
     dialect = _dialect()
     respx.post(f"{ROOT}/permissions/check").mock(return_value=httpx.Response(403, json={}))
     assert await dialect.user_project_permissions("acc", "10000", ["EDIT_ISSUES"]) is None
+    respx.post(f"{ROOT}/permissions/check").mock(return_value=httpx.Response(400, json={}))
+    assert await dialect.user_project_permissions("acc", "10000", ["EDIT_ISSUES"]) is None
+    respx.post(f"{ROOT}/permissions/check").mock(return_value=httpx.Response(409, json={}))
+    assert await dialect.user_project_permissions("acc", "10000", ["EDIT_ISSUES"]) is None
     respx.post(f"{ROOT}/permissions/check").mock(
         return_value=httpx.Response(
             200,
@@ -520,6 +524,12 @@ async def test_reflect_automation_rules_degrades_and_keeps_unreadable_bodies():
     dialect._cloud_id_cache = "cid"
     summary = "https://api.atlassian.com/automation/public/jira/cid/rest/v1/rule/summary"
     respx.get(summary).mock(return_value=httpx.Response(403, json={}))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert await dialect.reflect_automation_rules() == {}
+    assert caught
+
+    respx.get(summary).mock(return_value=httpx.Response(400, json={}))
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         assert await dialect.reflect_automation_rules() == {}

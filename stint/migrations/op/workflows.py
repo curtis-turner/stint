@@ -336,7 +336,7 @@ async def create_workflow(
     aggregate ``system:restrict-issue-transition`` rule at apply time.
 
     Synchronous: a 409 means another workflow-config task is running
-    (surfaced as TransportError)."""
+    (surfaced as ConflictError)."""
     ctx = get_context()
     _require_alias(alias, "create_workflow")
     existing = _existing_id_or_none(ctx.state.workflows, alias)

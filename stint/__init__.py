@@ -21,7 +21,9 @@ from stint.client.auth import APITokenAuth, BasicAuth, PATAuth
 from stint.engine import Engine, TmpEngine, create_engine, create_tmp_engine
 from stint.exceptions import (
     AuthenticationError,
+    BadRequestError,
     ConfigurationError,
+    ConflictError,
     ControlFieldViolationError,
     NotFoundError,
     PartialCommitError,
@@ -98,11 +100,13 @@ __all__ = [
     "AuthenticationError",
     "AutomationRule",
     "AutomationRuleScheme",
+    "BadRequestError",
     "BasicAuth",
     "CascadingSelectField",
     "CheckboxesField",
     "CommitResult",
     "ConfigurationError",
+    "ConflictError",
     "ControlFieldAuditReport",
     "ControlFieldGuard",
     "ControlFieldViolationError",
