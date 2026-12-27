@@ -1307,7 +1307,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "pytest", specifier = ">=9.0.3" },
-    { name = "pytest-asyncio", specifier = ">=0.21" },
+    { name = "pytest-asyncio", specifier = ">=0.24" },
     { name = "pytest-cov", specifier = ">=4.0" },
     { name = "pytest-httpx2", specifier = ">=1.0" },
     { name = "respx", specifier = ">=0.23.1" },

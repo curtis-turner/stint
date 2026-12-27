@@ -64,6 +64,8 @@ select = ["B", "E", "F", "I", "N", "W", "UP"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = ["--strict-config", "--strict-markers"]
 
 [tool.coverage.run]
 branch = true
@@ -77,7 +79,7 @@ skip_covered = true
 [dependency-groups]
 dev = [
   "pytest>=9.0.3",
-  "pytest-asyncio>=0.21",
+  "pytest-asyncio>=0.24",
   "pytest-cov>=4.0",
   # Older respx lacks the mocker-registry shape the pytest-httpx2 bridge
   # relies on (verified: 0.21.1 fails 236 tests under the bridge; 0.23.1

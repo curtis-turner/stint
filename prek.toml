@@ -58,7 +58,7 @@ require_serial = true
 id = "coverage"
 name = "pytest coverage"
 language = "system"
-entry = "uv run pytest --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100"
+entry = "uv run pytest --strict-config --strict-markers --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100"
 files = "^(stint/|tests/|pyproject\\.toml)"
 pass_filenames = false
 require_serial = true
