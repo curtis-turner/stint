@@ -36,7 +36,7 @@ print(bug.key)  # populated after a successful insert,
 ## Reading one issue
 
 ```python
-first = await session.get(Bug, "PLAT-1234", fresh=True)
+first = await session.get(Bug, "PLAT-1234", fresh=True)  # Session.get(..., fresh=True) too
 ```
 
 `get()` hydrates custom fields through the state maps (your typed attributes land as their declared Python types). By default hits are served from the identity map; `fresh=True` bypasses it — needed whenever Jira-side security or drift might make the served identity stale, e.g. right after an insert under an issue-security scheme that hides the issue.
@@ -323,8 +323,13 @@ A runnable ADF walkthrough lives in [`examples/adf/`](https://github.com/curtis-
 | | `Session` | `AsyncSession` |
 |---|---|---|
 | Query | `session.scalars(select(Bug).where(...))` | `await session.scalars(...)` |
-| `get` | `session.get(Bug, key)` | `await session.get(...)` |
+| `get` | `session.get(Bug, key, fresh=True)` | `await session.get(...)` |
 | `get_raw` | `session.get_raw(key)` | `await session.get_raw(...)` |
 | `add` / `delete` | same | same |
 | `commit` | `session.commit()` | `await session.commit()` |
+| Transitions | `session.transition(bug, to_status="Done")` | `await session.transition(...)` |
+| Comments | `session.add_comment(bug, "...")` | `await session.add_comment(...)` |
+| Changelog | `session.changelog(bug)` (list) | `async for change in session.changelog(...)` |
+| Attachments | `session.attach(bug, "export.csv")` | `await session.attach(...)` |
+| Links | `session.link(a, b, link_type="Blocks")` | `await session.link(...)` |
 | Context manager | `with` | `async with` |
