@@ -1,0 +1,1228 @@
+"""Custom fields, field configurations, and Field Schemes."""
+
+from __future__ import annotations
+
+import asyncio
+import warnings
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
+
+from stint.dialects.jira import common
+from stint.dialects.jira.cloud._base import CloudDialectBase
+from stint.dialects.jira.cloud._helpers import (
+    _TOLERABLE_PARAMETER_ERROR_FRAGMENTS,
+    _as_api_int,
+    _expect_id,
+    _failed_field_rows,
+    _field_scheme_batches,
+    _field_scheme_required,
+    _is_retired_field_configuration_error,
+    _maybe_wrap_retired_field_configuration,
+    _transport_body,
+    _unassociated_fields_as_hidden,
+)
+from stint.exceptions import (
+    ConfigurationError,
+    NotFoundError,
+    PermissionError,
+    ReflectionError,
+    TransportError,
+)
+from stint.state.snapshot import (
+    CustomFieldSnapshot,
+    FieldConfigurationItemSnapshot,
+    FieldConfigurationSchemeSnapshot,
+    FieldConfigurationSnapshot,
+)
+
+
+class FieldsV2Mixin(CloudDialectBase):
+    """Mixin: Custom fields, field configurations, and Field Schemes."""
+
+    # ── Field configuration API capability detection ─────────────────
+    async def field_config_api(self, *, force: bool = False) -> str:
+        """Return which field-configuration API this tenant speaks.
+
+        ``v2`` means Field Schemes (``/config/fieldschemes``), ``v1`` means
+        the classic field-configuration endpoints. Only *positive*
+        determinations are cached on the dialect instance (H6): ``v2`` on a
+        successful probe, and ``v1`` only when the server's answer itself
+        indicates the new API is absent (404/400). Any other failure —
+        timeouts, connection errors, exhaustion of 429/503 retries, auth —
+        returns ``v1`` for this call *without caching*, so the next call
+        re-probes instead of pinning a genuine v2 tenant to retired v1
+        endpoints. Pass ``force=True`` to re-probe after a retired-API
+        error (``_probe_after_retired_error``).
+
+        A failed probe still falls back to ``v1`` rather than raising:
+        tenants that predate the Field Schemes feature flag answer
+        404/400 here, and a transient failure should not make every
+        field-configuration read fail. If v1 has actually been retired,
+        a create retries on v2 (see ``_retry_v2_after_retired``). A write
+        that already holds a classic id refuses to reuse that id on
+        Field Schemes (see ``_refuse_classic_id_replay``).
+        """
+        if self._field_config_api_cache is not None and not force:
+            return self._field_config_api_cache
+        try:
+            await self.client.get_json(
+                f"{self.api_root}/{self.FIELD_SCHEMES_SEGMENT}",
+                params={"startAt": 0, "maxResults": 1},
+            )
+        except NotFoundError:
+            # 404 = the tenant does not expose the Field Schemes API.
+            version = self.FIELD_CONFIG_API_V1
+            self._field_config_api_cache = version
+        except TransportError as exc:
+            if exc.status_code == 400:
+                # A 400 from the probe itself is a server-side answer that
+                # the API is not available here — cache v1 for this run.
+                version = self.FIELD_CONFIG_API_V1
+                self._field_config_api_cache = version
+            else:
+                # Transient/infra failure: answer v1 for this call only,
+                # without caching, so the next call re-probes (H6).
+                version = self.FIELD_CONFIG_API_V1
+        except Exception:  # noqa: BLE001 - capability probes must never break a run
+            # Same rule: never cache on unexpected failures.
+            version = self.FIELD_CONFIG_API_V1
+        else:
+            version = self.FIELD_CONFIG_API_V2
+            self._field_config_api_cache = version
+        return version
+
+    async def _field_config_api_is_v2(self) -> bool:
+        return await self.field_config_api() == self.FIELD_CONFIG_API_V2
+
+    async def observe_field_config_api(self) -> str:
+        """Which field-configuration API this tenant answers, without guessing.
+
+        ``v2`` is Field Schemes. ``v1`` is classic, and only when the server
+        says the new API is absent (404 or 400). A 403 or a transport
+        failure is ``unknown``: those are not evidence of the classic API.
+        This probe does not cache. The write path keeps its own cache.
+        """
+        try:
+            await self.client.get_json(
+                f"{self.api_root}/{self.FIELD_SCHEMES_SEGMENT}",
+                params={"startAt": 0, "maxResults": 1},
+            )
+        except NotFoundError:
+            return self.FIELD_CONFIG_API_V1
+        except TransportError as exc:
+            if exc.status_code == 400:
+                return self.FIELD_CONFIG_API_V1
+            return "unknown"
+        except PermissionError:
+            return "unknown"
+        except Exception:  # noqa: BLE001 - a preflight probe must not raise
+            return "unknown"
+        return self.FIELD_CONFIG_API_V2
+
+    def _use_field_schemes(self) -> None:
+        self._field_config_api_cache = self.FIELD_CONFIG_API_V2
+
+    async def _probe_after_retired_error(self) -> bool:
+        """Re-probe after the classic create endpoint rejects a write.
+
+        Returns True when the tenant actually speaks Field Schemes, so the
+        caller can retry there instead of surfacing the retirement error.
+        """
+        return await self.field_config_api(force=True) == self.FIELD_CONFIG_API_V2
+
+    # ── Custom fields ────────────────────────────────────────────────
+    async def _iter_custom_field_payloads(self) -> AsyncIterator[dict[str, Any]]:
+        """Cloud: page ``GET /field/search`` (``type=custom``).
+
+        The non-paginated ``GET /field`` returns only a subset of custom
+        fields on Cloud (it omits fields not yet associated with a screen,
+        including freshly created ones), so reflect missed fields stint had
+        just created. The paginated field-search endpoint returns the full
+        custom-field set and includes the ``schema`` needed for type
+        detection. (#9)
+
+        ``searcherKey`` is an *expandable* attribute (the OpenAPI lists it
+        among ``expand`` options, next to ``key``/``lastUsed``/``screensCount``).
+        Without listing it the listing never carries it, so every field
+        reflected with an empty searcher and the diff re-emitted each declared
+        searcher as a phantom update on every revision — even though Jira was
+        in sync. The reflect request therefore expands ``searcherKey``.
+        """
+        async for entry in common.paginate(
+            self.client,
+            f"{self.api_root}/field/search",
+            extra_params={"type": "custom", "expand": "searcherKey"},
+        ):
+            yield entry
+
+    async def _reflect_custom_fields(self) -> dict[str, CustomFieldSnapshot]:
+        # Pagination completes first, then the per-field option fetches
+        # (context listing + option pagination, two-plus GETs each) fan
+        # out: the serial form dominated whole-tenant reflect (64.6 s of
+        # a 96 s total on a 49-field tenant, 2026-12-04).
+        payloads: list[dict[str, Any]] = []
+        async for entry in self._iter_custom_field_payloads():
+            if not common.is_custom_field(entry):
+                continue
+            payloads.append(entry)
+        parsed = [common.parse_custom_field(entry) for entry in payloads]
+        select_style = [cf for cf in parsed if common.is_select_style(cf.type_id)]
+        options_list = await asyncio.gather(*(self._reflect_field_options(cf.id) for cf in select_style))
+        options_by_id = {cf.id: options for cf, options in zip(select_style, options_list, strict=True)}
+        result: dict[str, CustomFieldSnapshot] = {}
+        for cf in parsed:
+            if cf.id in options_by_id:
+                parents, child_options = options_by_id[cf.id]
+                cf = CustomFieldSnapshot(
+                    id=cf.id,
+                    name=cf.name,
+                    type_id=cf.type_id,
+                    options=parents,
+                    child_options=child_options,
+                    # The rebuilt snapshot must carry the parsed description:
+                    # dropping it made every select-style field report "" and
+                    # diff re-emit a description update forever (the
+                    # bug_severity phantom). Same for searcher_key.
+                    description=cf.description,
+                    searcher_key=cf.searcher_key,
+                )
+            result[cf.id] = cf
+        return result
+
+    async def _reflect_field_options(self, field_id: str) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        """Cloud: option fetch goes through the field context.
+
+        Order: list contexts for the field, pick the first one (the default
+        context), then list options under that context. Multi-context fields
+        are reflected against the default only in 0.1; full multi-context
+        support is a known gap. The list is flat; cascading children are the
+        entries whose ``optionId`` names a parent option.
+        """
+        default_ctx_id = await self._default_context_id(field_id)
+        if not default_ctx_id:
+            return {}, {}
+        opts: list[dict[str, Any]] = []
+        async for opt in common.paginate(
+            self.client,
+            f"{self.api_root}/field/{field_id}/context/{default_ctx_id}/option",
+        ):
+            opts.append(opt)
+        return common.parse_field_options(opts)
+
+    # ── Field configurations ─────────────────────────────────────────
+    async def _reflect_field_configurations(self) -> dict[str, FieldConfigurationSnapshot]:
+        if await self._field_config_api_is_v2():
+            return await self._reflect_field_schemes_as_configurations()
+        headers: list[Any] = []
+        async for entry in common.paginate(self.client, f"{self.api_root}/fieldconfiguration"):
+            headers.append(common.parse_field_configuration_header(entry))
+        items_list = await asyncio.gather(*(self._reflect_field_configuration_items(header.id) for header in headers))
+        result: dict[str, FieldConfigurationSnapshot] = {}
+        for header, items in zip(headers, items_list, strict=True):
+            result[header.id] = FieldConfigurationSnapshot(
+                id=header.id,
+                name=header.name,
+                description=header.description,
+                items=items,
+            )
+        return result
+
+    async def _reflect_field_schemes_as_configurations(
+        self,
+    ) -> dict[str, FieldConfigurationSnapshot]:
+        """Reflect v2 field schemes into the classic field-configuration shape.
+
+        The higher layers (diff, autogen, state) still speak in terms of
+        ``FieldConfiguration`` aliases. A v2 field scheme is the direct
+        replacement for one classic field configuration, so the shape maps
+        one-to-one. A field the scheme did not associate is recorded as
+        hidden, which is how v2 expresses the classic ``isHidden`` flag.
+        """
+        headers: list[Any] = []
+        async for entry in self._iter_field_scheme_payloads():
+            headers.append(common.parse_field_configuration_header(entry))
+        items_list = await asyncio.gather(*(self._reflect_field_configuration_items(header.id) for header in headers))
+        # A field scheme hides by omission. The classic model this snapshot
+        # feeds treats every field as present unless flagged hidden, so the
+        # fields the scheme did not associate are recorded as hidden. Without
+        # that, a hide made in the UI is invisible and a dropped ``hidden``
+        # entry cannot be re-associated. An empty registry means the lookup
+        # failed; inventing a complement from nothing would hide every field.
+        all_ids = await self._all_field_ids()
+        result: dict[str, FieldConfigurationSnapshot] = {}
+        for header, items in zip(headers, items_list, strict=True):
+            if all_ids:
+                items = _unassociated_fields_as_hidden(items, all_ids)
+            result[header.id] = FieldConfigurationSnapshot(
+                id=header.id,
+                name=header.name,
+                description=header.description,
+                items=items,
+            )
+        return result
+
+    async def _reflect_field_configuration_items(self, fc_id: str) -> dict[str, FieldConfigurationItemSnapshot]:
+        if await self._field_config_api_is_v2():
+            return await self._reflect_field_scheme_items(fc_id)
+        items: dict[str, FieldConfigurationItemSnapshot] = {}
+        async for entry in common.paginate(
+            self.client,
+            f"{self.api_root}/fieldconfiguration/{fc_id}/{self.field_config_items_segment}",
+        ):
+            item = common.parse_field_configuration_item(entry)
+            if item.field_id:
+                items[item.field_id] = item
+        return items
+
+    async def _reflect_field_scheme_items(self, scheme_id: str) -> dict[str, FieldConfigurationItemSnapshot]:
+        items: dict[str, FieldConfigurationItemSnapshot] = {}
+        async for entry in self.get_field_scheme_fields(scheme_id):
+            item = common.parse_field_scheme_field(entry)
+            if item.field_id:
+                items[item.field_id] = item
+        return items
+
+    # ── Field configuration schemes ──────────────────────────────────
+    async def _reflect_field_configuration_schemes(
+        self,
+    ) -> dict[str, FieldConfigurationSchemeSnapshot]:
+        if await self._field_config_api_is_v2():
+            return await self._reflect_field_schemes_as_schemes()
+        headers: list[Any] = []
+        async for entry in common.paginate(self.client, f"{self.api_root}/fieldconfigurationscheme"):
+            headers.append(common.parse_fcs_header(entry))
+        mappings_list = await asyncio.gather(*(self._reflect_fcs_mappings(header.id) for header in headers))
+        result: dict[str, FieldConfigurationSchemeSnapshot] = {}
+        for header, mappings in zip(headers, mappings_list, strict=True):
+            result[header.id] = FieldConfigurationSchemeSnapshot(
+                id=header.id,
+                name=header.name,
+                description=header.description,
+                mappings=tuple(mappings),
+            )
+        return result
+
+    async def _reflect_field_schemes_as_schemes(self) -> dict[str, FieldConfigurationSchemeSnapshot]:
+        """v2 has no scheme-of-configurations layer.
+
+        Each field scheme is its own project/work-type binding, so it is also
+        the thing the classic ``FieldConfigurationScheme`` slot refers to.
+        Mappings stay empty: v2 expresses per-work-type behavior as inline
+        field parameters rather than a work-type → configuration table, and
+        the diff knows not to compare an empty mapping table (see
+        ``_fcs_mappings_changed``).
+        """
+        result: dict[str, FieldConfigurationSchemeSnapshot] = {}
+        async for entry in self._iter_field_scheme_payloads():
+            header = common.parse_field_configuration_header(entry)
+            result[header.id] = FieldConfigurationSchemeSnapshot(
+                id=header.id,
+                name=header.name,
+                description=header.description,
+                mappings=(),
+            )
+        return result
+
+    async def _reflect_fcs_mappings(self, scheme_id: str):
+        out = []
+        async for entry in common.paginate(
+            self.client,
+            f"{self.api_root}/fieldconfigurationscheme/mapping",
+            extra_params={"fieldConfigurationSchemeId": scheme_id},
+        ):
+            out.append(common.parse_fcs_mapping(entry))
+        return out
+
+    # ── Write-side operations (used by op API) ───────────────────────
+    async def create_custom_field(
+        self,
+        *,
+        name: str,
+        description: str,
+        type_id: str,
+        searcher_key: str | None = None,
+    ) -> str:
+        """POST /field. Returns the new field id (e.g. ``customfield_10042``)."""
+        body: dict[str, Any] = {
+            "name": name,
+            "description": description,
+            "type": type_id,
+        }
+        if searcher_key:
+            body["searcherKey"] = searcher_key
+        result = await self.client.post_json(f"{self.api_root}/field", json=body)
+        if not isinstance(result, dict) or "id" not in result:
+            raise ReflectionError(f"POST /field returned no id: {result!r}")
+        self._invalidate_all_field_ids()
+        return str(result["id"])
+
+    async def add_custom_field_option(
+        self,
+        field_id: str,
+        value: str,
+        *,
+        parent_id: str | None = None,
+    ) -> str:
+        """Cloud: POST options through the field context.
+
+        ``parent_id`` creates a cascading child option under that parent
+        option id (the v3 cascading shape: a flat entry whose ``optionId``
+        names the parent).
+        """
+        ctx_id = await self._default_context_id(field_id)
+        if not ctx_id:
+            raise ReflectionError(f"Cloud field {field_id} has no context; cannot add option {value!r}")
+        entry: dict[str, Any] = {"value": value}
+        if parent_id:
+            entry["optionId"] = parent_id
+        # The Cloud option endpoint accepts an array per call.
+        result = await self.client.post_json(
+            f"{self.api_root}/field/{field_id}/context/{ctx_id}/option",
+            json={"options": [entry]},
+        )
+        values = (result or {}).get("options") or []
+        if not values or "id" not in values[0]:
+            raise ReflectionError(f"Cloud add-option for {field_id} returned no id: {result!r}")
+        return str(values[0]["id"])
+
+    async def delete_custom_field(self, field_id: str) -> None:
+        await self.client.delete(f"{self.api_root}/field/{field_id}")
+        self._invalidate_all_field_ids()
+
+    async def update_custom_field(
+        self,
+        field_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        searcher_key: str | None = None,
+    ) -> None:
+        body: dict[str, Any] = {}
+        if name is not None:
+            body["name"] = name
+        if description is not None:
+            body["description"] = description
+        if searcher_key is not None:
+            body["searcherKey"] = searcher_key
+        if not body:
+            return
+        await self.client.put_json(f"{self.api_root}/field/{field_id}", json=body)
+
+    async def delete_custom_field_option(
+        self,
+        field_id: str,
+        option_id: str,
+    ) -> None:
+        """Cloud: DELETE option through the field context."""
+        ctx_id = await self._default_context_id(field_id)
+        if not ctx_id:
+            raise ReflectionError(f"Cloud field {field_id} has no context; cannot delete option {option_id!r}")
+        try:
+            await self.client.delete(f"{self.api_root}/field/{field_id}/context/{ctx_id}/option/{option_id}")
+        except NotFoundError:
+            return
+
+    async def _default_context_id(self, field_id: str) -> str | None:
+        contexts: list[dict[str, Any]] = []
+        async for ctx in common.paginate(self.client, f"{self.api_root}/field/{field_id}/context"):
+            contexts.append(ctx)
+        if not contexts:
+            return None
+        # The API does not guarantee context ordering and the default
+        # context is not necessarily first; the global context is the one
+        # that applies to every issue, so prefer it explicitly and fall
+        # back to the first entry otherwise.
+        for ctx in contexts:
+            if ctx.get("isGlobalContext") is True:
+                return str(ctx.get("id", "")) or None
+        return str(contexts[0].get("id", "")) or None
+
+    # ── Field configurations (classic v1) / field schemes (v2) ───────
+    async def create_field_configuration(
+        self,
+        *,
+        name: str,
+        description: str = "",
+    ) -> str:
+        if await self._field_config_api_is_v2():
+            scheme_id = await self.create_field_scheme(name=name, description=description)
+            # Classic field configurations show every field unless it is
+            # explicitly hidden. A new v2 scheme only seeds a minimal set of
+            # critical fields, so associate the rest up front; hidden items
+            # remove their associations in ``set_field_configuration_item``.
+            await self._associate_all_fields_best_effort(scheme_id)
+            return scheme_id
+        body: dict[str, Any] = {"name": name, "description": description}
+        try:
+            result = await self.client.post_json(
+                f"{self.api_root}/fieldconfiguration",
+                json=body,
+            )
+        except TransportError as exc:
+            # The rollout is progressive: a tenant may have been migrated
+            # between our probe and this write. Re-probe and retry on v2
+            # before falling back to the actionable retirement error.
+            if _is_retired_field_configuration_error(exc) and await self._probe_after_retired_error():
+                # Re-enter the v2 branch so the new scheme gets the same
+                # field associations a create that probed v2 up front gets.
+                return await self.create_field_configuration(name=name, description=description)
+            raise _maybe_wrap_retired_field_configuration(exc) from exc
+        return _expect_id(result, f"POST {self.api_root}/fieldconfiguration")
+
+    async def _retry_v2_after_retired(
+        self,
+        exc: TransportError,
+        v2: Callable[[], Awaitable[Any]],
+    ) -> Any:
+        """Retry a classic create on Field Schemes after the retired-API 400.
+
+        Create has no prior id, so the v2 write is a new object. Updates and
+        deletes must not come through here: a classic id is not a field
+        scheme id.
+        """
+        if _is_retired_field_configuration_error(exc) and await self._probe_after_retired_error():
+            return await v2()
+        raise _maybe_wrap_retired_field_configuration(exc) from exc
+
+    async def _refuse_classic_id_replay(self, exc: TransportError, *, kind: str, object_id: str) -> None:
+        """Refuse to replay a classic id on Field Schemes.
+
+        The retired-API 400 means this tenant has moved. The id in state is
+        a classic field-configuration or field-configuration-scheme id, and
+        Field Schemes assigns its own ids. Re-probe so the next run routes
+        to v2, then stop. Stamp records the field scheme id.
+        """
+        if _is_retired_field_configuration_error(exc) and await self._probe_after_retired_error():
+            raise ConfigurationError(
+                f"{kind} {object_id!r} was sent to the classic field-configuration API, "
+                "and this tenant now answers the Field Schemes API. "
+                "stint does not reuse that classic id on Field Schemes. "
+                "Run stint stamp so state records the field scheme id, then re-run the migration."
+            ) from exc
+        raise _maybe_wrap_retired_field_configuration(exc) from exc
+
+    async def delete_field_configuration(self, fc_id: str) -> None:
+        if not await self._field_config_api_is_v2():
+            try:
+                await self.client.delete(f"{self.api_root}/fieldconfiguration/{fc_id}")
+            except TransportError as exc:
+                await self._refuse_classic_id_replay(exc, kind="field configuration", object_id=fc_id)
+            return
+        await self.delete_field_scheme(fc_id)
+
+    async def update_field_configuration(
+        self,
+        fc_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> None:
+        """Rename/re-describe a classic field configuration or a field scheme."""
+        if not await self._field_config_api_is_v2():
+            body: dict[str, Any] = {}
+            if name is not None:
+                body["name"] = name
+            if description is not None:
+                body["description"] = description
+            if not body:
+                return
+            try:
+                await self.client.put_json(f"{self.api_root}/fieldconfiguration/{fc_id}", json=body)
+            except TransportError as exc:
+                await self._refuse_classic_id_replay(exc, kind="field configuration", object_id=fc_id)
+            return
+        await self.update_field_scheme(fc_id, name=name, description=description)
+
+    async def set_field_configuration_item(
+        self,
+        fc_id: str,
+        *,
+        field_id: str,
+        required: bool = False,
+        hidden: bool = False,
+        description: str = "",
+    ) -> None:
+        if not await self._field_config_api_is_v2():
+            try:
+                await self.client.put_json(
+                    f"{self.api_root}/fieldconfiguration/{fc_id}/fields",
+                    json={
+                        "fieldConfigurationItems": [
+                            {
+                                "id": field_id,
+                                "isRequired": required,
+                                "isHidden": hidden,
+                                "description": description,
+                            }
+                        ]
+                    },
+                )
+            except TransportError as exc:
+                await self._refuse_classic_id_replay(exc, kind="field configuration", object_id=fc_id)
+            return
+        await self._set_field_scheme_item(
+            fc_id,
+            field_id=field_id,
+            required=required,
+            hidden=hidden,
+            description=description,
+        )
+
+    async def _set_field_scheme_item(
+        self,
+        scheme_id: str,
+        *,
+        field_id: str,
+        required: bool,
+        hidden: bool,
+        description: str,
+    ) -> None:
+        """Translate one classic configuration item onto a v2 field scheme.
+
+        v2 has no ``isHidden`` flag: hiding a field means not associating it
+        with the scheme (its absence is the equivalent of hidden). A field
+        marked both hidden and required is treated as hidden; Jira's classic
+        model rejected that combination too.
+        """
+        if hidden:
+            await self.remove_fields_from_field_scheme(scheme_id, field_ids=[field_id])
+            return
+        await self.associate_fields_with_field_scheme(scheme_id, field_ids=[field_id])
+        await self.set_field_scheme_field_parameters(
+            scheme_id,
+            field_id=field_id,
+            required=required,
+            description=description,
+        )
+
+    # ── Field configuration schemes (v1) / field schemes (v2) ────────
+    async def create_field_configuration_scheme(
+        self,
+        *,
+        name: str,
+        description: str = "",
+    ) -> str:
+        if not await self._field_config_api_is_v2():
+            body: dict[str, Any] = {"name": name, "description": description}
+            try:
+                result = await self.client.post_json(
+                    f"{self.api_root}/fieldconfigurationscheme",
+                    json=body,
+                )
+            except TransportError as exc:
+                result = await self._retry_v2_after_retired(
+                    exc,
+                    lambda: self.create_field_configuration_scheme(name=name, description=description),
+                )
+                # The re-entry routes to create_field_scheme, which returns
+                # the id as a plain string.
+                return str(result)
+            return _expect_id(result, f"POST {self.api_root}/fieldconfigurationscheme")
+        return await self.create_field_scheme(name=name, description=description)
+
+    async def delete_field_configuration_scheme(self, scheme_id: str) -> None:
+        if not await self._field_config_api_is_v2():
+            try:
+                await self.client.delete(f"{self.api_root}/fieldconfigurationscheme/{scheme_id}")
+            except TransportError as exc:
+                await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
+            return
+        await self.delete_field_scheme(scheme_id)
+
+    async def update_field_configuration_scheme(
+        self,
+        scheme_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> None:
+        if not await self._field_config_api_is_v2():
+            body: dict[str, Any] = {}
+            if name is not None:
+                body["name"] = name
+            if description is not None:
+                body["description"] = description
+            if not body:
+                return
+            try:
+                await self.client.put_json(
+                    f"{self.api_root}/fieldconfigurationscheme/{scheme_id}",
+                    json=body,
+                )
+            except TransportError as exc:
+                await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
+            return
+        await self.update_field_scheme(scheme_id, name=name, description=description)
+
+    async def set_field_configuration_scheme_mappings(
+        self,
+        scheme_id: str,
+        *,
+        mappings: list[dict[str, str]],
+    ) -> None:
+        """mappings: [{"issueTypeId": "...", "fieldConfigurationId": "..."}, ...].
+
+        At least one entry must have issueTypeId == "default".
+        """
+        if not await self._field_config_api_is_v2():
+            try:
+                await self.client.put_json(
+                    f"{self.api_root}/fieldconfigurationscheme/{scheme_id}/mapping",
+                    json={"mappings": mappings},
+                )
+            except TransportError as exc:
+                await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
+            return
+        await self._set_field_scheme_mappings(scheme_id, mappings=mappings)
+
+    async def set_project_field_configuration_scheme(
+        self,
+        *,
+        project_id: str,
+        scheme_id: str,
+    ) -> None:
+        if not await self._field_config_api_is_v2():
+            try:
+                await self.client.put_json(
+                    f"{self.api_root}/fieldconfigurationscheme/project",
+                    json={"fieldConfigurationSchemeId": scheme_id, "projectId": project_id},
+                )
+            except TransportError as exc:
+                await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
+            return
+        await self.associate_projects_with_field_scheme(
+            scheme_id,
+            project_ids=[project_id],
+        )
+
+    # ── Field Schemes API (Cloud v2, /config/fieldschemes) ───────────
+    def _field_schemes_path(self, *parts: str) -> str:
+        suffix = "/".join(str(p) for p in parts if p != "")
+        base = f"{self.api_root}/{self.FIELD_SCHEMES_SEGMENT}"
+        return f"{base}/{suffix}" if suffix else base
+
+    async def _iter_field_scheme_payloads(
+        self,
+        *,
+        project_ids: list[str] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        if not project_ids:
+            async for entry in common.paginate(
+                self.client,
+                self._field_schemes_path(),
+            ):
+                yield entry
+            return
+        # Chunked so large tenants stay within the ``projectId`` cap. (M10)
+        for chunk in self._chunked_ids(project_ids, self.PROJECT_FILTER_BATCH_SIZE):
+            async for entry in common.paginate(
+                self.client,
+                self._field_schemes_path(),
+                extra_params={"projectId": [_as_api_int(pid) for pid in chunk]},
+            ):
+                yield entry
+
+    def _invalidate_all_field_ids(self) -> None:
+        self._all_field_ids_cache = None
+        self._all_field_ids_task = None
+
+    async def _all_field_ids(self) -> frozenset[str]:
+        """Every system/custom field id, cached for the dialect session.
+
+        ``GET /field`` omits custom fields that are not on a screen yet, so
+        union it with the paginated custom-field search stint already uses
+        for reflection. A failed lookup returns an empty set and is not
+        cached: callers treat an empty registry as "lookup unavailable",
+        and a later call retries. Concurrent callers share one in-flight
+        lookup.
+        """
+        if self._all_field_ids_cache is not None:
+            return self._all_field_ids_cache
+        task = self._all_field_ids_task
+        if task is None or task.done():
+            task = asyncio.create_task(self._load_all_field_ids())
+            self._all_field_ids_task = task
+        try:
+            return await task
+        finally:
+            if self._all_field_ids_task is task and task.done() and self._all_field_ids_cache is None:
+                self._all_field_ids_task = None
+
+    async def _load_all_field_ids(self) -> frozenset[str]:
+        try:
+            raw = await self.client.get_json(f"{self.api_root}/field")
+            if not isinstance(raw, list):
+                return frozenset()
+            ids = {str(entry["id"]) for entry in raw if isinstance(entry, dict) and entry.get("id")}
+            async for entry in self._iter_custom_field_payloads():
+                if entry.get("id"):
+                    ids.add(str(entry["id"]))
+        except Exception:  # noqa: BLE001 - broadening association is best-effort
+            return frozenset()
+        result = frozenset(ids)
+        self._all_field_ids_cache = result
+        return result
+
+    async def _associate_all_fields_best_effort(self, scheme_id: str) -> None:
+        """Associate every field with a newly created field scheme.
+
+        This is the v2 equivalent of a classic field configuration's
+        "everything visible unless hidden" default. Association failures are
+        reported as a warning rather than raised: the scheme exists and the
+        required/hidden items that follow are the part the schema author
+        actually declared, so a partial association should not abort apply.
+        """
+        field_ids = sorted(await self._all_field_ids())
+        if not field_ids:
+            return
+        try:
+            await self.associate_fields_with_field_scheme(scheme_id, field_ids=field_ids)
+        except Exception as exc:  # noqa: BLE001 - see docstring
+            warnings.warn(
+                f"could not associate all fields with field scheme {scheme_id}: {exc}",
+                stacklevel=2,
+            )
+
+    async def _all_work_type_ids(self) -> frozenset[str]:
+        """Every work type (issue type) id, cached for the session.
+
+        Used only to express "visible everywhere except these work types" as
+        ``restrictedToWorkTypes``. Returns an empty set when the lookup
+        fails; the caller then keeps the field unrestricted instead of
+        hiding it from work types it should still see.
+        """
+        if self._work_type_ids_cache is not None:
+            return self._work_type_ids_cache
+        try:
+            raw = await self.client.get_json(f"{self.api_root}/issuetype")
+        except Exception:  # noqa: BLE001 - best-effort restriction computation
+            return frozenset()
+        if not isinstance(raw, list):
+            return frozenset()
+        ids = {str(entry["id"]) for entry in raw if isinstance(entry, dict) and entry.get("id") is not None}
+        self._work_type_ids_cache = frozenset(ids)
+        return self._work_type_ids_cache
+
+    async def create_field_scheme(
+        self,
+        *,
+        name: str,
+        description: str = "",
+    ) -> str:
+        """POST /config/fieldschemes. Returns the new scheme id."""
+        result = await self.client.post_json(
+            self._field_schemes_path(),
+            json={"name": name, "description": description},
+        )
+        return _expect_id(result, f"POST {self._field_schemes_path()}")
+
+    async def update_field_scheme(
+        self,
+        scheme_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> None:
+        body: dict[str, Any] = {}
+        if name is not None:
+            body["name"] = name
+        if description is not None:
+            body["description"] = description
+        if not body:
+            return
+        await self.client.put_json(self._field_schemes_path(scheme_id), json=body)
+
+    async def delete_field_scheme(self, scheme_id: str) -> None:
+        await self.client.delete(self._field_schemes_path(scheme_id))
+
+    async def get_field_scheme_fields(
+        self,
+        scheme_id: str,
+        *,
+        field_ids: list[str] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield field-association rows for one field scheme.
+
+        Each row carries ``fieldId``, ``parameters`` (defaults across work
+        types), ``restrictedToWorkTypes``, and ``workTypeParameters``.
+
+        Rows whose ``fieldId`` the field registry doesn't know are dropped:
+        Jira seeds a brand-new v2 field scheme with associations to fields
+        its own registry no longer has (deleted custom fields,
+        ``dataclassification``). Copying those rows back onto a scheme — the
+        FCS merge does exactly that — 400s the whole association PUT. The
+        registry lookup is best-effort: when it fails, nothing is filtered.
+        """
+        extra_params = {"fieldId": field_ids} if field_ids else None
+        known_field_ids = await self._all_field_ids()
+        async for entry in common.paginate(
+            self.client,
+            self._field_schemes_path(scheme_id, "fields"),
+            extra_params=extra_params,
+        ):
+            row_field_id = entry.get("fieldId")
+            if not row_field_id:
+                continue
+            if known_field_ids and str(row_field_id) not in known_field_ids:
+                continue
+            yield entry
+
+    async def associate_fields_with_field_scheme(
+        self,
+        scheme_id: str,
+        *,
+        field_ids: list[str],
+        restricted_to_work_types: list[str] | None = None,
+    ) -> None:
+        """PUT /config/fieldschemes/fields.
+
+        ``restricted_to_work_types`` is a list of Jira issue-type ids. When
+        omitted the field is associated with every work type (unrestricted).
+        """
+        if not field_ids:
+            return
+        association: dict[str, Any] = {"schemeIds": [_as_api_int(scheme_id)]}
+        if restricted_to_work_types:
+            association["restrictedToWorkTypes"] = [_as_api_int(wt) for wt in restricted_to_work_types]
+        body = {field_id: [association] for field_id in field_ids}
+        for batch in _field_scheme_batches(body, self.FIELD_SCHEME_BATCH_SIZE):
+            await self._put_field_scheme_associations(batch)
+
+    async def remove_fields_from_field_scheme(
+        self,
+        scheme_id: str,
+        *,
+        field_ids: list[str],
+    ) -> None:
+        """DELETE /config/fieldschemes/fields.
+
+        Removing an association that is already absent is tolerated: Jira
+        reports a per-field failure rather than a hard error, and a repeat
+        apply must be a no-op.
+
+        The 200 response body carries the per-field outcome (M14), so it is
+        fetched and inspected: only "not associated" failures are tolerated
+        (that is the repeat-apply no-op). Any other per-field failure raises
+        with the rejected field ids. The DELETE may already have removed
+        some fields, and the caller cannot unwind that, but a warning would
+        let apply record the removal as done while the field stayed
+        associated.
+        """
+        if not field_ids:
+            return
+        body = {field_id: {"schemeIds": [_as_api_int(scheme_id)]} for field_id in field_ids}
+        for batch in _field_scheme_batches(body, self.FIELD_SCHEME_BATCH_SIZE):
+            result = await self.client.delete_json(self._field_schemes_path("fields"), json=batch)
+            self._raise_field_removal_failures(result)
+
+    @staticmethod
+    def _raise_field_removal_failures(result: Any) -> None:
+        """Raise on per-field failures that are not the tolerated
+        ``"not associated"`` case, with the offending field ids."""
+        if not isinstance(result, list):
+            return
+        rejected: list[str] = []
+        for entry in result:
+            if not isinstance(entry, dict):
+                continue
+            field_id = str(entry.get("fieldId", ""))
+            messages = [str(m) for m in entry.get("errorMessages", [])]
+            errors = entry.get("errors") or {}
+            messages += [str(v) for v in errors.values()] if isinstance(errors, dict) else []
+            if not messages:
+                continue
+            if all("not associated" in m.lower() for m in messages):
+                continue
+            rejected.append(f"{field_id or '?'}: {'; '.join(messages)}")
+        if rejected:
+            raise ConfigurationError("field-scheme removal rejected: " + "; ".join(rejected))
+
+    async def set_field_scheme_field_parameters(
+        self,
+        scheme_id: str,
+        *,
+        field_id: str,
+        required: bool,
+        description: str = "",
+        work_type_parameters: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """PUT /config/fieldschemes/fields/parameters.
+
+        ``work_type_parameters`` entries are ``{"workTypeId", "isRequired",
+        "description"?}`` and override the default parameters for one work
+        type.
+        """
+        parameters: dict[str, Any] = {"isRequired": required}
+        if description:
+            parameters["description"] = description
+        entry: dict[str, Any] = {
+            "schemeIds": [_as_api_int(scheme_id)],
+            "parameters": parameters,
+        }
+        if work_type_parameters:
+            entry["workTypeParameters"] = work_type_parameters
+        await self._put_field_scheme_parameters({field_id: [entry]})
+
+    async def _put_field_scheme_parameters(self, batch: dict[str, Any]) -> None:
+        """PUT /config/fieldschemes/fields/parameters with immutable-parameter tolerance.
+
+        Jira rejects the whole request whenever any field in it cannot take
+        the parameter (live v2 tenant, 2026-11: 64 system/custom fields, e.g.
+        "Field created cannot have required changed"). Such a field already
+        behaves as-required as declared, so with the full per-item body
+        (``TransportError.body``) the denied fields are dropped and the
+        remainder re-sent, instead of splitting every field into its own
+        request. An unparseable body or any unrecognized per-item error is a
+        real failure and re-raises.
+        """
+        pending = dict(batch)
+        # Each retry drops at least one field, so len(batch)+1 is enough to
+        # converge; the bound keeps a pathological server from looping.
+        for _ in range(len(batch) + 1):  # pragma: no branch
+            try:
+                await self.client.put_json(self._field_schemes_path("fields", "parameters"), json=pending)
+                return
+            except TransportError as exc:
+                if exc.status_code != 400:
+                    raise
+                body = _transport_body(exc)
+                failed = _failed_field_rows(body)
+                if failed is None:
+                    raise
+                denied = {
+                    field_id
+                    for field_id, error in failed.items()
+                    if any(fragment in error.lower() for fragment in _TOLERABLE_PARAMETER_ERROR_FRAGMENTS)
+                }
+                if failed.keys() - denied:
+                    raise  # an unrecognized per-item failure must propagate
+                drop = denied & pending.keys()
+                if not drop:
+                    raise  # denials name fields we never sent: cannot converge
+                for field_id in drop:
+                    del pending[field_id]
+                if not pending:
+                    return
+
+    async def _put_field_scheme_associations(self, batch: dict[str, Any]) -> None:
+        """PUT /config/fieldschemes/fields with per-field "doesn't exist" tolerance.
+
+        Jira seeds a brand-new v2 field scheme with associations to fields
+        its own field registry no longer knows (deleted custom fields,
+        ``dataclassification``; live v2 tenant, 2026-11). Re-associating such
+        ids 400s the whole request with per-item "Field <id> doesn't exist"
+        rows. Those ids are dropped and the remainder re-sent; any other
+        per-item failure, or an unclassifiable body, propagates.
+        """
+        pending = dict(batch)
+        for _ in range(len(batch) + 1):  # pragma: no branch
+            try:
+                await self.client.put_json(self._field_schemes_path("fields"), json=pending)
+                return
+            except TransportError as exc:
+                if exc.status_code != 400:
+                    raise
+                failed = _failed_field_rows(_transport_body(exc))
+                if failed is None:
+                    raise
+                drop = {
+                    field_id for field_id, error in failed.items() if "doesn't exist" in error.lower()
+                } & pending.keys()
+                if not drop:
+                    raise
+                for field_id in drop:
+                    del pending[field_id]
+                if not pending:
+                    return
+
+    async def associate_projects_with_field_scheme(
+        self,
+        scheme_id: str,
+        *,
+        project_ids: list[str],
+    ) -> None:
+        """PUT /config/fieldschemes/projects: bind a scheme to projects."""
+        if not project_ids:
+            return
+        body = {
+            str(_as_api_int(scheme_id)): {
+                "projectIds": [_as_api_int(pid) for pid in project_ids],
+            }
+        }
+        await self.client.put_json(self._field_schemes_path("projects"), json=body)
+
+    async def get_projects_with_field_schemes(
+        self,
+        *,
+        project_ids: list[str],
+    ) -> dict[str, str]:
+        """project_id → scheme_id lookup for the supplied projects."""
+        if not project_ids:
+            return {}
+        out: dict[str, str] = {}
+        for chunk in self._chunked_ids(project_ids, self.PROJECT_FILTER_BATCH_SIZE):
+            async for entry in common.paginate(
+                self.client,
+                self._field_schemes_path("projects"),
+                extra_params={"projectId": [_as_api_int(pid) for pid in chunk]},
+            ):
+                project_id = entry.get("projectId")
+                scheme_id = entry.get("schemeId")
+                if project_id is not None and scheme_id is not None:
+                    out[str(project_id)] = str(scheme_id)
+        return out
+
+    async def search_field_scheme_projects(self, scheme_id: str) -> list[str]:
+        """Project ids currently associated with one field scheme."""
+        project_ids: list[str] = []
+        async for entry in common.paginate(
+            self.client,
+            self._field_schemes_path(scheme_id, "projects"),
+        ):
+            project_id = entry.get("projectId") or entry.get("id")
+            if project_id is not None:
+                project_ids.append(str(project_id))
+        return project_ids
+
+    async def _set_field_scheme_mappings(
+        self,
+        scheme_id: str,
+        *,
+        mappings: list[dict[str, str]],
+    ) -> None:
+        """Translate a classic FCS mapping table onto one v2 field scheme.
+
+        A classic FCS maps ``issueType → fieldConfiguration``. v2 has no
+        scheme-of-configurations layer: one scheme contains the fields, with
+        ``restrictedToWorkTypes`` expressing which work types see each field
+        and ``workTypeParameters`` expressing per-work-type required flags.
+
+        Visibility is computed per mapping, not per source scheme: a field in
+        the default configuration stays visible to every work type that does
+        not override it, and a field omitted from an overriding configuration
+        is hidden for that work type only. When that "all except" set is
+        needed, ``GET /issuetype`` supplies the full work-type list; if the
+        lookup fails the field stays unrestricted rather than being hidden
+        from work types that should still see it.
+        """
+        source_cache: dict[str, dict[str, dict[str, Any]]] = {}
+
+        async def fields_for(fc_id: str) -> dict[str, dict[str, Any]]:
+            fields = source_cache.get(fc_id)
+            if fields is None:
+                fields = {
+                    str(field["fieldId"]): field
+                    async for field in self.get_field_scheme_fields(fc_id)
+                    if field.get("fieldId")
+                }
+                source_cache[fc_id] = fields
+            return fields
+
+        default_fc_id: str | None = None
+        by_work_type: dict[str, str] = {}
+        for mapping in mappings:
+            issue_type_id = str(mapping.get("issueTypeId", "default"))
+            fc_id = mapping.get("fieldConfigurationId")
+            if not fc_id:
+                continue
+            if issue_type_id == "default":
+                default_fc_id = str(fc_id)
+            else:
+                by_work_type[issue_type_id] = str(fc_id)
+
+        default_fields = await fields_for(default_fc_id) if default_fc_id is not None else {}
+        per_work_type_fields = {wt: await fields_for(fc_id) for wt, fc_id in by_work_type.items()}
+
+        # A default field missing from an overriding configuration is the
+        # only case that needs the full work-type list to express "visible
+        # everywhere except X". Avoid the extra request otherwise.
+        needs_all_work_types = any(
+            field_id not in per_work_type_fields[work_type]
+            for field_id in default_fields
+            for work_type in per_work_type_fields
+        )
+        all_work_types: frozenset[str] = frozenset()
+        if needs_all_work_types:
+            known_work_types = await self._all_work_type_ids()
+            if known_work_types:
+                all_work_types = known_work_types | frozenset(by_work_type)
+
+        # field id -> None (all work types) or set of restricted work-type ids
+        visibility: dict[str, set[str] | None] = {}
+        default_required: dict[str, bool] = {}
+        # field id -> {work type id: required}
+        worktype_required: dict[str, dict[str, bool]] = {}
+
+        all_field_ids = set(default_fields) | {
+            field_id for fields in per_work_type_fields.values() for field_id in fields
+        }
+        for field_id in all_field_ids:
+            # Work types whose overriding configuration includes the field.
+            specific_visible = {work_type for work_type, fields in per_work_type_fields.items() if field_id in fields}
+            if field_id in default_fields:
+                excluded = set(per_work_type_fields) - specific_visible
+                if not excluded:
+                    visible: set[str] | None = None
+                elif all_work_types:
+                    visible = set(all_work_types) - excluded
+                else:
+                    # Cannot express "all except these" without the full
+                    # list; prefer a visible field over a wrongly hidden one.
+                    visible = None
+                default_required[field_id] = _field_scheme_required(default_fields[field_id])
+            else:
+                visible = specific_visible
+
+            if visible == set():
+                # Hidden for every mapped work type: leave it unassociated.
+                continue
+            visibility[field_id] = visible
+
+        for work_type, fields in per_work_type_fields.items():
+            for field_id, field in fields.items():
+                worktype_required.setdefault(field_id, {})[work_type] = _field_scheme_required(field)
+
+        # Remove associations the target scheme currently has but no longer
+        # wants. This is also how a field that became hidden disappears.
+        current_field_ids = {
+            str(field["fieldId"]) async for field in self.get_field_scheme_fields(scheme_id) if field.get("fieldId")
+        }
+        stale = sorted(current_field_ids - set(visibility))
+        if stale:
+            await self.remove_fields_from_field_scheme(scheme_id, field_ids=stale)
+
+        if not visibility:
+            return
+
+        # Associate every desired field, restricted where it is only visible
+        # to specific work types.
+        association_body: dict[str, Any] = {}
+        for field_id, restricted in visibility.items():
+            entry: dict[str, Any] = {"schemeIds": [_as_api_int(scheme_id)]}
+            if restricted:
+                entry["restrictedToWorkTypes"] = sorted(_as_api_int(wt) for wt in restricted)
+            association_body[field_id] = [entry]
+        for batch in _field_scheme_batches(association_body, self.FIELD_SCHEME_BATCH_SIZE):
+            await self._put_field_scheme_associations(batch)
+
+        # Set required flags: defaults from the "default" mapping, then
+        # per-work-type overrides from the specific mappings.
+        parameter_body: dict[str, Any] = {}
+        for field_id in visibility:
+            entry = {
+                "schemeIds": [_as_api_int(scheme_id)],
+                "parameters": {"isRequired": default_required.get(field_id, False)},
+            }
+            overrides = worktype_required.get(field_id) or {}
+            if overrides:
+                entry["workTypeParameters"] = [
+                    {"workTypeId": _as_api_int(wt), "isRequired": required}
+                    for wt, required in sorted(overrides.items())
+                ]
+            parameter_body[field_id] = [entry]
+        for batch in _field_scheme_batches(parameter_body, self.FIELD_SCHEME_BATCH_SIZE):
+            await self._put_field_scheme_parameters(batch)
+
+    async def field_option_maps(self, field_id: str) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        """Parent option values and cascading children already on the field."""
+        return await self._reflect_field_options(field_id)
