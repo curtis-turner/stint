@@ -36,7 +36,7 @@ CI applies that file to staging, then production, from the same source. A
 bad change rolls back to a known revision. The schema lives in your repo
 next to the code that depends on it.
 
-Status: `0.40.2`. Requires Python 3.11+. The schema plane, migration
+Status: `0.41.0`. Requires Python 3.11+. The schema plane, migration
 engine, ORM sessions, and the CLI are live-tenant verified against Jira
 Cloud (company-managed primary, team-managed opt-in). The API may still
 change within `0.x`.
