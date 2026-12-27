@@ -309,14 +309,15 @@ solution is planned.
   tenant and reconstructs the ID mapping by name/key. Only the revision pointer
   is not auto-derived; set it with `stamp --revision <rev>`.
 - **The lock is local.** `stint upgrade` takes an advisory `<state>.lock` on
-  the local filesystem. It serializes applies on one machine, not across
-  teammates or CI on different machines.
+  the local filesystem. The lock records hostname and PID. A same-host lock
+  whose PID is gone is reclaimed automatically; `--force-unlock` breaks a
+  lock that still looks live. The lock serializes applies on one machine,
+  not across teammates or CI on different machines.
 - **Coordinate writers.** Two people running `upgrade` against the same tenant
-  at once can double-apply ops and diverge the state file. The simplest safe
-  pattern is to **apply from one place** — a pipeline or one designated
-  machine — so applies serialize, with the state file injected into that
-  runner from private storage rather than the repo. Cross-machine locking is
-  tracked in #12.
+  at once can double-apply ops and diverge the state file. The supported
+  multi-writer pattern is **CI on `main`**: pipeline concurrency serializes
+  applies, with the state file injected into that runner from private
+  storage rather than the repo. See [State and locking](docs/guides/state-and-locking.md).
 
 ## Caveats
 

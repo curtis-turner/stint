@@ -8,7 +8,14 @@ import pytest
 
 from stint import StateFile, StateFileCorruptError, StateFileWriteError
 from stint.exceptions import ConfigurationError
-from stint.state.file import CustomFieldMapping, FieldConfigurationMapping, ProjectMapping, ScreenMapping, SimpleMapping
+from stint.state.file import (
+    CustomFieldMapping,
+    FieldConfigurationMapping,
+    ProjectMapping,
+    ScreenMapping,
+    SimpleMapping,
+    _fsync_directory,
+)
 
 
 def test_state_file_roundtrip_yaml():
@@ -92,6 +99,50 @@ def test_state_file_save_mid_write_crash_keeps_previous_file(tmp_path: Path, mon
 
     assert target.read_text(encoding="utf-8") == original
     assert [q.name for q in tmp_path.iterdir()] == ["dev.yaml"]
+
+
+def test_state_file_save_fsyncs_parent_directory(tmp_path: Path, monkeypatch):
+    """After os.replace the parent directory is fsync()ed so the rename sticks."""
+    seen: list[Path] = []
+    real = _fsync_directory
+
+    def spy(directory: Path) -> None:
+        seen.append(directory)
+        real(directory)
+
+    monkeypatch.setattr("stint.state.file._fsync_directory", spy)
+    target = tmp_path / "dev.yaml"
+    StateFile(env="dev", jira_url="https://dev.example.com").save(target)
+    assert seen == [tmp_path]
+    assert target.exists()
+
+
+def test_state_file_save_directory_fsync_failure_raises(tmp_path: Path, monkeypatch):
+    def boom(_directory: Path) -> None:
+        raise OSError("dir fsync failed")
+
+    monkeypatch.setattr("stint.state.file._fsync_directory", boom)
+    target = tmp_path / "dev.yaml"
+    with pytest.raises(StateFileWriteError, match="dir fsync failed"):
+        StateFile(env="dev", jira_url="https://dev.example.com").save(target)
+
+
+def test_fsync_directory_opens_and_syncs(tmp_path: Path):
+    _fsync_directory(tmp_path)
+
+
+def test_fsync_directory_without_o_directory(tmp_path: Path, monkeypatch):
+    monkeypatch.delattr(os, "O_DIRECTORY", raising=False)
+    _fsync_directory(tmp_path)
+
+
+def test_fsync_directory_open_failure_raises(tmp_path: Path, monkeypatch):
+    def boom(*_a, **_k):
+        raise OSError("cannot open dir")
+
+    monkeypatch.setattr(os, "open", boom)
+    with pytest.raises(OSError, match="cannot open dir"):
+        _fsync_directory(tmp_path)
 
 
 def test_state_file_save_unwritable_path_raises_stint_error(tmp_path: Path):
