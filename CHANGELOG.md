@@ -11,6 +11,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Fault-injection tests fail the Nth HTTP call, then re-run the migration. The helper covers the resume paths from items 13 through 20.
 - Offline tests cover the package, and CI fails when combined line and branch coverage falls below 100%.
 - The pre-commit hook runs the same 100% coverage gate when a commit changes `stint/`, `tests/`, or `pyproject.toml`. Install it with `uv run prek install`.
+- Pull requests run `mkdocs build --strict`. The docs workflow previously ran only on `main`. Pages deploy still happens only after a merge to `main`.
 
 ### Fixed
 
