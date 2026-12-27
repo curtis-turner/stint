@@ -6,6 +6,10 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Migration operations, the Jira Cloud dialect, and schema diff now live in packages. `from stint.migrations import op`, `from stint.dialects.jira.cloud import JiraCloudDialect`, and `from stint.autogen.diff import diff` still work.
+
 ## [0.40.2] - 2026-12-26
 
 ### Added
