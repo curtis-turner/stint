@@ -16,7 +16,7 @@ Retry policy:
   way the failure is re-raised as ``TransportError`` with
   ``status_code=None`` so callers can ``except StintError`` for every
   network failure path.
-Non-retryable HTTP errors (401/403/404/4xx) propagate immediately.
+Non-retryable HTTP errors (401/403/404/400/409/other 4xx) propagate immediately.
 
 Concurrency: at most ``max_concurrency`` requests are in flight at once
 (one semaphore slot per attempt; a slot is released during backoff sleeps,
@@ -39,6 +39,8 @@ import httpx2
 from stint.client.auth import Auth
 from stint.exceptions import (
     AuthenticationError,
+    BadRequestError,
+    ConflictError,
     NotFoundError,
     PermissionError,
     TransportError,
@@ -412,6 +414,18 @@ class JiraHTTPClient:
             # not exist, a deleted project, a typo'd resource path);
             # "404 from <url>" alone leaves all three indistinguishable.
             raise NotFoundError(f"404 from {url}" + (f": {described}" if described else ""))
+        if status == 400:
+            raise BadRequestError(
+                f"400 from {url}: {described}",
+                status_code=400,
+                body=full_body,
+            )
+        if status == 409:
+            raise ConflictError(
+                f"409 from {url}: {described}",
+                status_code=409,
+                body=full_body,
+            )
         if 500 <= status < 600:
             raise TransportError(
                 f"{status} from {url}: {described}",

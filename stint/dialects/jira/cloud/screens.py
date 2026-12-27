@@ -13,8 +13,8 @@ from stint.dialects.jira.cloud._helpers import (
     _transport_body,
 )
 from stint.exceptions import (
+    BadRequestError,
     ReflectionError,
-    TransportError,
 )
 from stint.state.snapshot import (
     IssueTypeScreenSchemeSnapshot,
@@ -48,7 +48,7 @@ class ScreensMixin(CloudDialectBase):
                 # screens system, and these are never stint-managed. Collect
                 # them and emit one summary instead of a per-screen warning
                 # that buries the real output (a busy tenant has dozens).
-                if isinstance(result, TransportError) and result.status_code == 400:
+                if isinstance(result, BadRequestError):
                     skipped.append(f"{header.id} ({header.name!r})")
                     continue
                 raise result
@@ -171,14 +171,14 @@ class ScreensMixin(CloudDialectBase):
                 f"{self.api_root}/screens/{screen_id}/tabs/{tab_id}/fields",
                 json={"fieldId": field_id},
             )
-        except TransportError as exc:
+        except BadRequestError as exc:
             # Re-running a partially applied migration hits this exact 400
             # for every field the first run already added ("The field with id
             # summary already exists on the screen."). The field is on the
             # tab, which is the declared state: treat it as done so resume
             # picks up where it left off instead of failing on the first
             # already-applied field.
-            if exc.status_code == 400 and "already exists on the screen" in _transport_body(exc):
+            if "already exists on the screen" in _transport_body(exc):
                 return
             raise
 

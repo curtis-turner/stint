@@ -115,7 +115,7 @@ class WorkflowsMixin(CloudDialectBase):
         statusCategory, statusReference, optional id/description).
         ``workflows`` entries: ``WorkflowCreate`` dicts (name, statuses by
         statusReference, transitions). Synchronous 200; 409 means another
-        workflow-config task is running — surfaced as TransportError.
+        workflow-config task is running — surfaced as ConflictError.
         Returns the response body (workflows with real ids + versions,
         statuses with real numeric ids).
         """

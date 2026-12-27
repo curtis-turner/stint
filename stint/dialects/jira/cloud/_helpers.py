@@ -7,7 +7,9 @@ from typing import Any, TypeAlias
 
 from stint.exceptions import (
     AuthenticationError,
+    BadRequestError,
     ConfigurationError,
+    ConflictError,
     ReflectionError,
     StintError,
     TransportError,
@@ -30,6 +32,9 @@ from stint.state.snapshot import (
     WorkflowSchemeSnapshot,
     WorkflowSnapshot,
 )
+
+# Errors that keep the untruncated response body for classification.
+_BodyError = TransportError | BadRequestError | ConflictError
 
 
 async def _anonymous_credentials_problem(client: Any) -> str | None:
@@ -79,12 +84,12 @@ def _expect_id(result: Any, where: str) -> str:
     return str(result["id"])
 
 
-def _transport_body(exc: TransportError) -> str:
+def _transport_body(exc: _BodyError) -> str:
     """The full error body when available, else the exception message.
 
-    ``TransportError.body`` carries the untruncated response text; older
-    messages (or callers constructing TransportError by hand) only have the
-    truncated text in the message string.
+    ``body`` carries the untruncated response text; older messages (or
+    callers constructing the error by hand) only have the truncated text
+    in the message string.
     """
     if isinstance(exc.body, str) and exc.body:
         return exc.body
@@ -124,14 +129,14 @@ def _failed_field_rows(error_body: str) -> dict[str, str] | None:
     return failed
 
 
-def _is_retired_field_configuration_error(exc: TransportError) -> bool:
+def _is_retired_field_configuration_error(exc: _BodyError) -> bool:
     """True for the specific 400 Jira returns for the retired classic API."""
     if exc.status_code != 400:
         return False
     return all(hint in _transport_body(exc) for hint in _RETIRED_FC_HINTS)
 
 
-def _is_duplicate_member_400(exc: TransportError) -> bool:
+def _is_duplicate_member_400(exc: _BodyError) -> bool:
     """True for the exact 400 Jira returns when re-adding a security-level
     member that is already in the level: ``{"errorMessages": ["Issue
     security scheme level member with the type user already exists."],
@@ -159,7 +164,7 @@ def _is_duplicate_member_400(exc: TransportError) -> bool:
     return not errors
 
 
-def _maybe_wrap_retired_field_configuration(exc: TransportError) -> BaseException:
+def _maybe_wrap_retired_field_configuration(exc: _BodyError) -> BaseException:
     """Translate Jira Cloud's retired-field-configuration 400 into a
     ConfigurationError, with a pointer to the replacement Field Schemes API.
 
@@ -168,7 +173,7 @@ def _maybe_wrap_retired_field_configuration(exc: TransportError) -> BaseExceptio
     classic endpoints return 400 with ``Cannot create a new field
     configuration. Please use Field Scheme instead.`` rather than 410 or
     404, so this is a content-shape check, not a status-code one. Any
-    other 4xx keeps the original TransportError so the caller still sees
+    other 4xx keeps the original error so the caller still sees
     a real wire error.
 
     ``create_field_configuration`` already re-probes and retries on the v2
@@ -261,6 +266,7 @@ __all__ = [
     "_anonymous_credentials_problem",
     "_unassociated_fields_as_hidden",
     "_expect_id",
+    "_BodyError",
     "_transport_body",
     "_failed_field_rows",
     "_is_retired_field_configuration_error",

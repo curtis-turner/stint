@@ -12,10 +12,10 @@ from stint.dialects.jira.cloud._helpers import (
     _transport_body,
 )
 from stint.exceptions import (
+    BadRequestError,
     ConfigurationError,
     NotFoundError,
     ReflectionError,
-    TransportError,
 )
 from stint.holders import HolderKind, is_holder_kind
 from stint.state.snapshot import (
@@ -206,8 +206,8 @@ class PermissionsMixin(CloudDialectBase):
                 f"{self.api_root}/permissionscheme/{scheme_id}/permission",
                 json={"permission": permission, "holder": holder},
             )
-        except TransportError as exc:
-            if exc.status_code == 400 and "already" in _transport_body(exc).lower():
+        except BadRequestError as exc:
+            if "already" in _transport_body(exc).lower():
                 return ""
             raise
         return _expect_id(result, f"POST {self.api_root}/permissionscheme/{scheme_id}/permission")

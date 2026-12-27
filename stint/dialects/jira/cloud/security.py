@@ -13,9 +13,9 @@ from stint.dialects.jira.cloud._helpers import (
     _is_duplicate_member_400,
 )
 from stint.exceptions import (
+    BadRequestError,
     NotFoundError,
     ReflectionError,
-    TransportError,
 )
 from stint.state.snapshot import (
     SecurityLevelMemberSnapshot,
@@ -368,7 +368,7 @@ class SecurityMixin(CloudDialectBase):
                 f"{self.api_root}/issuesecurityschemes/{scheme_id}/level/{level_id}/member",
                 json=body,
             )
-        except TransportError as exc:
+        except BadRequestError as exc:
             # A member already in the level (added out-of-band, or by a run
             # that crashed between the PUT and the state persist) makes re-runs
             # 400 with this exact body. That member is present, so swallowing

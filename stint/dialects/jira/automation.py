@@ -23,7 +23,15 @@ from urllib.parse import parse_qs
 
 from stint.client.http import JiraHTTPClient
 from stint.dialects.jira import common
-from stint.exceptions import NotFoundError, PermissionError, ReflectionError, StintError, TransportError
+from stint.exceptions import (
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    PermissionError,
+    ReflectionError,
+    StintError,
+    TransportError,
+)
 from stint.state.snapshot import AutomationRuleSnapshot
 
 # Page-loop budget shared with the other reflect loops.
@@ -196,7 +204,7 @@ class AutomationRuleClient:
                     "projectPermissions": [{"permissions": list(permissions), "projects": [int(project_id)]}],
                 },
             )
-        except (PermissionError, NotFoundError, TransportError):
+        except (PermissionError, NotFoundError, BadRequestError, ConflictError, TransportError):
             return None
         out: dict[str, bool] = {key: False for key in permissions}
         for entry in (payload or {}).get("projectPermissions") or []:
@@ -266,7 +274,7 @@ class AutomationRuleClient:
         """
         try:
             summaries = await self.list_rule_summaries()
-        except (PermissionError, NotFoundError, TransportError) as e:
+        except (PermissionError, NotFoundError, BadRequestError, ConflictError, TransportError) as e:
             warnings.warn(f"automation rule reflection skipped ({e})", stacklevel=2)
             return {}
         # One GET per rule; independent reads, so they fan out (38 rules

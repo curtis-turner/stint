@@ -151,11 +151,14 @@ async def test_retry_after_http_date_negative_and_missing(monkeypatch: pytest.Mo
 @pytest.mark.asyncio
 @respx.mock
 async def test_unwrap_error_statuses_and_non_json_success():
-    from stint.exceptions import AuthenticationError, NotFoundError, PermissionError
+    from stint.exceptions import AuthenticationError, BadRequestError, ConflictError, NotFoundError, PermissionError
 
     respx.get(f"{BASE}/401").mock(return_value=httpx.Response(401, json={"errorMessages": ["no"]}))
     respx.get(f"{BASE}/403").mock(return_value=httpx.Response(403, text=""))
     respx.get(f"{BASE}/404").mock(return_value=httpx.Response(404, text=""))
+    respx.get(f"{BASE}/400").mock(return_value=httpx.Response(400, json={"errorMessages": ["bad"]}))
+    respx.get(f"{BASE}/409").mock(return_value=httpx.Response(409, json={"errorMessages": ["conflict"]}))
+    respx.get(f"{BASE}/422").mock(return_value=httpx.Response(422, json={"errorMessages": ["unmapped"]}))
     respx.get(f"{BASE}/html").mock(return_value=httpx.Response(200, text="<html>portal</html>"))
     respx.get(f"{BASE}/bytes").mock(return_value=httpx.Response(200, content=b"abc"))
     respx.delete(f"{BASE}/gone").mock(return_value=httpx.Response(204))
@@ -167,6 +170,17 @@ async def test_unwrap_error_statuses_and_non_json_success():
             await client.get_json("/403")
         with pytest.raises(NotFoundError):
             await client.get_json("/404")
+        with pytest.raises(BadRequestError) as bad:
+            await client.get_json("/400")
+        assert bad.value.status_code == 400
+        assert "bad" in (bad.value.body or "")
+        with pytest.raises(ConflictError) as conflict:
+            await client.get_json("/409")
+        assert conflict.value.status_code == 409
+        assert "conflict" in (conflict.value.body or "")
+        with pytest.raises(TransportError) as unmapped:
+            await client.get_json("/422")
+        assert unmapped.value.status_code == 422
         with pytest.raises(TransportError, match="non-JSON"):
             await client.get_json("/html")
         assert await client.get_bytes("/bytes") == b"abc"

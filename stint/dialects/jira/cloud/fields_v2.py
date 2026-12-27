@@ -22,6 +22,7 @@ from stint.dialects.jira.cloud._helpers import (
     _unassociated_fields_as_hidden,
 )
 from stint.exceptions import (
+    BadRequestError,
     ConfigurationError,
     NotFoundError,
     PermissionError,
@@ -73,16 +74,15 @@ class FieldsV2Mixin(CloudDialectBase):
             # 404 = the tenant does not expose the Field Schemes API.
             version = self.FIELD_CONFIG_API_V1
             self._field_config_api_cache = version
-        except TransportError as exc:
-            if exc.status_code == 400:
-                # A 400 from the probe itself is a server-side answer that
-                # the API is not available here — cache v1 for this run.
-                version = self.FIELD_CONFIG_API_V1
-                self._field_config_api_cache = version
-            else:
-                # Transient/infra failure: answer v1 for this call only,
-                # without caching, so the next call re-probes (H6).
-                version = self.FIELD_CONFIG_API_V1
+        except BadRequestError:
+            # A 400 from the probe itself is a server-side answer that
+            # the API is not available here — cache v1 for this run.
+            version = self.FIELD_CONFIG_API_V1
+            self._field_config_api_cache = version
+        except TransportError:
+            # Transient/infra failure: answer v1 for this call only,
+            # without caching, so the next call re-probes (H6).
+            version = self.FIELD_CONFIG_API_V1
         except Exception:  # noqa: BLE001 - capability probes must never break a run
             # Same rule: never cache on unexpected failures.
             version = self.FIELD_CONFIG_API_V1
@@ -109,9 +109,9 @@ class FieldsV2Mixin(CloudDialectBase):
             )
         except NotFoundError:
             return self.FIELD_CONFIG_API_V1
-        except TransportError as exc:
-            if exc.status_code == 400:
-                return self.FIELD_CONFIG_API_V1
+        except BadRequestError:
+            return self.FIELD_CONFIG_API_V1
+        except TransportError:
             return "unknown"
         except PermissionError:
             return "unknown"
@@ -458,7 +458,7 @@ class FieldsV2Mixin(CloudDialectBase):
                 f"{self.api_root}/fieldconfiguration",
                 json=body,
             )
-        except TransportError as exc:
+        except BadRequestError as exc:
             # The rollout is progressive: a tenant may have been migrated
             # between our probe and this write. Re-probe and retry on v2
             # before falling back to the actionable retirement error.
@@ -471,7 +471,7 @@ class FieldsV2Mixin(CloudDialectBase):
 
     async def _retry_v2_after_retired(
         self,
-        exc: TransportError,
+        exc: BadRequestError,
         v2: Callable[[], Awaitable[Any]],
     ) -> Any:
         """Retry a classic create on Field Schemes after the retired-API 400.
@@ -484,7 +484,7 @@ class FieldsV2Mixin(CloudDialectBase):
             return await v2()
         raise _maybe_wrap_retired_field_configuration(exc) from exc
 
-    async def _refuse_classic_id_replay(self, exc: TransportError, *, kind: str, object_id: str) -> None:
+    async def _refuse_classic_id_replay(self, exc: BadRequestError, *, kind: str, object_id: str) -> None:
         """Refuse to replay a classic id on Field Schemes.
 
         The retired-API 400 means this tenant has moved. The id in state is
@@ -505,7 +505,7 @@ class FieldsV2Mixin(CloudDialectBase):
         if not await self._field_config_api_is_v2():
             try:
                 await self.client.delete(f"{self.api_root}/fieldconfiguration/{fc_id}")
-            except TransportError as exc:
+            except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration", object_id=fc_id)
             return
         await self.delete_field_scheme(fc_id)
@@ -528,7 +528,7 @@ class FieldsV2Mixin(CloudDialectBase):
                 return
             try:
                 await self.client.put_json(f"{self.api_root}/fieldconfiguration/{fc_id}", json=body)
-            except TransportError as exc:
+            except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration", object_id=fc_id)
             return
         await self.update_field_scheme(fc_id, name=name, description=description)
@@ -557,7 +557,7 @@ class FieldsV2Mixin(CloudDialectBase):
                         ]
                     },
                 )
-            except TransportError as exc:
+            except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration", object_id=fc_id)
             return
         await self._set_field_scheme_item(
@@ -609,7 +609,7 @@ class FieldsV2Mixin(CloudDialectBase):
                     f"{self.api_root}/fieldconfigurationscheme",
                     json=body,
                 )
-            except TransportError as exc:
+            except BadRequestError as exc:
                 result = await self._retry_v2_after_retired(
                     exc,
                     lambda: self.create_field_configuration_scheme(name=name, description=description),
@@ -624,7 +624,7 @@ class FieldsV2Mixin(CloudDialectBase):
         if not await self._field_config_api_is_v2():
             try:
                 await self.client.delete(f"{self.api_root}/fieldconfigurationscheme/{scheme_id}")
-            except TransportError as exc:
+            except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
             return
         await self.delete_field_scheme(scheme_id)
@@ -649,7 +649,7 @@ class FieldsV2Mixin(CloudDialectBase):
                     f"{self.api_root}/fieldconfigurationscheme/{scheme_id}",
                     json=body,
                 )
-            except TransportError as exc:
+            except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
             return
         await self.update_field_scheme(scheme_id, name=name, description=description)
@@ -670,7 +670,7 @@ class FieldsV2Mixin(CloudDialectBase):
                     f"{self.api_root}/fieldconfigurationscheme/{scheme_id}/mapping",
                     json={"mappings": mappings},
                 )
-            except TransportError as exc:
+            except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
             return
         await self._set_field_scheme_mappings(scheme_id, mappings=mappings)
@@ -687,7 +687,7 @@ class FieldsV2Mixin(CloudDialectBase):
                     f"{self.api_root}/fieldconfigurationscheme/project",
                     json={"fieldConfigurationSchemeId": scheme_id, "projectId": project_id},
                 )
-            except TransportError as exc:
+            except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
             return
         await self.associate_projects_with_field_scheme(
@@ -970,7 +970,7 @@ class FieldsV2Mixin(CloudDialectBase):
         the parameter (live v2 tenant, 2026-11: 64 system/custom fields, e.g.
         "Field created cannot have required changed"). Such a field already
         behaves as-required as declared, so with the full per-item body
-        (``TransportError.body``) the denied fields are dropped and the
+        (``BadRequestError.body``) the denied fields are dropped and the
         remainder re-sent, instead of splitting every field into its own
         request. An unparseable body or any unrecognized per-item error is a
         real failure and re-raises.
@@ -982,9 +982,7 @@ class FieldsV2Mixin(CloudDialectBase):
             try:
                 await self.client.put_json(self._field_schemes_path("fields", "parameters"), json=pending)
                 return
-            except TransportError as exc:
-                if exc.status_code != 400:
-                    raise
+            except BadRequestError as exc:
                 body = _transport_body(exc)
                 failed = _failed_field_rows(body)
                 if failed is None:
@@ -1019,9 +1017,7 @@ class FieldsV2Mixin(CloudDialectBase):
             try:
                 await self.client.put_json(self._field_schemes_path("fields"), json=pending)
                 return
-            except TransportError as exc:
-                if exc.status_code != 400:
-                    raise
+            except BadRequestError as exc:
                 failed = _failed_field_rows(_transport_body(exc))
                 if failed is None:
                     raise

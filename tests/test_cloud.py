@@ -417,7 +417,7 @@ async def test_add_issue_security_level_member_tolerates_duplicate_400():
     level (added out-of-band, or by a run that crashed before its state
     persist). That member is present, so the add must act as a no-op —
     aborting made every mixed-scheme upgrade repeat forever."""
-    from stint.exceptions import TransportError
+    from stint.exceptions import BadRequestError
 
     duplicate_body = {
         "errorMessages": ["Issue security scheme level member with the type user already exists."],
@@ -434,7 +434,7 @@ async def test_add_issue_security_level_member_tolerates_duplicate_400():
             scheme_id="sc-9", level_id="10022", member_type="user", member_id_or_name="acct-1"
         )
         # Any unrecognized 400 must still propagate:
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await eng.dialect.add_issue_security_level_member(
                 scheme_id="sc-9", level_id="10022", member_type="user", member_id_or_name="acct-1"
             )
@@ -763,10 +763,10 @@ async def test_set_field_scheme_item_tolerates_immutable_required_parameter():
             },
         )
     )
-    from stint.exceptions import TransportError
+    from stint.exceptions import BadRequestError
 
     async with _cloud_engine() as eng:
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await eng.dialect.set_field_configuration_item("53", field_id="summary", required=True)
 
 
@@ -876,11 +876,11 @@ async def test_update_issue_security_scheme_sends_changed_fields():
 # ── SECURITY_SCHEME_ISSUE findings 3, 4, 7 ───────────────────────────
 @pytest.mark.asyncio
 @respx.mock
-async def test_transport_error_carries_full_body_and_truncated_message():
+async def test_bad_request_error_carries_full_body_and_truncated_message():
     """Dialect helpers classify errors by parsing the JSON body; the message
     truncates at 200 chars, which made multi-item bodies unparseable and a
     tolerable error surfaced as a failure (finding 3)."""
-    from stint.exceptions import TransportError
+    from stint.exceptions import BadRequestError
 
     long_results = {
         "results": [
@@ -893,7 +893,7 @@ async def test_transport_error_carries_full_body_and_truncated_message():
     )
     engine = _cloud_engine()
     try:
-        with pytest.raises(TransportError) as exc_info:
+        with pytest.raises(BadRequestError) as exc_info:
             await engine.dialect.create_field_configuration(name="X")
     finally:
         await engine.close()
@@ -910,9 +910,9 @@ async def test_error_message_names_the_rejected_field_pointer():
     """Jira's 4xx bodies carry per-field pointers (the rule-management API
     answers {"errors": [{"title": ..., "field": "component:..."}]}). A raw
     200-char cut hid the pointer that names the rejected component — the
-    report needed a wrapper printing TransportError.body to find it. The
+    report needed a wrapper printing the error body to find it. The
     message now extracts the pointers."""
-    from stint.exceptions import TransportError
+    from stint.exceptions import BadRequestError
 
     respx.post(f"{CLOUD_ROOT}/anything").mock(
         return_value=httpx.Response(
@@ -932,7 +932,7 @@ async def test_error_message_names_the_rejected_field_pointer():
     )
     engine = _cloud_engine()
     try:
-        with pytest.raises(TransportError) as exc_info:
+        with pytest.raises(BadRequestError) as exc_info:
             await engine.dialect.client.post_json(f"{CLOUD_ROOT}/anything", json={})
     finally:
         await engine.close()
@@ -947,7 +947,7 @@ async def test_add_screen_tab_field_tolerates_already_exists_400():
     """Re-running a partially applied migration hits "The field with id
     summary already exists on the screen." for every field the first run
     added; resume must treat that as done, not fail (finding 4)."""
-    from stint.exceptions import TransportError
+    from stint.exceptions import BadRequestError
 
     post = respx.post(f"{CLOUD_ROOT}/screens/11655/tabs/11661/fields").mock(
         side_effect=[
@@ -960,7 +960,7 @@ async def test_add_screen_tab_field_tolerates_already_exists_400():
     )
     async with _cloud_engine() as eng:
         await eng.dialect.add_screen_tab_field("11655", "11661", field_id="summary")
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await eng.dialect.add_screen_tab_field("11655", "11661", field_id="summary")
     assert len(post.calls) == 2
 

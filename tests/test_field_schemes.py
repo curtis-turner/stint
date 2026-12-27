@@ -659,10 +659,10 @@ async def test_associate_fields_raise_on_unrecognized_per_item_400():
             json={"results": [{"fieldId": "summary", "success": False, "error": "scheme is locked"}]},
         )
     )
-    from stint.exceptions import TransportError
+    from stint.exceptions import BadRequestError
 
     async with _engine() as eng:
-        with pytest.raises(TransportError):
+        with pytest.raises(BadRequestError):
             await eng.dialect.associate_fields_with_field_scheme("1103", field_ids=["summary"])
 
 
