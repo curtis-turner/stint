@@ -6,6 +6,8 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.40.2] - 2026-12-26
+
 ### Added
 
 - Tests reset the process-wide registry from one autouse fixture in `tests/conftest.py`. Per-file copies are gone, and `test_adf.py` no longer leaks `SimpleIssue` into later tests.
@@ -1828,7 +1830,8 @@ end-to-end against Jira Data Center and Jira Cloud.
 - TMP awareness: project style tracked in state, CMP-only ops raise
   `UnsupportedTMPOpError` with a deep link to the Jira UI.
 
-[Unreleased]: https://github.com/curtis-turner/stint/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/curtis-turner/stint/compare/v0.40.2...HEAD
+[0.40.2]: https://github.com/curtis-turner/stint/compare/v0.40.1...v0.40.2
 [0.22.0]: https://github.com/curtis-turner/stint/compare/v0.21.0...v0.22.0
 [0.18.1]: https://github.com/curtis-turner/stint/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/curtis-turner/stint/compare/v0.17.0...v0.18.0
