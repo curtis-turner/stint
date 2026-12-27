@@ -185,6 +185,7 @@ def test_state_lock_acquires_and_releases(tmp_path):
     assert lock_file.exists()
     body = lock_file.read_text(encoding="utf-8")
     assert f"pid={os.getpid()}" in body
+    assert "hostname=" in body
     lock.release()
     assert not lock_file.exists()
 
@@ -269,6 +270,7 @@ def test_state_lock_records_the_ownership_token(tmp_path):
         body = lock_file.read_text(encoding="utf-8")
         assert "token=" in body
         assert f"pid={os.getpid()}" in body
+        assert "hostname=" in body
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -276,9 +278,16 @@ def test_state_lock_records_the_ownership_token(tmp_path):
 # is read, and a mid-flight failure cannot leak the lock file.
 # ──────────────────────────────────────────────────────────────────────
 def _hold_lock(tmp_path):
-    """Pre-create ``<state>.lock`` as if another process holds it."""
+    """Pre-create ``<state>.lock`` as if another host holds it.
+
+    A remote hostname is not stale-reclaimed: this process cannot prove
+    that PID is gone. A local dead PID would be taken over.
+    """
     state_path = tmp_path / "state.yaml"
-    (tmp_path / "state.yaml.lock").write_text("pid=999999\nacquired_at=2000-01-01T00:00:00+00:00\n", encoding="utf-8")
+    (tmp_path / "state.yaml.lock").write_text(
+        "hostname=other-host.example\npid=999999\nacquired_at=2000-01-01T00:00:00+00:00\n",
+        encoding="utf-8",
+    )
     return state_path
 
 

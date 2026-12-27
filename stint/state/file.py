@@ -22,6 +22,18 @@ from stint.exceptions import ConfigurationError, StateFileCorruptError, StateFil
 SCHEMA_VERSION = 1
 
 
+def _fsync_directory(directory: Path) -> None:
+    """Flush the directory entry after ``os.replace`` so the rename survives a crash."""
+    flags = os.O_RDONLY
+    if hasattr(os, "O_DIRECTORY"):
+        flags |= os.O_DIRECTORY
+    fd = os.open(directory, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _normalize_target_url(url: str) -> str:
     """Compare form for env/URL mismatch checks (M7): strip a dialect prefix
     (state files written before that normalization may carry one) and any
@@ -703,12 +715,13 @@ class StateFile:
         Content goes to a sibling temp file in the target's directory (so
         ``os.replace`` never crosses a filesystem), is fsync()ed, then is
         moved onto the target with ``os.replace`` -- atomic on POSIX and
-        Windows. A crash, Ctrl-C, or full disk mid-write leaves either the
-        previous complete file or the complete new one, never a truncated
-        half-file: this file is the only record of alias -> Jira ID
-        mappings. Failures raise ``StateFileWriteError`` (a ``StintError``),
-        not a raw ``OSError``, so the CLI prints a message rather than a
-        traceback.
+        Windows. The parent directory is then fsync()ed so the rename is
+        durable across a crash. A crash, Ctrl-C, or full disk mid-write
+        leaves either the previous complete file or the complete new one,
+        never a truncated half-file: this file is the only record of
+        alias -> Jira ID mappings. Failures raise ``StateFileWriteError``
+        (a ``StintError``), not a raw ``OSError``, so the CLI prints a
+        message rather than a traceback.
         """
         p = Path(path)
         StateFile.ensure_writable(p)
@@ -720,6 +733,7 @@ class StateFile:
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp_name, p)
+                _fsync_directory(p.parent)
             except BaseException:
                 # Never strand a partial temp file beside the state file.
                 Path(tmp_name).unlink(missing_ok=True)

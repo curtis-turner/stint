@@ -102,6 +102,10 @@ async def apply(
             ),
         ),
     ] = False,
+    force_unlock: Annotated[
+        bool,
+        Parameter(negative=(), help="Break an existing state lock before acquiring. Use when a lock is stuck."),
+    ] = False,
 ) -> int:
     """Reflect a team-managed project, diff it against schema, and apply."""
     state = default_state_path(state, env)
@@ -149,13 +153,13 @@ async def apply(
     StateFile.ensure_writable(state_path)
     # Construct the engine *before* acquiring the lock (H3): if construction
     # raised while holding the lock, release() would never run and the
-    # lock file would leak (a permanent lockout with no stale detection).
+    # lock file would leak until stale detection or --force-unlock cleared it.
     tmp_eng = create_tmp_engine(base_url, auth=auth_obj, dialect=chosen_dialect, verify_ssl=not no_verify_ssl)
     try:
         # Lock before load (H3): a state file read before the lock can be
         # stale by the time we hold it, and the whole-file saves below would
         # clobber whatever another process applied in between.
-        with StateLock(state):
+        with StateLock(state, force_unlock=force_unlock):
             if state_path.exists():
                 state_file = StateFile.load(state_path)
                 # Refuse a tenant/env mismatch (M7) — same wrong-tenant hazard

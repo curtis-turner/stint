@@ -34,6 +34,7 @@ $ stint --help
 | `--token-env` / `--user-env` | Env-var names holding the token and username (default `STINT_TOKEN` / `STINT_USER`). |
 | `--dialect` | Dialect override for the URL-less case. |
 | `--no-verify-ssl` | Skip TLS verification (self-signed dev proxies). |
+| `--force-unlock` | On `upgrade`, `downgrade`, `stamp`, and `apply`: break an existing `<state>.lock` before acquiring. Same-host stale locks (dead PID) are reclaimed without this flag. See [State and locking](state-and-locking.md). |
 
 The migration commands (`revision`, `upgrade`, `downgrade`, `history`) and `stamp --revision` default `--migrations-dir` to `migrations/`.
 
@@ -61,7 +62,7 @@ $ stint validate --schema schemas/platform.py
 $ stint revision --autogenerate --schema schemas.platform --env dev -m "add severity"
 $ stint upgrade --env dev
 
-# CI (single writer per tenant)
+# CI on main (supported multi-writer pattern: one pipeline applies)
 $ stint upgrade --env prod
 ```
 

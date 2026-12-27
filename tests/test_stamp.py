@@ -448,7 +448,10 @@ def test_cli_stamp_refuses_when_state_lock_held(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("STINT_TOKEN", "tok")
     state_path = tmp_path / "state.yaml"
     lock_path = tmp_path / "state.yaml.lock"
-    lock_path.write_text("pid=999999\nacquired_at=2000-01-01T00:00:00+00:00\n", encoding="utf-8")
+    lock_path.write_text(
+        "hostname=other-host.example\npid=999999\nacquired_at=2000-01-01T00:00:00+00:00\n",
+        encoding="utf-8",
+    )
 
     rc = main(
         [

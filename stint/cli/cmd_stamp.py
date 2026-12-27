@@ -64,6 +64,10 @@ async def stamp(
         str | None,
         Parameter(help="Mark the state file at this revision id (default: leave unchanged)."),
     ] = None,
+    force_unlock: Annotated[
+        bool,
+        Parameter(negative=(), help="Break an existing state lock before acquiring. Use when a lock is stuck."),
+    ] = False,
 ) -> int:
     """Brownfield: populate state by matching schema declarations to existing Jira objects."""
     if revision:
@@ -90,7 +94,7 @@ async def stamp(
     state_path = Path(state)
     # Fail before the (slow) reflect if the state can't be recorded.
     StateFile.ensure_writable(state_path)
-    with StateLock(state):
+    with StateLock(state, force_unlock=force_unlock):
         # Load inside the lock (H3): stamp populates and saves the same
         # whole-file state the other commands lock, so the lock must span
         # load-stamp-save, not the reflect alone. That includes the (slow)

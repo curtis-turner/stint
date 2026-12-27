@@ -49,6 +49,10 @@ async def upgrade(
     ] = None,
     no_verify_ssl: Annotated[bool, Parameter(negative=())] = False,
     to: Annotated[str | None, Parameter(help="Stop at a specific revision (default: head).")] = None,
+    force_unlock: Annotated[
+        bool,
+        Parameter(negative=(), help="Break an existing state lock before acquiring. Use when a lock is stuck."),
+    ] = False,
 ) -> int:
     """Run pending migrations against an env."""
     state = default_state_path(state, env)
@@ -69,7 +73,7 @@ async def upgrade(
         # Lock before load (H3): a state file read before the lock can be
         # stale by the time we hold it, and this file's whole-file saves
         # would clobber whatever another process applied in between.
-        with StateLock(state):
+        with StateLock(state, force_unlock=force_unlock):
             state_file = _load_or_init_state(state, env=env, jira_url=url)
             applied = await run_upgrade(engine, state_file, graph, state, target=to)
     finally:
@@ -108,6 +112,10 @@ async def downgrade(
         Parameter(help="Env var holding the username/email. Read from env config if omitted."),
     ] = None,
     no_verify_ssl: Annotated[bool, Parameter(negative=())] = False,
+    force_unlock: Annotated[
+        bool,
+        Parameter(negative=(), help="Break an existing state lock before acquiring. Use when a lock is stuck."),
+    ] = False,
 ) -> int:
     """Roll back to a prior revision."""
     state = default_state_path(state, env)
@@ -127,7 +135,7 @@ async def downgrade(
     target: str | None = None if revision == "base" else revision
     try:
         # Lock before load (H3) — same stale-state hazard as `upgrade` above.
-        with StateLock(state):
+        with StateLock(state, force_unlock=force_unlock):
             state_file = _load_or_init_state(state, env=env, jira_url=url)
             reversed_migrations = await run_downgrade(
                 engine,
