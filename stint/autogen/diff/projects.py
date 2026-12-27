@@ -18,9 +18,7 @@ from stint.autogen.diff._helpers import (
     _warn_orphans,
 )
 from stint.autogen.diff.changes import (
-    CreateIssueTypeScheme,
     CreateProject,
-    DeleteIssueTypeScheme,
     DeleteProject,
     DiffResult,
     SetProjectFieldConfigurationScheme,
@@ -29,12 +27,12 @@ from stint.autogen.diff.changes import (
     SetProjectIssueTypeScreenScheme,
     SetProjectPermissionScheme,
     SetProjectWorkflowScheme,
-    UpdateIssueTypeScheme,
     UpdateProject,
 )
 from stint.autogen.diff.permissions import (
     _resolve_project_key,
 )
+from stint.autogen.diff.simple import diff_kind
 from stint.autogen.diff.workflows import (
     _maybe_emit_set_workflow_scheme,
 )
@@ -48,67 +46,7 @@ def _diff_its(
     state: StateFile,
     allow_delete: bool,
 ) -> None:
-    for alias, want in desired.issuetype_schemes.items():
-        if alias not in state.issuetype_schemes:
-            r.changes.append(
-                CreateIssueTypeScheme(
-                    alias=alias,
-                    name=want.name,
-                    description=want.description,
-                    issuetypes=want.issuetypes,
-                    default_issuetype=want.default_issuetype,
-                )
-            )
-            continue
-        existing_id = state.issuetype_schemes[alias].id
-        actual = snapshot.issuetype_schemes.get(existing_id)
-        if actual is None:
-            r.warnings.append(
-                f"issuetype_scheme {alias!r}: state references id {existing_id!r} but it's not present in Jira"
-            )
-            continue
-        name_change = want.name if actual.name != want.name else None
-        desc_change = want.description if actual.description != want.description else None
-        # Compare desired issuetype aliases (resolved to ids via state) against actual ids.
-        desired_ids: list[str] = []
-        for it_alias in want.issuetypes:
-            m = state.issuetypes.get(it_alias)
-            if m is None:
-                # Member is a desired issuetype that hasn't been stamped/created yet —
-                # the diff for that issuetype runs earlier in the same migration. Skip
-                # the list-level compare; the create-side change is what matters here.
-                desired_ids = []
-                break
-            desired_ids.append(m.id)
-        members_change: tuple[str, ...] | None = None
-        if desired_ids and tuple(desired_ids) != tuple(actual.issuetype_ids):
-            members_change = want.issuetypes
-        default_m = state.issuetypes.get(want.default_issuetype)
-        default_change: str | None = None
-        if default_m is not None and actual.default_issuetype_id != default_m.id:
-            default_change = want.default_issuetype
-        if any(c is not None for c in (name_change, desc_change, members_change, default_change)):
-            r.changes.append(
-                UpdateIssueTypeScheme(
-                    alias=alias,
-                    name=name_change,
-                    description=desc_change,
-                    issuetypes=members_change,
-                    default_issuetype=default_change,
-                )
-            )
-
-    if allow_delete:
-        for alias in sorted(state.issuetype_schemes):
-            if alias not in desired.issuetype_schemes:
-                r.changes.append(DeleteIssueTypeScheme(alias=alias))
-    else:
-        _warn_orphans(
-            r,
-            "issuetype_scheme",
-            state.issuetype_schemes,
-            desired.issuetype_schemes,
-        )
+    diff_kind(r, desired, snapshot, state, allow_delete, "issuetype_scheme")
 
 
 # ── Projects ─────────────────────────────────────────────────────────

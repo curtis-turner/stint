@@ -11,6 +11,8 @@ test suite resets it between cases (``registry.reset()``).
 from __future__ import annotations
 
 import inspect
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from stint.exceptions import RegistryError
@@ -76,6 +78,83 @@ def _declaring_module() -> str:
     return ""
 
 
+@dataclass(frozen=True)
+class RegistryKind:
+    """One registry table. The 12 copies of register_* walk this row."""
+
+    attr: str
+    kind: str
+    alias_of: Callable[[Any], Any]
+    missing: Callable[[Any], str] | None = None
+    class_module: bool = False
+    kind_from_type: bool = False
+
+
+def _alias_attr(obj: Any) -> Any:
+    return getattr(obj, "alias", "")
+
+
+REGISTRY_KINDS: tuple[RegistryKind, ...] = (
+    RegistryKind(
+        attr="issuetypes",
+        kind="IssueType",
+        alias_of=lambda cls: getattr(cls, "__alias__", None),
+        missing=lambda cls: f"IssueType {cls.__name__} is missing __alias__",
+        class_module=True,
+    ),
+    RegistryKind(
+        attr="projects",
+        kind="Project",
+        alias_of=lambda cls: getattr(cls, "__key__", None),
+        missing=lambda cls: f"Project {cls.__name__} is missing __key__",
+        class_module=True,
+    ),
+    RegistryKind(attr="custom_fields", kind="CustomField", alias_of=_alias_attr),
+    RegistryKind(attr="screens", kind="Screen", alias_of=_alias_attr),
+    RegistryKind(attr="screen_schemes", kind="ScreenScheme", alias_of=_alias_attr),
+    RegistryKind(attr="field_configurations", kind="FieldConfiguration", alias_of=_alias_attr),
+    RegistryKind(
+        attr="security_schemes",
+        kind="SecurityScheme",
+        alias_of=_alias_attr,
+        missing=lambda _obj: "SecurityScheme declaration requires a non-empty alias",
+    ),
+    RegistryKind(
+        attr="permission_schemes",
+        kind="PermissionScheme",
+        alias_of=_alias_attr,
+        missing=lambda _obj: "PermissionScheme declaration requires a non-empty alias",
+    ),
+    RegistryKind(
+        attr="workflows",
+        kind="Workflow",
+        alias_of=_alias_attr,
+        missing=lambda _obj: "Workflow declaration requires a non-empty alias",
+    ),
+    RegistryKind(
+        attr="automation_rules",
+        kind="AutomationRule",
+        alias_of=_alias_attr,
+        missing=lambda obj: f"{type(obj).__name__} declaration requires a non-empty alias",
+        kind_from_type=True,
+    ),
+    RegistryKind(
+        attr="automation_rule_schemes",
+        kind="AutomationRuleScheme",
+        alias_of=_alias_attr,
+        missing=lambda _obj: "AutomationRuleScheme declaration requires a non-empty alias",
+    ),
+    RegistryKind(
+        attr="workflow_schemes",
+        kind="WorkflowScheme",
+        alias_of=_alias_attr,
+        missing=lambda _obj: "WorkflowScheme declaration requires a non-empty alias",
+    ),
+)
+
+REGISTRY_KIND_BY_ATTR: dict[str, RegistryKind] = {kind.attr: kind for kind in REGISTRY_KINDS}
+
+
 class Registry:
     """Tracks declared schema objects by alias and by Python class."""
 
@@ -99,141 +178,67 @@ class Registry:
         # the ProjectRole holder used inside grants.
         self.roles: dict[str, Any] = {}
 
+    def _register(self, spec: RegistryKind, obj: Any) -> None:
+        alias = spec.alias_of(obj)
+        if spec.missing is not None and not alias:
+            raise RegistryError(spec.missing(obj))
+        kind = type(obj).__name__ if spec.kind_from_type else spec.kind
+        module = obj.__module__ if spec.class_module else _declaring_module()
+        table = getattr(self, spec.attr)
+        known = table.get(alias)
+        if known is not None and known is not obj:
+            _check_replace_on_reload(kind=kind, alias=alias, known=known, incoming_module=module)
+        table[alias] = obj
+        obj._declared_module = module
+
     def register_issuetype(self, cls: type[IssueType]) -> None:
-        alias = getattr(cls, "__alias__", None)
-        if not alias:
-            raise RegistryError(f"IssueType {cls.__name__} is missing __alias__")
-        known = self.issuetypes.get(alias)
-        if known is not None and known is not cls:
-            _check_replace_on_reload(kind="IssueType", alias=alias, known=known, incoming_module=cls.__module__)
-        self.issuetypes[alias] = cls
-        # Declaring module for reload semantics / scoping (L18): classes get
-        # it from the import machinery, instances from frame inspection.
-        cls._declared_module = cls.__module__  # ty: ignore[unresolved-attribute]
+        self._register(REGISTRY_KIND_BY_ATTR["issuetypes"], cls)
 
     def register_project(self, cls: type[Project]) -> None:
-        key = getattr(cls, "__key__", None)
-        if not key:
-            raise RegistryError(f"Project {cls.__name__} is missing __key__")
-        known = self.projects.get(key)
-        if known is not None and known is not cls:
-            _check_replace_on_reload(kind="Project", alias=key, known=known, incoming_module=cls.__module__)
-        self.projects[key] = cls
-        # Declaring module for reload semantics / scoping (L18): classes get
-        # it from the import machinery, instances from frame inspection.
-        cls._declared_module = cls.__module__  # ty: ignore[unresolved-attribute]
+        self._register(REGISTRY_KIND_BY_ATTR["projects"], cls)
 
     def register_custom_field(self, field: CustomField) -> None:
-        module = _declaring_module()
-        known = self.custom_fields.get(field.alias)
-        if known is not None and known is not field:
-            _check_replace_on_reload(kind="CustomField", alias=field.alias, known=known, incoming_module=module)
-        self.custom_fields[field.alias] = field
-        field._declared_module = module
+        self._register(REGISTRY_KIND_BY_ATTR["custom_fields"], field)
 
     def register_screen(self, screen: Screen) -> None:
-        module = _declaring_module()
-        known = self.screens.get(screen.alias)
-        if known is not None and known is not screen:
-            _check_replace_on_reload(kind="Screen", alias=screen.alias, known=known, incoming_module=module)
-        self.screens[screen.alias] = screen
-        screen._declared_module = module
+        self._register(REGISTRY_KIND_BY_ATTR["screens"], screen)
 
     def register_screen_scheme(self, scheme: ScreenScheme) -> None:
-        module = _declaring_module()
-        known = self.screen_schemes.get(scheme.alias)
-        if known is not None and known is not scheme:
-            _check_replace_on_reload(kind="ScreenScheme", alias=scheme.alias, known=known, incoming_module=module)
-        self.screen_schemes[scheme.alias] = scheme
-        scheme._declared_module = module
+        self._register(REGISTRY_KIND_BY_ATTR["screen_schemes"], scheme)
 
     def register_field_configuration(self, fc: FieldConfiguration) -> None:
-        module = _declaring_module()
-        known = self.field_configurations.get(fc.alias)
-        if known is not None and known is not fc:
-            _check_replace_on_reload(kind="FieldConfiguration", alias=fc.alias, known=known, incoming_module=module)
-        self.field_configurations[fc.alias] = fc
-        fc._declared_module = module
+        self._register(REGISTRY_KIND_BY_ATTR["field_configurations"], fc)
 
     def register_security_scheme(self, scheme: SecurityScheme) -> None:
         """Register a schema-declared ``SecurityScheme`` (from its
         ``__post_init__``; reflection-built snapshots never touch the registry)."""
-        alias = getattr(scheme, "alias", "")
-        if not alias:
-            raise RegistryError("SecurityScheme declaration requires a non-empty alias")
-        module = _declaring_module()
-        known = self.security_schemes.get(alias)
-        if known is not None and known is not scheme:
-            _check_replace_on_reload(kind="SecurityScheme", alias=alias, known=known, incoming_module=module)
-        self.security_schemes[alias] = scheme
-        scheme._declared_module = module  # ty: ignore[unresolved-attribute]
+        self._register(REGISTRY_KIND_BY_ATTR["security_schemes"], scheme)
 
     def register_permission_scheme(self, scheme: PermissionScheme) -> None:
         """Register a schema-declared ``PermissionScheme`` (from its
         ``__post_init__``; reflection-built snapshots never touch the registry)."""
-        alias = getattr(scheme, "alias", "")
-        if not alias:
-            raise RegistryError("PermissionScheme declaration requires a non-empty alias")
-        module = _declaring_module()
-        known = self.permission_schemes.get(alias)
-        if known is not None and known is not scheme:
-            _check_replace_on_reload(kind="PermissionScheme", alias=alias, known=known, incoming_module=module)
-        self.permission_schemes[alias] = scheme
-        scheme._declared_module = module  # ty: ignore[unresolved-attribute]
+        self._register(REGISTRY_KIND_BY_ATTR["permission_schemes"], scheme)
 
     def register_workflow(self, workflow: Workflow) -> None:
         """Register a schema-declared ``Workflow`` (from its ``__post_init__``;
         reflection-built snapshots never touch the registry)."""
-        alias = getattr(workflow, "alias", "")
-        if not alias:
-            raise RegistryError("Workflow declaration requires a non-empty alias")
-        module = _declaring_module()
-        known = self.workflows.get(alias)
-        if known is not None and known is not workflow:
-            _check_replace_on_reload(kind="Workflow", alias=alias, known=known, incoming_module=module)
-        self.workflows[alias] = workflow
-        workflow._declared_module = module  # ty: ignore[unresolved-attribute]
+        self._register(REGISTRY_KIND_BY_ATTR["workflows"], workflow)
 
     def register_automation_rule(self, rule: Any) -> None:
         """Register a schema-declared ``AutomationRule``/``ControlFieldGuard``
         (from its ``__post_init__``; reflection-built snapshots never touch
         the registry)."""
-        kind = type(rule).__name__
-        alias = getattr(rule, "alias", "")
-        if not alias:
-            raise RegistryError(f"{kind} declaration requires a non-empty alias")
-        module = _declaring_module()
-        known = self.automation_rules.get(alias)
-        if known is not None and known is not rule:
-            _check_replace_on_reload(kind=kind, alias=alias, known=known, incoming_module=module)
-        self.automation_rules[alias] = rule
-        rule._declared_module = module
+        self._register(REGISTRY_KIND_BY_ATTR["automation_rules"], rule)
 
     def register_automation_rule_scheme(self, scheme: Any) -> None:
         """Register a schema-declared ``AutomationRuleScheme`` (from its
         ``__post_init__``; reflection-built snapshots never touch the registry)."""
-        alias = getattr(scheme, "alias", "")
-        if not alias:
-            raise RegistryError("AutomationRuleScheme declaration requires a non-empty alias")
-        module = _declaring_module()
-        known = self.automation_rule_schemes.get(alias)
-        if known is not None and known is not scheme:
-            _check_replace_on_reload(kind="AutomationRuleScheme", alias=alias, known=known, incoming_module=module)
-        self.automation_rule_schemes[alias] = scheme
-        scheme._declared_module = module
+        self._register(REGISTRY_KIND_BY_ATTR["automation_rule_schemes"], scheme)
 
     def register_workflow_scheme(self, scheme: WorkflowSchemeDeclaration) -> None:
         """Register a schema-declared ``WorkflowScheme`` (from its
         ``__post_init__``; reflection-built snapshots never touch the registry)."""
-        alias = getattr(scheme, "alias", "")
-        if not alias:
-            raise RegistryError("WorkflowScheme declaration requires a non-empty alias")
-        module = _declaring_module()
-        known = self.workflow_schemes.get(alias)
-        if known is not None and known is not scheme:
-            _check_replace_on_reload(kind="WorkflowScheme", alias=alias, known=known, incoming_module=module)
-        self.workflow_schemes[alias] = scheme
-        scheme._declared_module = module  # ty: ignore[unresolved-attribute]
+        self._register(REGISTRY_KIND_BY_ATTR["workflow_schemes"], scheme)
 
     def register_role(self, role: Any) -> None:
         """Register a ``Role`` declaration. Names are unique on the tenant."""
@@ -258,18 +263,8 @@ class Registry:
 
     def reset(self) -> None:
         """Used by tests to isolate state."""
-        self.issuetypes.clear()
-        self.projects.clear()
-        self.custom_fields.clear()
-        self.screens.clear()
-        self.screen_schemes.clear()
-        self.field_configurations.clear()
-        self.security_schemes.clear()
-        self.permission_schemes.clear()
-        self.workflows.clear()
-        self.workflow_schemes.clear()
-        self.automation_rules.clear()
-        self.automation_rule_schemes.clear()
+        for spec in REGISTRY_KINDS:
+            getattr(self, spec.attr).clear()
         self.roles.clear()
 
 
