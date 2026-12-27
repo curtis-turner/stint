@@ -9,6 +9,7 @@ from typing import Any
 from stint.dialects.jira import common
 from stint.dialects.jira.cloud._base import CloudDialectBase
 from stint.dialects.jira.cloud._helpers import (
+    _body,
     _expect_id,
     _is_duplicate_member_400,
 )
@@ -278,11 +279,7 @@ class SecurityMixin(CloudDialectBase):
 
         **Permissions required:** Administer Jira global permission.
         """
-        body: dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if description is not None:
-            body["description"] = description
+        body = _body(name=name, description=description)
         if not body:
             # An empty PUT body is rejected by Jira with a 400; a no-op
             # apply must not put a request on the wire at all (like every
@@ -416,11 +413,7 @@ class SecurityMixin(CloudDialectBase):
         description: str | None = None,
     ) -> None:
         """Rename or redescribe a level. An empty body is not sent (Jira 400s)."""
-        body: dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if description is not None:
-            body["description"] = description
+        body = _body(name=name, description=description)
         if not body:
             return
         await self.client.put_json(

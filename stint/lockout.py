@@ -27,6 +27,7 @@ grant's holder matches the account:
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from stint.holders import HolderKind, canonical_holder_kind
@@ -44,6 +45,21 @@ DEFAULT_SCHEME_GUARD_PERMISSIONS: tuple[str, ...] = (
     "TRANSITION_ISSUES",
     "CREATE_ISSUES",
 )
+
+
+@dataclass(frozen=True)
+class AccountFacts:
+    """Authenticated account id and group names used by lockout guards."""
+
+    account_id: str
+    groups: frozenset[str]
+
+    @classmethod
+    async def load(cls, dialect: Any) -> AccountFacts:
+        """Read ``my_account_id`` and ``user_groups`` once for a guard pass."""
+        account_id = await dialect.my_account_id()
+        groups = await dialect.user_groups(account_id)
+        return cls(account_id=str(account_id), groups=frozenset(groups))
 
 
 def holder_grants_permission(

@@ -12,6 +12,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Deletes, lockout guards, role lookups, JSON bodies, and field-configuration routing share helpers. A tracked delete still treats a Jira 404 as done. Role names resolve through one cached casefolded map. Field-configuration reads and writes go through one v1-or-v2 wrapper.
 - Dialect helpers that classified a Jira 400 now catch `BadRequestError`. A 400 or 409 is no longer a `TransportError`.
 - Permission, security, workflow-restrict, and role-actor holder types go through one `HolderKind`. Diff, check, and apply match `projectRole` without regard to case. `stint check` and `stint validate` identify declared `User`, `Group`, `ProjectRole`, and `Permission` holders with `isinstance`.
 - `CmpDialect` declares the company-managed methods migration ops call, including role-membership cache invalidation. Adding, removing, or renaming a project-role actor drops the cached memberships so later lockout guards see the live roles.

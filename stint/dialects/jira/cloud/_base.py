@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING, Any, ClassVar
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 from stint.client.http import JiraHTTPClient
+
+_T = TypeVar("_T")
 
 if TYPE_CHECKING:
     from stint.state.snapshot import (
@@ -40,6 +42,9 @@ class CloudDialectBase:
     _user_groups_cache: dict[str, frozenset[str]]
     _role_membership_cache: dict[tuple[str, str], set[str]]
     _global_roles_cache: dict[str, str] | None
+    _global_roles_folded: dict[str, str] | None
+    _project_roles_cache: dict[str, dict[str, str]]
+    _project_roles_folded: dict[str, dict[str, str]]
 
     if TYPE_CHECKING:
 
@@ -49,6 +54,8 @@ class CloudDialectBase:
         async def field_config_api(self, *, force: bool = False) -> str: ...
 
         async def _field_config_api_is_v2(self) -> bool: ...
+
+        async def _v1_or_v2(self, v1: Callable[[], Awaitable[_T]], v2: Callable[[], Awaitable[_T]]) -> _T: ...
 
         def _iter_custom_field_payloads(self) -> AsyncIterator[dict[str, Any]]: ...
 
@@ -83,6 +90,8 @@ class CloudDialectBase:
         async def resolve_permission_holder(self, holder_type: str, holder_parameter: str) -> str: ...
 
         async def get_global_role_id(self, name: str) -> str: ...
+
+        async def _load_global_roles(self) -> dict[str, str]: ...
 
         def search(
             self,

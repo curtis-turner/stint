@@ -9,6 +9,7 @@ from stint.dialects.base import CmpDialect
 from stint.exceptions import StintError
 from stint.holders import HolderKind, is_holder_kind
 from stint.lockout import (
+    AccountFacts,
     account_sees_security_level,
     missing_permissions,
     restrict_rule_parameters,
@@ -35,8 +36,9 @@ async def _guard_role_removal(
     grants and raises before any write when a required permission would be
     lost.
     """
-    account_id = await dialect.my_account_id()
-    groups = await dialect.user_groups(account_id)
+    facts = await AccountFacts.load(dialect)
+    account_id = facts.account_id
+    groups = facts.groups
     memberships = await dialect.project_role_memberships(project_id, account_id)
     touches_account = (is_holder_kind(actor_type, HolderKind.USER) and actor_parameter == account_id) or (
         is_holder_kind(actor_type, HolderKind.GROUP)
@@ -141,8 +143,9 @@ async def _guard_security_member_removal(
     is not skipped.
     """
     dialect = ctx.engine.dialect
-    account_id = await dialect.my_account_id()
-    groups = await dialect.user_groups(account_id)
+    facts = await AccountFacts.load(dialect)
+    account_id = facts.account_id
+    groups = facts.groups
     live_members = await dialect.get_issue_security_level_members(mapping.id, level_id)
     current = [(member.type, member.parameter) for member in live_members]
     surviving = [
@@ -216,8 +219,9 @@ async def _guard_grant_change(
     grant_map: dict[str, list[tuple[str, str]]] = {}
     for perm, htype, hparam in surviving:
         grant_map.setdefault(perm, []).append((htype, hparam))
-    account_id = await dialect.my_account_id()
-    groups = await dialect.user_groups(account_id)
+    facts = await AccountFacts.load(dialect)
+    account_id = facts.account_id
+    groups = facts.groups
     roles_map: dict[str, str] = {}
     lead_cache: dict[str, str | None] = {}
     problems: list[str] = []
@@ -266,8 +270,9 @@ async def _guard_transition_changes(
     direction: unprovable holders never produce a violation)."""
     from stint.lockout import lost_transitions
 
-    account_id = await dialect.my_account_id()
-    account_groups = await dialect.user_groups(account_id)
+    facts = await AccountFacts.load(dialect)
+    account_id = facts.account_id
+    account_groups = facts.groups
     group_ids = await dialect.resolve_group_ids(sorted(account_groups)) if account_groups else {}
     role_ids: set[str] = set()
     held_permissions: set[str] = set()
@@ -331,8 +336,9 @@ async def _guard_project_scheme_switch(
     ``GET /mypermissions``). Raises listing the lost transitions."""
     from stint.lockout import lost_transitions
 
-    account_id = await dialect.my_account_id()
-    account_groups = await dialect.user_groups(account_id)
+    facts = await AccountFacts.load(dialect)
+    account_id = facts.account_id
+    account_groups = facts.groups
     group_ids = await dialect.resolve_group_ids(sorted(account_groups)) if account_groups else {}
     memberships = await dialect.project_role_memberships(project_id, account_id)
     global_roles = await dialect.global_project_role_ids()

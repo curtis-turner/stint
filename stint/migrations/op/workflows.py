@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from stint.dialects.base import CmpDialect
-from stint.exceptions import ConfigurationError, NotFoundError
+from stint.exceptions import ConfigurationError
 from stint.holders import HolderKind, is_holder_kind
 from stint.migrations.context import get_context
 from stint.migrations.exceptions import MigrationError
@@ -17,6 +17,7 @@ from stint.migrations.op._guards import (
 )
 from stint.migrations.op._helpers import (
     _clear_pending,
+    _delete_tracked,
     _existing_id_or_none,
     _pending_marker,
     _refuse_tmp,
@@ -538,15 +539,12 @@ async def delete_workflow(*, alias: str) -> None:
     Jira refuses for active/system/scheme-associated workflows — the
     emitted order deletes schemes (and unbinds projects) first."""
     ctx = get_context()
-    mapping = ctx.state.workflows.get(alias)
-    if mapping is None:
-        return
-    try:
-        await ctx.engine.dialect.delete_workflow(mapping.id)
-    except NotFoundError:
-        pass
-    del ctx.state.workflows[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.workflows,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_workflow(mapping.id),
+    )
 
 
 async def create_workflow_scheme(
@@ -709,15 +707,12 @@ async def delete_workflow_scheme(*, alias: str) -> None:
     Jira refuses while a project uses it (the emitted order unbinds
     projects first)."""
     ctx = get_context()
-    mapping = ctx.state.workflow_schemes.get(alias)
-    if mapping is None:
-        return
-    try:
-        await ctx.engine.dialect.delete_workflow_scheme(mapping.id)
-    except NotFoundError:
-        pass
-    del ctx.state.workflow_schemes[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.workflow_schemes,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_workflow_scheme(mapping.id),
+    )
 
 
 async def set_project_workflow_scheme(

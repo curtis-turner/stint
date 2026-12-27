@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from stint.dialects.base import CmpDialect
-from stint.exceptions import ConfigurationError, NotFoundError, StintError
+from stint.exceptions import ConfigurationError, StintError
 from stint.holders import holder_kind_key
 from stint.migrations.context import get_context
 from stint.migrations.exceptions import MigrationError
@@ -16,6 +16,7 @@ from stint.migrations.op._guards import (
 from stint.migrations.op._helpers import (
     _clear_pending,
     _delete_tolerate_404,
+    _delete_tracked,
     _existing_id_or_none,
     _refuse_tmp,
     _require_alias,
@@ -311,14 +312,13 @@ async def remove_issue_security_level_member(
             member_type=member_type,
             member_value=member_value,
         )
-    try:
-        await ctx.engine.dialect.remove_issue_security_level_member(
+    await _delete_tolerate_404(
+        ctx.engine.dialect.remove_issue_security_level_member(
             scheme_id=mapping.id,
             level_id=level_id,
             member_id=member_id,
         )
-    except NotFoundError:
-        pass
+    )
     _drop_security_member_value(mapping, level_alias, member_type, member_value)
     ctx.persist()
 
@@ -503,12 +503,12 @@ async def delete_issue_security_scheme(*, alias: str) -> None:
     a hand-written migration must unbind first (its 400 error surfaces here).
     """
     ctx = get_context()
-    mapping = ctx.state.security_schemes.get(alias)
-    if mapping is None:
-        return
-    await _delete_tolerate_404(ctx.engine.dialect.delete_issue_security_scheme(mapping.id))
-    del ctx.state.security_schemes[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.security_schemes,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_issue_security_scheme(mapping.id),
+    )
 
 
 async def _capture_level_ids(

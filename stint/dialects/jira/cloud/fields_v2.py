@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import warnings
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any
+from typing import Any, TypeVar
 
 from stint.dialects.jira import common
 from stint.dialects.jira.cloud._base import CloudDialectBase
 from stint.dialects.jira.cloud._helpers import (
     _TOLERABLE_PARAMETER_ERROR_FRAGMENTS,
     _as_api_int,
+    _body,
     _expect_id,
     _failed_field_rows,
     _field_scheme_batches,
@@ -35,6 +36,8 @@ from stint.state.snapshot import (
     FieldConfigurationSchemeSnapshot,
     FieldConfigurationSnapshot,
 )
+
+_T = TypeVar("_T")
 
 
 class FieldsV2Mixin(CloudDialectBase):
@@ -93,6 +96,12 @@ class FieldsV2Mixin(CloudDialectBase):
 
     async def _field_config_api_is_v2(self) -> bool:
         return await self.field_config_api() == self.FIELD_CONFIG_API_V2
+
+    async def _v1_or_v2(self, v1: Callable[[], Awaitable[_T]], v2: Callable[[], Awaitable[_T]]) -> _T:
+        """Run ``v2`` on Field Schemes tenants and ``v1`` on classic ones."""
+        if await self._field_config_api_is_v2():
+            return await v2()
+        return await v1()
 
     async def observe_field_config_api(self) -> str:
         """Which field-configuration API this tenant answers, without guessing.
@@ -211,21 +220,24 @@ class FieldsV2Mixin(CloudDialectBase):
 
     # ── Field configurations ─────────────────────────────────────────
     async def _reflect_field_configurations(self) -> dict[str, FieldConfigurationSnapshot]:
-        if await self._field_config_api_is_v2():
-            return await self._reflect_field_schemes_as_configurations()
-        headers: list[Any] = []
-        async for entry in common.paginate(self.client, f"{self.api_root}/fieldconfiguration"):
-            headers.append(common.parse_field_configuration_header(entry))
-        items_list = await asyncio.gather(*(self._reflect_field_configuration_items(header.id) for header in headers))
-        result: dict[str, FieldConfigurationSnapshot] = {}
-        for header, items in zip(headers, items_list, strict=True):
-            result[header.id] = FieldConfigurationSnapshot(
-                id=header.id,
-                name=header.name,
-                description=header.description,
-                items=items,
+        async def v1() -> dict[str, FieldConfigurationSnapshot]:
+            headers: list[Any] = []
+            async for entry in common.paginate(self.client, f"{self.api_root}/fieldconfiguration"):
+                headers.append(common.parse_field_configuration_header(entry))
+            items_list = await asyncio.gather(
+                *(self._reflect_field_configuration_items(header.id) for header in headers)
             )
-        return result
+            result: dict[str, FieldConfigurationSnapshot] = {}
+            for header, items in zip(headers, items_list, strict=True):
+                result[header.id] = FieldConfigurationSnapshot(
+                    id=header.id,
+                    name=header.name,
+                    description=header.description,
+                    items=items,
+                )
+            return result
+
+        return await self._v1_or_v2(v1, self._reflect_field_schemes_as_configurations)
 
     async def _reflect_field_schemes_as_configurations(
         self,
@@ -262,17 +274,21 @@ class FieldsV2Mixin(CloudDialectBase):
         return result
 
     async def _reflect_field_configuration_items(self, fc_id: str) -> dict[str, FieldConfigurationItemSnapshot]:
-        if await self._field_config_api_is_v2():
+        async def v1() -> dict[str, FieldConfigurationItemSnapshot]:
+            items: dict[str, FieldConfigurationItemSnapshot] = {}
+            async for entry in common.paginate(
+                self.client,
+                f"{self.api_root}/fieldconfiguration/{fc_id}/{self.field_config_items_segment}",
+            ):
+                item = common.parse_field_configuration_item(entry)
+                if item.field_id:
+                    items[item.field_id] = item
+            return items
+
+        async def v2() -> dict[str, FieldConfigurationItemSnapshot]:
             return await self._reflect_field_scheme_items(fc_id)
-        items: dict[str, FieldConfigurationItemSnapshot] = {}
-        async for entry in common.paginate(
-            self.client,
-            f"{self.api_root}/fieldconfiguration/{fc_id}/{self.field_config_items_segment}",
-        ):
-            item = common.parse_field_configuration_item(entry)
-            if item.field_id:
-                items[item.field_id] = item
-        return items
+
+        return await self._v1_or_v2(v1, v2)
 
     async def _reflect_field_scheme_items(self, scheme_id: str) -> dict[str, FieldConfigurationItemSnapshot]:
         items: dict[str, FieldConfigurationItemSnapshot] = {}
@@ -286,21 +302,22 @@ class FieldsV2Mixin(CloudDialectBase):
     async def _reflect_field_configuration_schemes(
         self,
     ) -> dict[str, FieldConfigurationSchemeSnapshot]:
-        if await self._field_config_api_is_v2():
-            return await self._reflect_field_schemes_as_schemes()
-        headers: list[Any] = []
-        async for entry in common.paginate(self.client, f"{self.api_root}/fieldconfigurationscheme"):
-            headers.append(common.parse_fcs_header(entry))
-        mappings_list = await asyncio.gather(*(self._reflect_fcs_mappings(header.id) for header in headers))
-        result: dict[str, FieldConfigurationSchemeSnapshot] = {}
-        for header, mappings in zip(headers, mappings_list, strict=True):
-            result[header.id] = FieldConfigurationSchemeSnapshot(
-                id=header.id,
-                name=header.name,
-                description=header.description,
-                mappings=tuple(mappings),
-            )
-        return result
+        async def v1() -> dict[str, FieldConfigurationSchemeSnapshot]:
+            headers: list[Any] = []
+            async for entry in common.paginate(self.client, f"{self.api_root}/fieldconfigurationscheme"):
+                headers.append(common.parse_fcs_header(entry))
+            mappings_list = await asyncio.gather(*(self._reflect_fcs_mappings(header.id) for header in headers))
+            result: dict[str, FieldConfigurationSchemeSnapshot] = {}
+            for header, mappings in zip(headers, mappings_list, strict=True):
+                result[header.id] = FieldConfigurationSchemeSnapshot(
+                    id=header.id,
+                    name=header.name,
+                    description=header.description,
+                    mappings=tuple(mappings),
+                )
+            return result
+
+        return await self._v1_or_v2(v1, self._reflect_field_schemes_as_schemes)
 
     async def _reflect_field_schemes_as_schemes(self) -> dict[str, FieldConfigurationSchemeSnapshot]:
         """v2 has no scheme-of-configurations layer.
@@ -397,13 +414,7 @@ class FieldsV2Mixin(CloudDialectBase):
         description: str | None = None,
         searcher_key: str | None = None,
     ) -> None:
-        body: dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if description is not None:
-            body["description"] = description
-        if searcher_key is not None:
-            body["searcherKey"] = searcher_key
+        body = _body(name=name, description=description, searcherKey=searcher_key)
         if not body:
             return
         await self.client.put_json(f"{self.api_root}/field/{field_id}", json=body)
@@ -444,7 +455,7 @@ class FieldsV2Mixin(CloudDialectBase):
         name: str,
         description: str = "",
     ) -> str:
-        if await self._field_config_api_is_v2():
+        async def v2() -> str:
             scheme_id = await self.create_field_scheme(name=name, description=description)
             # Classic field configurations show every field unless it is
             # explicitly hidden. A new v2 scheme only seeds a minimal set of
@@ -452,22 +463,26 @@ class FieldsV2Mixin(CloudDialectBase):
             # remove their associations in ``set_field_configuration_item``.
             await self._associate_all_fields_best_effort(scheme_id)
             return scheme_id
-        body: dict[str, Any] = {"name": name, "description": description}
-        try:
-            result = await self.client.post_json(
-                f"{self.api_root}/fieldconfiguration",
-                json=body,
-            )
-        except BadRequestError as exc:
-            # The rollout is progressive: a tenant may have been migrated
-            # between our probe and this write. Re-probe and retry on v2
-            # before falling back to the actionable retirement error.
-            if _is_retired_field_configuration_error(exc) and await self._probe_after_retired_error():
-                # Re-enter the v2 branch so the new scheme gets the same
-                # field associations a create that probed v2 up front gets.
-                return await self.create_field_configuration(name=name, description=description)
-            raise _maybe_wrap_retired_field_configuration(exc) from exc
-        return _expect_id(result, f"POST {self.api_root}/fieldconfiguration")
+
+        async def v1() -> str:
+            body: dict[str, Any] = {"name": name, "description": description}
+            try:
+                result = await self.client.post_json(
+                    f"{self.api_root}/fieldconfiguration",
+                    json=body,
+                )
+            except BadRequestError as exc:
+                # The rollout is progressive: a tenant may have been migrated
+                # between our probe and this write. Re-probe and retry on v2
+                # before falling back to the actionable retirement error.
+                if _is_retired_field_configuration_error(exc) and await self._probe_after_retired_error():
+                    # Re-enter the v2 branch so the new scheme gets the same
+                    # field associations a create that probed v2 up front gets.
+                    return await self.create_field_configuration(name=name, description=description)
+                raise _maybe_wrap_retired_field_configuration(exc) from exc
+            return _expect_id(result, f"POST {self.api_root}/fieldconfiguration")
+
+        return await self._v1_or_v2(v1, v2)
 
     async def _retry_v2_after_retired(
         self,
@@ -502,13 +517,16 @@ class FieldsV2Mixin(CloudDialectBase):
         raise _maybe_wrap_retired_field_configuration(exc) from exc
 
     async def delete_field_configuration(self, fc_id: str) -> None:
-        if not await self._field_config_api_is_v2():
+        async def v1() -> None:
             try:
                 await self.client.delete(f"{self.api_root}/fieldconfiguration/{fc_id}")
             except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration", object_id=fc_id)
-            return
-        await self.delete_field_scheme(fc_id)
+
+        async def v2() -> None:
+            await self.delete_field_scheme(fc_id)
+
+        await self._v1_or_v2(v1, v2)
 
     async def update_field_configuration(
         self,
@@ -518,20 +536,20 @@ class FieldsV2Mixin(CloudDialectBase):
         description: str | None = None,
     ) -> None:
         """Rename/re-describe a classic field configuration or a field scheme."""
-        if not await self._field_config_api_is_v2():
-            body: dict[str, Any] = {}
-            if name is not None:
-                body["name"] = name
-            if description is not None:
-                body["description"] = description
+
+        async def v1() -> None:
+            body = _body(name=name, description=description)
             if not body:
                 return
             try:
                 await self.client.put_json(f"{self.api_root}/fieldconfiguration/{fc_id}", json=body)
             except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration", object_id=fc_id)
-            return
-        await self.update_field_scheme(fc_id, name=name, description=description)
+
+        async def v2() -> None:
+            await self.update_field_scheme(fc_id, name=name, description=description)
+
+        await self._v1_or_v2(v1, v2)
 
     async def set_field_configuration_item(
         self,
@@ -542,7 +560,7 @@ class FieldsV2Mixin(CloudDialectBase):
         hidden: bool = False,
         description: str = "",
     ) -> None:
-        if not await self._field_config_api_is_v2():
+        async def v1() -> None:
             try:
                 await self.client.put_json(
                     f"{self.api_root}/fieldconfiguration/{fc_id}/fields",
@@ -559,14 +577,17 @@ class FieldsV2Mixin(CloudDialectBase):
                 )
             except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration", object_id=fc_id)
-            return
-        await self._set_field_scheme_item(
-            fc_id,
-            field_id=field_id,
-            required=required,
-            hidden=hidden,
-            description=description,
-        )
+
+        async def v2() -> None:
+            await self._set_field_scheme_item(
+                fc_id,
+                field_id=field_id,
+                required=required,
+                hidden=hidden,
+                description=description,
+            )
+
+        await self._v1_or_v2(v1, v2)
 
     async def _set_field_scheme_item(
         self,
@@ -602,7 +623,7 @@ class FieldsV2Mixin(CloudDialectBase):
         name: str,
         description: str = "",
     ) -> str:
-        if not await self._field_config_api_is_v2():
+        async def v1() -> str:
             body: dict[str, Any] = {"name": name, "description": description}
             try:
                 result = await self.client.post_json(
@@ -618,16 +639,23 @@ class FieldsV2Mixin(CloudDialectBase):
                 # the id as a plain string.
                 return str(result)
             return _expect_id(result, f"POST {self.api_root}/fieldconfigurationscheme")
-        return await self.create_field_scheme(name=name, description=description)
+
+        async def v2() -> str:
+            return await self.create_field_scheme(name=name, description=description)
+
+        return await self._v1_or_v2(v1, v2)
 
     async def delete_field_configuration_scheme(self, scheme_id: str) -> None:
-        if not await self._field_config_api_is_v2():
+        async def v1() -> None:
             try:
                 await self.client.delete(f"{self.api_root}/fieldconfigurationscheme/{scheme_id}")
             except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
-            return
-        await self.delete_field_scheme(scheme_id)
+
+        async def v2() -> None:
+            await self.delete_field_scheme(scheme_id)
+
+        await self._v1_or_v2(v1, v2)
 
     async def update_field_configuration_scheme(
         self,
@@ -636,12 +664,8 @@ class FieldsV2Mixin(CloudDialectBase):
         name: str | None = None,
         description: str | None = None,
     ) -> None:
-        if not await self._field_config_api_is_v2():
-            body: dict[str, Any] = {}
-            if name is not None:
-                body["name"] = name
-            if description is not None:
-                body["description"] = description
+        async def v1() -> None:
+            body = _body(name=name, description=description)
             if not body:
                 return
             try:
@@ -651,8 +675,11 @@ class FieldsV2Mixin(CloudDialectBase):
                 )
             except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
-            return
-        await self.update_field_scheme(scheme_id, name=name, description=description)
+
+        async def v2() -> None:
+            await self.update_field_scheme(scheme_id, name=name, description=description)
+
+        await self._v1_or_v2(v1, v2)
 
     async def set_field_configuration_scheme_mappings(
         self,
@@ -664,7 +691,8 @@ class FieldsV2Mixin(CloudDialectBase):
 
         At least one entry must have issueTypeId == "default".
         """
-        if not await self._field_config_api_is_v2():
+
+        async def v1() -> None:
             try:
                 await self.client.put_json(
                     f"{self.api_root}/fieldconfigurationscheme/{scheme_id}/mapping",
@@ -672,8 +700,11 @@ class FieldsV2Mixin(CloudDialectBase):
                 )
             except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
-            return
-        await self._set_field_scheme_mappings(scheme_id, mappings=mappings)
+
+        async def v2() -> None:
+            await self._set_field_scheme_mappings(scheme_id, mappings=mappings)
+
+        await self._v1_or_v2(v1, v2)
 
     async def set_project_field_configuration_scheme(
         self,
@@ -681,7 +712,7 @@ class FieldsV2Mixin(CloudDialectBase):
         project_id: str,
         scheme_id: str,
     ) -> None:
-        if not await self._field_config_api_is_v2():
+        async def v1() -> None:
             try:
                 await self.client.put_json(
                     f"{self.api_root}/fieldconfigurationscheme/project",
@@ -689,11 +720,14 @@ class FieldsV2Mixin(CloudDialectBase):
                 )
             except BadRequestError as exc:
                 await self._refuse_classic_id_replay(exc, kind="field configuration scheme", object_id=scheme_id)
-            return
-        await self.associate_projects_with_field_scheme(
-            scheme_id,
-            project_ids=[project_id],
-        )
+
+        async def v2() -> None:
+            await self.associate_projects_with_field_scheme(
+                scheme_id,
+                project_ids=[project_id],
+            )
+
+        await self._v1_or_v2(v1, v2)
 
     # ── Field Schemes API (Cloud v2, /config/fieldschemes) ───────────
     def _field_schemes_path(self, *parts: str) -> str:
@@ -823,11 +857,7 @@ class FieldsV2Mixin(CloudDialectBase):
         name: str | None = None,
         description: str | None = None,
     ) -> None:
-        body: dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if description is not None:
-            body["description"] = description
+        body = _body(name=name, description=description)
         if not body:
             return
         await self.client.put_json(self._field_schemes_path(scheme_id), json=body)

@@ -10,7 +10,7 @@ from stint.fields import _FieldType, jira_system_field_wire_id
 from stint.migrations.context import MigrationContext, get_context
 from stint.migrations.op._helpers import (
     _clear_pending,
-    _delete_tolerate_404,
+    _delete_tracked,
     _existing_id_or_none,
     _pending_marker,
     _require_alias,
@@ -250,12 +250,12 @@ async def delete_custom_field(*, alias: str) -> None:
     destruction. Idempotent: no-op when alias is absent from state.
     """
     ctx = get_context()
-    mapping = ctx.state.custom_fields.get(alias)
-    if mapping is None:
-        return
-    await _delete_tolerate_404(ctx.engine.dialect.delete_custom_field(mapping.id))
-    del ctx.state.custom_fields[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.custom_fields,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_custom_field(mapping.id),
+    )
 
 
 # ── Field configurations ─────────────────────────────────────────────
@@ -289,12 +289,12 @@ async def create_field_configuration(
 async def delete_field_configuration(*, alias: str) -> None:
     """Idempotent: no-op when alias is absent from state."""
     ctx = get_context()
-    mapping = ctx.state.field_configurations.get(alias)
-    if mapping is None:
-        return
-    await _delete_tolerate_404(ctx.engine.dialect.delete_field_configuration(mapping.id))
-    del ctx.state.field_configurations[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.field_configurations,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_field_configuration(mapping.id),
+    )
 
 
 async def update_field_configuration(
@@ -449,12 +449,12 @@ async def create_field_configuration_scheme(
 async def delete_field_configuration_scheme(*, alias: str) -> None:
     """Idempotent: no-op when alias is absent from state."""
     ctx = get_context()
-    mapping = ctx.state.field_configuration_schemes.get(alias)
-    if mapping is None:
-        return
-    await _delete_tolerate_404(ctx.engine.dialect.delete_field_configuration_scheme(mapping.id))
-    del ctx.state.field_configuration_schemes[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.field_configuration_schemes,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_field_configuration_scheme(mapping.id),
+    )
 
 
 async def update_field_configuration_scheme(
@@ -531,12 +531,12 @@ async def create_issuetype(
 async def delete_issuetype(*, alias: str) -> None:
     """Idempotent: no-op when alias is absent from state."""
     ctx = get_context()
-    mapping = ctx.state.issuetypes.get(alias)
-    if mapping is None:
-        return
-    await _delete_tolerate_404(ctx.engine.dialect.delete_issuetype(mapping.id))
-    del ctx.state.issuetypes[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.issuetypes,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_issuetype(mapping.id),
+    )
 
 
 async def update_issuetype(

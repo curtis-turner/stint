@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 from typing import Any
 
 from stint.dialects.base import CmpDialect
@@ -71,6 +71,32 @@ async def _delete_tolerate_404(delete_call: Any) -> None:
         await delete_call
     except NotFoundError:
         return
+
+
+async def _delete_tracked(
+    table: MutableMapping[str, Any],
+    alias: str,
+    persist: Callable[[], None],
+    delete_for: Callable[[Any], Awaitable[None]],
+    *,
+    tolerate_404: bool = True,
+) -> None:
+    """Delete a tracked object and drop its state mapping.
+
+    An alias already absent from ``table`` is a no-op. When
+    ``tolerate_404`` is true, a Jira 404 counts as already done and the
+    mapping is still dropped.
+    """
+    mapping = table.get(alias)
+    if mapping is None:
+        return
+    call = delete_for(mapping)
+    if tolerate_404:
+        await _delete_tolerate_404(call)
+    else:
+        await call
+    del table[alias]
+    persist()
 
 
 async def _resume_automation_uuid(dialect: CmpDialect, marker: PendingCreate, name: str) -> str | None:
@@ -193,6 +219,7 @@ __all__ = [
     "_write_pending",
     "_clear_pending",
     "_delete_tolerate_404",
+    "_delete_tracked",
     "_resume_automation_uuid",
     "_adopt_named",
     "_resume_named",

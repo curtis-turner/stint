@@ -657,6 +657,7 @@ async def _check_workflows(
     apply-time guard runs, so a schema change that would strand the
     service account's transitions surfaces at check time too)."""
     from stint.lockout import (
+        AccountFacts,
         lost_transitions,
         restrict_rule_parameters,
     )
@@ -773,8 +774,9 @@ async def _check_workflows(
     # apply-time guard runs; roles resolve via the account's project
     # memberships, groups via group-id lookup, permissions via
     # /mypermissions.
-    account_id = await dialect.my_account_id()
-    account_groups = await dialect.user_groups(account_id)
+    facts = await AccountFacts.load(dialect)
+    account_id = facts.account_id
+    account_groups = facts.groups
     group_ids = await dialect.resolve_group_ids(sorted(account_groups)) if account_groups else {}
     memberships = await dialect.project_role_memberships(proj_snap.id, account_id)
     global_roles = await dialect.global_project_role_ids()

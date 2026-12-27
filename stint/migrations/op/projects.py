@@ -15,7 +15,7 @@ from stint.migrations.op._guards import (
 )
 from stint.migrations.op._helpers import (
     _clear_pending,
-    _delete_tolerate_404,
+    _delete_tracked,
     _existing_id_or_none,
     _live_role_id,
     _pending_marker,
@@ -337,12 +337,12 @@ async def delete_project(*, alias: str, key: str) -> None:
     part of the stable op surface. Idempotent: no-op when alias is absent from
     state."""
     ctx = get_context()
-    mapping = ctx.state.projects.get(alias)
-    if mapping is None:
-        return
-    await _delete_tolerate_404(ctx.engine.dialect.delete_project(project_id=mapping.id, project_key=key))
-    del ctx.state.projects[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.projects,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_project(project_id=mapping.id, project_key=key),
+    )
 
 
 async def set_project_issuetype_screen_scheme(
@@ -504,12 +504,12 @@ async def update_issuetype_scheme(
 async def delete_issuetype_scheme(*, alias: str) -> None:
     """Idempotent: no-op when alias is absent from state."""
     ctx = get_context()
-    mapping = ctx.state.issuetype_schemes.get(alias)
-    if mapping is None:
-        return
-    await _delete_tolerate_404(ctx.engine.dialect.delete_issuetype_scheme(mapping.id))
-    del ctx.state.issuetype_schemes[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.issuetype_schemes,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_issuetype_scheme(mapping.id),
+    )
 
 
 async def set_project_issuetype_scheme(

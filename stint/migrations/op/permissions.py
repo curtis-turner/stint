@@ -17,7 +17,7 @@ from stint.migrations.op._guards import (
 )
 from stint.migrations.op._helpers import (
     _clear_pending,
-    _delete_tolerate_404,
+    _delete_tracked,
     _existing_id_or_none,
     _refuse_tmp,
     _require_alias,
@@ -311,12 +311,12 @@ async def delete_permission_scheme(*, alias: str) -> None:
     emitted delete order handles that; a hand-written migration must unbind
     first (its 400 surfaces here)."""
     ctx = get_context()
-    mapping = ctx.state.permission_schemes.get(alias)
-    if mapping is None:
-        return
-    await _delete_tolerate_404(ctx.engine.dialect.delete_permission_scheme(mapping.id))
-    del ctx.state.permission_schemes[alias]
-    ctx.persist()
+    await _delete_tracked(
+        ctx.state.permission_schemes,
+        alias,
+        ctx.persist,
+        lambda mapping: ctx.engine.dialect.delete_permission_scheme(mapping.id),
+    )
 
 
 async def set_project_permission_scheme(*, project_alias: str, scheme_alias: str) -> None:

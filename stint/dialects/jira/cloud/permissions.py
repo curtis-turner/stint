@@ -8,6 +8,7 @@ from typing import Any
 from stint.dialects.jira import common
 from stint.dialects.jira.cloud._base import CloudDialectBase
 from stint.dialects.jira.cloud._helpers import (
+    _body,
     _expect_id,
     _transport_body,
 )
@@ -143,11 +144,7 @@ class PermissionsMixin(CloudDialectBase):
         present, so this method never sends one — grant changes go through
         ``add_permission_grant`` / ``remove_permission_grant``.
         """
-        body: dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if description is not None:
-            body["description"] = description
+        body = _body(name=name, description=description)
         if not body:
             return
         await self.client.put_json(f"{self.api_root}/permissionscheme/{scheme_id}", json=body)
