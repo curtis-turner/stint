@@ -68,13 +68,6 @@ BASE = "https://jira.example.com"
 CLOUD_ROOT = f"{BASE}/rest/api/3"
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
-    yield
-    registry.reset()
-
-
 # ── Schema declarations ──────────────────────────────────────────────
 def _flow(**overrides: Any) -> Workflow:
     open_ = Status("Open", "new")

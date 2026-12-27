@@ -40,13 +40,6 @@ BASE = "https://jira.example.com"
 impact_field = CustomField(alias="aud_cov_impact", name="Impact", type=SelectField, options=["Low", "High"])
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
-    yield
-    registry.reset()
-
-
 def _schema():
     view = Screen(alias="t_view", name="V", fields=["Summary", impact_field, "Labels"])
     edit = Screen(alias="t_edit", name="E", fields=["Summary"])

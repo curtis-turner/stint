@@ -52,7 +52,6 @@ from stint.dialects.jira.tmp.reconcile import (
 from stint.dialects.jira.tmp.state import TmpState
 from stint.exceptions import ConfigurationError, TransportError
 from stint.fields import SelectField, TextField
-from stint.registry import registry
 from stint.state.snapshot import CustomFieldSnapshot, IssueTypeSnapshot, ServerInfoSnapshot, Snapshot
 
 BASE = "https://cumulusec.atlassian.net"
@@ -60,13 +59,6 @@ GATEWAY_URL = f"{BASE}{FIELDS_GATEWAY_PATH}"
 GIRA_URL = f"{BASE}{LAYOUT_READ_PATH}"
 SIMPLIFIED_URL = f"{BASE}{SIMPLIFIED_PATH}"
 ISSUE_LAYOUTS_URL = f"{BASE}{ISSUE_LAYOUTS_PATH}"
-
-
-@pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
-    yield
-    registry.reset()
 
 
 def _client() -> JiraHTTPClient:

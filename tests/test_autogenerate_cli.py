@@ -8,7 +8,6 @@ import respx
 
 from stint import StateFile, load_migrations
 from stint.cli.main import main
-from stint.registry import registry
 
 BASE = "https://jira.example.com"
 CLOUD_ROOT = f"{BASE}/rest/api/3"
@@ -17,11 +16,9 @@ AUTOMATION_ROOT = f"https://api.atlassian.com/automation/public/jira/{CLOUD_ID}/
 
 
 @pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
+def _unload_example_modules():
     sys.modules.pop("examples.company_managed.platform_schema", None)
     yield
-    registry.reset()
     sys.modules.pop("examples.company_managed.platform_schema", None)
 
 

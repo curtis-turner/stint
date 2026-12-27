@@ -34,7 +34,6 @@ from stint import (
     URLField,
     UserField,
     VersionField,
-    registry,
 )
 from stint.fields import ProjectPickerField
 from stint.query.hydrate import hydrate
@@ -43,11 +42,9 @@ from stint.state.file import CustomFieldMapping
 
 
 @pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
+def _unload_example_modules():
     sys.modules.pop("examples.company_managed.platform_schema", None)
     yield
-    registry.reset()
     sys.modules.pop("examples.company_managed.platform_schema", None)
 
 

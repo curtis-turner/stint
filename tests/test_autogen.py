@@ -66,13 +66,11 @@ from stint.state.snapshot import (
 
 # ── Helpers ──────────────────────────────────────────────────────────
 @pytest.fixture(autouse=True)
-def _isolate_registry():
-    """Each test gets a clean registry. The platform example registers things
-    at import time; tests that need it re-import after clearing."""
-    registry.reset()
+def _unload_example_modules():
+    """The platform example registers things at import time; tests that need
+    it re-import after the module is unloaded."""
     sys.modules.pop("examples.company_managed.platform_schema", None)
     yield
-    registry.reset()
     sys.modules.pop("examples.company_managed.platform_schema", None)
 
 

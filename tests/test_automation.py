@@ -83,13 +83,6 @@ CLOUD_ID = "182b9218-d56a-453d-9659-3f29ea2aa7eb"
 AUTOMATION_ROOT = f"https://api.atlassian.com/automation/public/jira/{CLOUD_ID}/rest/v1"
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
-    yield
-    registry.reset()
-
-
 # ── Schema declarations ──────────────────────────────────────────────
 def _notify_payload_file(tmp_path: Any) -> Any:
     payload = {

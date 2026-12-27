@@ -25,7 +25,6 @@ from stint import (
     SelectField,
     StateFile,
     create_engine,
-    registry,
 )
 from stint.audit import audit_control_fields, declared_control_fields
 from stint.check import check_project
@@ -47,13 +46,6 @@ impact_field = CustomField(
     type=SelectField,
     options=["Low", "High"],
 )
-
-
-@pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
-    yield
-    registry.reset()
 
 
 def _schema() -> type[Project]:

@@ -90,7 +90,6 @@ from stint.query.payload import (
 )
 from stint.query.select import Select
 from stint.query.session import _describe_transitions
-from stint.registry import registry
 from stint.schema.issuetype import TimeTracking
 from stint.state.file import CustomFieldMapping, ProjectMapping, SimpleMapping, TmpProjectState
 
@@ -99,11 +98,9 @@ CLOUD_ROOT = f"{BASE}/rest/api/3"
 
 
 @pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
+def _unload_example_modules():
     sys.modules.pop("examples.company_managed.platform_schema", None)
     yield
-    registry.reset()
     sys.modules.pop("examples.company_managed.platform_schema", None)
 
 

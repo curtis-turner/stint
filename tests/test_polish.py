@@ -20,7 +20,6 @@ from stint.client.http import JiraHTTPClient
 from stint.engine import Engine, base_url_of
 from stint.exceptions import NotFoundError, TransportError
 from stint.migrations.context import MigrationContext, reset_context, set_context
-from stint.registry import registry
 from stint.state.file import (
     CustomFieldMapping,
     ProjectMapping,
@@ -36,11 +35,9 @@ AUTOMATION_ROOT = f"https://api.atlassian.com/automation/public/jira/{CLOUD_ID}/
 
 
 @pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
+def _unload_example_modules():
     sys.modules.pop("examples.company_managed.platform_schema", None)
     yield
-    registry.reset()
     sys.modules.pop("examples.company_managed.platform_schema", None)
 
 

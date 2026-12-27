@@ -26,7 +26,6 @@ from stint import (
 from stint.exceptions import ConfigurationError
 from stint.query.hydrate import field_keys_for_model, hydrate
 from stint.query.payload import build_insert_payload, build_update_payload
-from stint.registry import registry
 from stint.state.file import CustomFieldMapping, ProjectMapping, SimpleMapping, TmpProjectState
 
 BASE = "https://jira.example.com"
@@ -34,12 +33,10 @@ CLOUD_ROOT = f"{BASE}/rest/api/3"
 
 
 @pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
+def _unload_example_modules():
     sys.modules.pop("examples.team_managed.vuln_management", None)
     sys.modules.pop("examples.company_managed.platform_schema", None)
     yield
-    registry.reset()
     sys.modules.pop("examples.team_managed.vuln_management", None)
     sys.modules.pop("examples.company_managed.platform_schema", None)
 

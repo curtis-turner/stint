@@ -23,7 +23,6 @@ from stint.cli.cmd_revision import (
 from stint.cli.main import main
 from stint.lockout import account_sees_security_level, missing_permissions
 from stint.migrations.exceptions import MigrationGraphError
-from stint.registry import registry
 from stint.schema.security import canonical_security_member_type
 from stint.state.file import (
     AutomationRuleMapping,
@@ -51,11 +50,9 @@ AUTOMATION_ROOT = f"https://api.atlassian.com/automation/public/jira/{CLOUD_ID}/
 
 
 @pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
+def _unload_example_modules():
     sys.modules.pop("examples.company_managed.platform_schema", None)
     yield
-    registry.reset()
     sys.modules.pop("examples.company_managed.platform_schema", None)
 
 

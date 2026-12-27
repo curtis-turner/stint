@@ -48,17 +48,6 @@ from stint.fields import (
     UserField,
     VersionField,
 )
-from stint.registry import registry
-
-
-@pytest.fixture(autouse=True)
-def _isolate_registry():
-    """Other test modules leave IssueType/Project/CustomField instances in
-    the process-wide registry; reset around each test so duplicate-alias
-    errors don't bleed across modules."""
-    registry.reset()
-    yield
-    registry.reset()
 
 
 # ── mapping shape ──────────────────────────────────────────────────
