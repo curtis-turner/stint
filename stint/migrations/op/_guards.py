@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from stint.dialects.base import CmpDialect
 from stint.exceptions import StintError
 from stint.lockout import (
     account_sees_security_level,
@@ -19,7 +20,7 @@ from stint.state.file import (
 
 
 async def _guard_role_removal(
-    dialect: Any,
+    dialect: CmpDialect,
     *,
     project_id: str,
     role_name: str,
@@ -244,7 +245,7 @@ async def _guard_grant_change(
 
 
 async def _guard_transition_changes(
-    dialect: Any,
+    dialect: CmpDialect,
     live: Any,
     *,
     workflow_name: str,
@@ -313,7 +314,7 @@ async def _guard_transition_changes(
 
 
 async def _guard_project_scheme_switch(
-    dialect: Any,
+    dialect: CmpDialect,
     *,
     project_id: str,
     current_scheme_id: str,
@@ -358,7 +359,7 @@ async def _guard_project_scheme_switch(
 
 
 async def _scheme_transition_parameters(
-    dialect: Any,
+    dialect: CmpDialect,
     scheme_id: str,
 ) -> tuple[dict[str, dict[str, str] | None], set[str]]:
     """Restrict parameters (and the union of permission keys involved) for
@@ -385,7 +386,7 @@ async def _scheme_transition_parameters(
 
 
 async def _guard_account_exempt(
-    dialect: Any,
+    dialect: CmpDialect,
     account_id: str,
     writer_specs: list[tuple[str, str]],
     *,
@@ -426,7 +427,7 @@ async def _guard_account_exempt(
 
 
 async def _guard_allowed_writer_check(
-    dialect: Any,
+    dialect: CmpDialect,
     rule_alias: str,
     writer_specs: list[tuple[str, str]],
     *,

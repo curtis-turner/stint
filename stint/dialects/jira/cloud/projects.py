@@ -636,8 +636,10 @@ class ProjectsMixin(CloudDialectBase):
             )
         except TransportError as exc:
             if exc.status_code == 400 and "already" in _transport_body(exc).lower():
+                self.invalidate_role_memberships()
                 return
             raise
+        self.invalidate_role_memberships()
 
     async def resolve_project_role_id(self, project_id: str, role_name: str) -> str:
         """Resolve a project role by name to its id within a project."""
@@ -681,8 +683,10 @@ class ProjectsMixin(CloudDialectBase):
             )
         except TransportError as exc:
             if exc.status_code == 400 and "already" in _transport_body(exc).lower():
+                self.invalidate_role_memberships()
                 return
             raise
+        self.invalidate_role_memberships()
 
     async def remove_project_role_actor(
         self,
@@ -711,7 +715,9 @@ class ProjectsMixin(CloudDialectBase):
                 params=params,
             )
         except NotFoundError:
+            self.invalidate_role_memberships()
             return
+        self.invalidate_role_memberships()
 
     async def get_project_roles(self, project_id: str) -> dict[str, str]:
         """Role name → role id for one project (the /role URL map, resolved)."""
@@ -745,7 +751,7 @@ class ProjectsMixin(CloudDialectBase):
         )
         # Cached role names and memberships still carry the old name.
         self._global_roles_cache = None
-        self._role_membership_cache.clear()
+        self.invalidate_role_memberships()
 
     async def get_project_role(self, role_id: str) -> tuple[str, str]:
         """``(name, description)`` for one role. Used to fill a partial update."""
@@ -811,6 +817,10 @@ class ProjectsMixin(CloudDialectBase):
                 memberships.add(role_name)
         self._role_membership_cache[cache_key] = memberships
         return memberships
+
+    def invalidate_role_memberships(self) -> None:
+        """Drop cached project-role memberships after a role write."""
+        self._role_membership_cache.clear()
 
     async def my_account_id(self) -> str:
         """The accountId stint authenticates as (``GET /myself``). Cached."""

@@ -6,6 +6,7 @@ import asyncio
 import time
 from typing import Any
 
+from stint.dialects.base import CmpDialect
 from stint.migrations.exceptions import MigrationError
 
 _TASK_POLL_TIMEOUT = 600.0
@@ -22,7 +23,7 @@ def _task_status(task: dict[str, Any]) -> str | None:
     return str(raw).upper()
 
 
-async def _await_task(dialect: Any, task: Any, what: str) -> dict[str, Any]:
+async def _await_task(dialect: CmpDialect, task: Any, what: str) -> dict[str, Any]:
     """Poll a Jira task bean until COMPLETE, a terminal failure, or timeout.
 
     Missing status is not treated as COMPLETE. CANCEL_REQUESTED stays in
@@ -65,13 +66,13 @@ async def _await_task(dialect: Any, task: Any, what: str) -> dict[str, Any]:
             task = nxt
 
 
-async def _await_security_task(dialect: Any, task: Any) -> None:
+async def _await_security_task(dialect: CmpDialect, task: Any) -> None:
     """Poll an associate task bean to a terminal state, bounded."""
     await _await_task(dialect, task, "security-scheme association")
 
 
 # ── Workflows / workflow schemes ─────────────────────────────────────
-async def _await_workflow_task(dialect: Any, task: Any, what: str) -> dict[str, Any]:
+async def _await_workflow_task(dialect: CmpDialect, task: Any, what: str) -> dict[str, Any]:
     """Poll a workflow-family task bean to a terminal state, bounded."""
     return await _await_task(dialect, task, what)
 
