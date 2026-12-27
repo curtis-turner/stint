@@ -27,14 +27,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from stint.autogen.desired import build_desired_snapshot
+from stint.autogen.spec import OBJECT_SPECS
 from stint.roles import casefold_role_index
 from stint.state.file import (
     AutomationRuleMapping,
-    CustomFieldMapping,
-    FieldConfigurationMapping,
     PermissionSchemeMapping,
     ProjectMapping,
-    ScreenMapping,
     SecuritySchemeMapping,
     SimpleMapping,
     WorkflowMapping,
@@ -70,14 +68,8 @@ def stamp(
     report = StampReport()
 
     snapshot_to_use = snapshot.snapshot if hasattr(snapshot, "snapshot") else snapshot
-    _stamp_custom_fields(state, snapshot_to_use, desired, report)
-    _stamp_issuetypes(state, snapshot_to_use, desired, report)
-    _stamp_screens(state, snapshot_to_use, desired, report)
-    _stamp_screen_schemes(state, snapshot_to_use, desired, report)
-    _stamp_field_configurations(state, snapshot_to_use, desired, report)
-    _stamp_issuetype_schemes(state, snapshot_to_use, desired, report)
-    _stamp_itss(state, snapshot_to_use, desired, report)
-    _stamp_fcs(state, snapshot_to_use, desired, report)
+    for spec in OBJECT_SPECS:
+        _stamp_spec(state, snapshot_to_use, desired, report, spec)
     _stamp_projects(state, snapshot_to_use, desired, report)
     _stamp_project_roles(state, snapshot_to_use, desired, report)
     _stamp_permission_schemes(state, snapshot_to_use, desired, report)
@@ -138,221 +130,42 @@ def _resolve_name(by_name: dict[str, list[Any]], name: str) -> tuple[Any, str | 
     return candidates[0], None
 
 
-# ── Custom fields ────────────────────────────────────────────────────
-def _stamp_custom_fields(state, snapshot, desired, report) -> None:
-    by_name = _index_by_name(snapshot.custom_fields.values())
-    for alias, want in desired.custom_fields.items():
+def _stamp_spec(state, snapshot, desired, report, spec) -> None:
+    """Adopt declared aliases for one spec row by unique display name.
+
+    Issue types stamp only global snapshot rows: a tenant with team-managed
+    projects also lists same-named project-scoped types, and matching one
+    would record an id that 400s on any global update. (#8)
+    """
+    snapshot_table = getattr(snapshot, spec.snapshot_attr)
+    entries = snapshot_table.values()
+    if spec.stamp_entries is not None:
+        entries = spec.stamp_entries(entries)
+    by_name = _index_by_name(entries)
+    desired_table = getattr(desired, spec.desired_attr)
+    state_table = getattr(state, spec.state_attr)
+    for alias, want in desired_table.items():
         match, conflict = _resolve_name(by_name, want.name)
         if match is None:
             if conflict:
-                report.skipped.append(("custom_field", alias, conflict))
+                report.skipped.append((spec.kind, alias, conflict))
             else:
-                report.unmatched.append(("custom_field", alias))
+                report.unmatched.append((spec.kind, alias))
             continue
-        if alias in state.custom_fields:
-            existing = state.custom_fields[alias]
+        if alias in state_table:
+            existing = state_table[alias]
             if existing.id != match.id:
                 report.skipped.append(
                     (
-                        "custom_field",
+                        spec.kind,
                         alias,
                         f"state already maps to {existing.id!r}, Jira has {match.id!r}",
                     )
                 )
             continue
-        options = dict(match.options)
-        state.custom_fields[alias] = CustomFieldMapping(
-            id=match.id,
-            options=options,
-            child_options={p: dict(c) for p, c in match.child_options.items()},
-        )
-        report.matched.append(("custom_field", alias, match.id))
-
-
-# ── Issue types ──────────────────────────────────────────────────────
-def _stamp_issuetypes(state, snapshot, desired, report) -> None:
-    # Only global issue types are adoptable. A tenant with team-managed projects
-    # also lists same-named project-scoped types in the snapshot; matching one
-    # would record an id that 400s on any global update. (#8)
-    by_name = _index_by_name(it for it in snapshot.issuetypes.values() if not it.project_scoped)
-    for alias, want in desired.issuetypes.items():
-        match, conflict = _resolve_name(by_name, want.name)
-        if match is None:
-            if conflict:
-                report.skipped.append(("issuetype", alias, conflict))
-            else:
-                report.unmatched.append(("issuetype", alias))
-            continue
-        if alias in state.issuetypes:
-            existing = state.issuetypes[alias]
-            if existing.id != match.id:
-                report.skipped.append(
-                    (
-                        "issuetype",
-                        alias,
-                        f"state already maps to {existing.id!r}, Jira has {match.id!r}",
-                    )
-                )
-            continue
-        state.issuetypes[alias] = SimpleMapping(id=match.id)
-        report.matched.append(("issuetype", alias, match.id))
-
-
-# ── Screens ──────────────────────────────────────────────────────────
-def _stamp_screens(state, snapshot, desired, report) -> None:
-    by_name = _index_by_name(snapshot.screens.values())
-    for alias, want in desired.screens.items():
-        match, conflict = _resolve_name(by_name, want.name)
-        if match is None:
-            if conflict:
-                report.skipped.append(("screen", alias, conflict))
-            else:
-                report.unmatched.append(("screen", alias))
-            continue
-        if alias in state.screens:
-            existing = state.screens[alias]
-            if existing.id != match.id:
-                report.skipped.append(
-                    (
-                        "screen",
-                        alias,
-                        f"state already maps to {existing.id!r}, Jira has {match.id!r}",
-                    )
-                )
-            continue
-        tab_ids = {tab.name: tab.id for tab in match.tabs}
-        state.screens[alias] = ScreenMapping(id=match.id, tab_ids=tab_ids)
-        report.matched.append(("screen", alias, match.id))
-
-
-# ── Screen schemes ───────────────────────────────────────────────────
-def _stamp_screen_schemes(state, snapshot, desired, report) -> None:
-    by_name = _index_by_name(snapshot.screen_schemes.values())
-    for alias, want in desired.screen_schemes.items():
-        match, conflict = _resolve_name(by_name, want.name)
-        if match is None:
-            if conflict:
-                report.skipped.append(("screen_scheme", alias, conflict))
-            else:
-                report.unmatched.append(("screen_scheme", alias))
-            continue
-        if alias in state.screen_schemes:
-            existing = state.screen_schemes[alias]
-            if existing.id != match.id:
-                report.skipped.append(
-                    (
-                        "screen_scheme",
-                        alias,
-                        f"state already maps to {existing.id!r}, Jira has {match.id!r}",
-                    )
-                )
-            continue
-        state.screen_schemes[alias] = SimpleMapping(id=match.id)
-        report.matched.append(("screen_scheme", alias, match.id))
-
-
-# ── Field configurations ─────────────────────────────────────────────
-def _stamp_field_configurations(state, snapshot, desired, report) -> None:
-    by_name = _index_by_name(snapshot.field_configurations.values())
-    for alias, want in desired.field_configurations.items():
-        match, conflict = _resolve_name(by_name, want.name)
-        if match is None:
-            if conflict:
-                report.skipped.append(("field_configuration", alias, conflict))
-            else:
-                report.unmatched.append(("field_configuration", alias))
-            continue
-        if alias in state.field_configurations:
-            existing = state.field_configurations[alias]
-            if existing.id != match.id:
-                report.skipped.append(
-                    (
-                        "field_configuration",
-                        alias,
-                        f"state already maps to {existing.id!r}, Jira has {match.id!r}",
-                    )
-                )
-            continue
-        state.field_configurations[alias] = FieldConfigurationMapping(id=match.id)
-        report.matched.append(("field_configuration", alias, match.id))
-
-
-# ── Issue type schemes ───────────────────────────────────────────────
-def _stamp_issuetype_schemes(state, snapshot, desired, report) -> None:
-    by_name = _index_by_name(snapshot.issuetype_schemes.values())
-    for alias, want in desired.issuetype_schemes.items():
-        match, conflict = _resolve_name(by_name, want.name)
-        if match is None:
-            if conflict:
-                report.skipped.append(("issuetype_scheme", alias, conflict))
-            else:
-                report.unmatched.append(("issuetype_scheme", alias))
-            continue
-        if alias in state.issuetype_schemes:
-            existing = state.issuetype_schemes[alias]
-            if existing.id != match.id:
-                report.skipped.append(
-                    (
-                        "issuetype_scheme",
-                        alias,
-                        f"state already maps to {existing.id!r}, Jira has {match.id!r}",
-                    )
-                )
-            continue
-        state.issuetype_schemes[alias] = SimpleMapping(id=match.id)
-        report.matched.append(("issuetype_scheme", alias, match.id))
-
-
-# ── ITSS ─────────────────────────────────────────────────────────────
-def _stamp_itss(state, snapshot, desired, report) -> None:
-    by_name = _index_by_name(snapshot.issuetype_screen_schemes.values())
-    for alias, want in desired.issuetype_screen_schemes.items():
-        match, conflict = _resolve_name(by_name, want.name)
-        if match is None:
-            if conflict:
-                report.skipped.append(("issuetype_screen_scheme", alias, conflict))
-            else:
-                report.unmatched.append(("issuetype_screen_scheme", alias))
-            continue
-        if alias in state.issuetype_screen_schemes:
-            existing = state.issuetype_screen_schemes[alias]
-            if existing.id != match.id:
-                report.skipped.append(
-                    (
-                        "issuetype_screen_scheme",
-                        alias,
-                        f"state already maps to {existing.id!r}, Jira has {match.id!r}",
-                    )
-                )
-            continue
-        state.issuetype_screen_schemes[alias] = SimpleMapping(id=match.id)
-        report.matched.append(("issuetype_screen_scheme", alias, match.id))
-
-
-# ── FCS ──────────────────────────────────────────────────────────────
-def _stamp_fcs(state, snapshot, desired, report) -> None:
-    by_name = _index_by_name(snapshot.field_configuration_schemes.values())
-    for alias, want in desired.field_configuration_schemes.items():
-        match, conflict = _resolve_name(by_name, want.name)
-        if match is None:
-            if conflict:
-                report.skipped.append(("field_configuration_scheme", alias, conflict))
-            else:
-                report.unmatched.append(("field_configuration_scheme", alias))
-            continue
-        if alias in state.field_configuration_schemes:
-            existing = state.field_configuration_schemes[alias]
-            if existing.id != match.id:
-                report.skipped.append(
-                    (
-                        "field_configuration_scheme",
-                        alias,
-                        f"state already maps to {existing.id!r}, Jira has {match.id!r}",
-                    )
-                )
-            continue
-        state.field_configuration_schemes[alias] = SimpleMapping(id=match.id)
-        report.matched.append(("field_configuration_scheme", alias, match.id))
+        assert spec.stamp_mapping is not None
+        state_table[alias] = spec.stamp_mapping(match)
+        report.matched.append((spec.kind, alias, match.id))
 
 
 # ── Projects (matched by key) ────────────────────────────────────────

@@ -423,658 +423,806 @@ def _render_upgrade_body(changes: list[Change], allow_lockout: bool = False) -> 
     return "\n".join(_render_one(c, allow_lockout=allow_lockout) for c in changes)
 
 
-def _render_one(change: Change, allow_lockout: bool = False) -> str:
-    if isinstance(change, CreateCustomField):
-        cls = _FIELD_TYPE_BY_ID.get(change.type_id)
-        if cls is None:
-            # Unknown custom-field type (M3). Emitting type="unknown ..." used
-            # to parse fine and explode at apply time with an opaque
-            # AttributeError on a string. Instead: the op, commented out, plus
-            # an explicit op.unsupported so apply fails loudly with an
-            # actionable message while the other changes in this migration
-            # remain visible (and the runner's state checkpointing keeps
-            # whatever ran before it).
-            reason = (
-                f"create_custom_field with alias {change.alias!r}: custom-field type "
-                f"{change.type_id!r} is not one of stint's supported field types. "
-                f"Declare the field with a stint.fields type (see stint/fields.py) "
-                f"whose jira_type_id matches, or map it in emit.py, then regenerate "
-                f"this migration with the real type."
-            )
-            lines = [
-                "    # The field type is not supported by stint, so the op is kept",
-                "    # (commented) for when the schema declares a supported type:",
-                "    # await op.create_custom_field(",
-                f"    #     alias={change.alias!r},",
-                f"    #     name={change.name!r},",
-                f"    #     type=<stint.fields class with jira_type_id {change.type_id!r}>,",
-                f"    #     description={change.description!r},",
-                f"    #     options={list(change.options)!r},",
-                "    # )",
-                "    op.unsupported(",
-                f"        {reason!r},",
-                "    )",
-            ]
-            return "\n".join(lines)
-        type_repr = cls.__name__
-        options_kv = f",\n        options={list(change.options)!r}" if change.options else ""
-        child_options_kv = (
-            f",\n        child_options={{{', '.join(f'{p!r}: {list(c)!r}' for p, c in change.child_options.items())}}}"
-            if change.child_options
-            else ""
+def _emit_create_custom_field(change: Any, allow_lockout: bool = False) -> str:
+    cls = _FIELD_TYPE_BY_ID.get(change.type_id)
+    if cls is None:
+        # Unknown custom-field type (M3). Emitting type="unknown ..." used
+        # to parse fine and explode at apply time with an opaque
+        # AttributeError on a string. Instead: the op, commented out, plus
+        # an explicit op.unsupported so apply fails loudly with an
+        # actionable message while the other changes in this migration
+        # remain visible (and the runner's state checkpointing keeps
+        # whatever ran before it).
+        reason = (
+            f"create_custom_field with alias {change.alias!r}: custom-field type "
+            f"{change.type_id!r} is not one of stint's supported field types. "
+            f"Declare the field with a stint.fields type (see stint/fields.py) "
+            f"whose jira_type_id matches, or map it in emit.py, then regenerate "
+            f"this migration with the real type."
         )
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        searcher_kv = f",\n        searcher_key={change.searcher_key!r}" if change.searcher_key else ""
-        return (
-            f"    await op.create_custom_field(\n"
-            f"        alias={change.alias!r},\n"
-            f"        name={change.name!r},\n"
-            f"        type={type_repr}{desc_kv}{searcher_kv}{options_kv}{child_options_kv},\n"
-            f"    )"
-        )
-
-    if isinstance(change, UpdateCustomField):
-        return _render_update(
-            "update_custom_field",
-            alias=change.alias,
-            name=change.name,
-            description=change.description,
-            searcher_key=change.searcher_key,
-        )
-
-    if isinstance(change, AddCustomFieldOption):
-        parent_kv = f"\n        parent={change.parent!r}," if change.parent is not None else ""
-        return (
-            f"    await op.add_custom_field_option(\n"
-            f"        field_alias={change.field_alias!r},\n"
-            f"        value={change.value!r},{parent_kv}\n"
-            f"    )"
-        )
-
-    if isinstance(change, RemoveCustomFieldOption):
-        parent_kv = f"\n        parent={change.parent!r}," if change.parent is not None else ""
-        return (
-            f"    await op.remove_custom_field_option(\n"
-            f"        field_alias={change.field_alias!r},\n"
-            f"        value={change.value!r},{parent_kv}\n"
-            f"    )"
-        )
-
-    if isinstance(change, DeleteCustomField):
-        return f"    await op.delete_custom_field(alias={change.alias!r})"
-
-    if isinstance(change, CreateIssueType):
-        subtask_kv = ",\n        subtask=True" if change.subtask else ""
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        return (
-            f"    await op.create_issuetype(\n"
-            f"        alias={change.alias!r},\n"
-            f"        name={change.name!r}{desc_kv}{subtask_kv},\n"
-            f"    )"
-        )
-
-    if isinstance(change, UpdateIssueType):
-        return _render_update(
-            "update_issuetype",
-            alias=change.alias,
-            name=change.name,
-            description=change.description,
-        )
-
-    if isinstance(change, DeleteIssueType):
-        return f"    await op.delete_issuetype(alias={change.alias!r})"
-
-    if isinstance(change, CreateScreen):
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        return (
-            f"    await op.create_screen(\n"
-            f"        alias={change.alias!r},\n"
-            f"        name={change.name!r}{desc_kv},\n"
-            f"    )"
-        )
-
-    if isinstance(change, AddScreenTab):
-        return (
-            f"    await op.add_screen_tab(\n"
-            f"        screen_alias={change.screen_alias!r},\n"
-            f"        tab_name={change.tab_name!r},\n"
-            f"    )"
-        )
-
-    if isinstance(change, AddScreenTabField):
-        return (
-            f"    await op.add_screen_tab_field(\n"
-            f"        screen_alias={change.screen_alias!r},\n"
-            f"        tab_name={change.tab_name!r},\n"
-            f"        field_alias={change.field_alias!r},\n"
-            f"    )"
-        )
-
-    if isinstance(change, UpdateScreen):
-        return _render_update(
-            "update_screen",
-            alias=change.alias,
-            name=change.name,
-            description=change.description,
-        )
-
-    if isinstance(change, DeleteScreen):
-        return f"    await op.delete_screen(alias={change.alias!r})"
-
-    if isinstance(change, CreateScreenScheme):
-        screens_str = _render_dict(change.screens)
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        return (
-            f"    await op.create_screen_scheme(\n"
-            f"        alias={change.alias!r},\n"
-            f"        name={change.name!r}{desc_kv},\n"
-            f"        screens={screens_str},\n"
-            f"    )"
-        )
-
-    if isinstance(change, UpdateScreenScheme):
-        kwargs: list[str] = [f"alias={change.alias!r}"]
-        if change.name is not None:
-            kwargs.append(f"name={change.name!r}")
-        if change.description is not None:
-            kwargs.append(f"description={change.description!r}")
-        if change.screens is not None:
-            kwargs.append(f"screens={_render_dict(change.screens)}")
-        return _kwargs_call("op.update_screen_scheme", kwargs)
-
-    if isinstance(change, DeleteScreenScheme):
-        return f"    await op.delete_screen_scheme(alias={change.alias!r})"
-
-    if isinstance(change, CreateFieldConfiguration):
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        return (
-            f"    await op.create_field_configuration(\n"
-            f"        alias={change.alias!r},\n"
-            f"        name={change.name!r}{desc_kv},\n"
-            f"    )"
-        )
-
-    if isinstance(change, SetFieldConfigurationItem):
-        kwargs = [
-            f"fc_alias={change.fc_alias!r}",
-            f"field_alias={change.field_alias!r}",
+        lines = [
+            "    # The field type is not supported by stint, so the op is kept",
+            "    # (commented) for when the schema declares a supported type:",
+            "    # await op.create_custom_field(",
+            f"    #     alias={change.alias!r},",
+            f"    #     name={change.name!r},",
+            f"    #     type=<stint.fields class with jira_type_id {change.type_id!r}>,",
+            f"    #     description={change.description!r},",
+            f"    #     options={list(change.options)!r},",
+            "    # )",
+            "    op.unsupported(",
+            f"        {reason!r},",
+            "    )",
         ]
-        if change.required:
-            kwargs.append("required=True")
-        if change.hidden:
-            kwargs.append("hidden=True")
-        if change.description:
-            kwargs.append(f"description={change.description!r}")
-        return _kwargs_call("op.set_field_configuration_item", kwargs)
+        return "\n".join(lines)
+    type_repr = cls.__name__
+    options_kv = f",\n        options={list(change.options)!r}" if change.options else ""
+    child_options_kv = (
+        f",\n        child_options={{{', '.join(f'{p!r}: {list(c)!r}' for p, c in change.child_options.items())}}}"
+        if change.child_options
+        else ""
+    )
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    searcher_kv = f",\n        searcher_key={change.searcher_key!r}" if change.searcher_key else ""
+    return (
+        f"    await op.create_custom_field(\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r},\n"
+        f"        type={type_repr}{desc_kv}{searcher_kv}{options_kv}{child_options_kv},\n"
+        f"    )"
+    )
 
-    if isinstance(change, UpdateFieldConfiguration):
-        return _render_update(
-            "update_field_configuration",
-            alias=change.alias,
-            name=change.name,
-            description=change.description,
-        )
 
-    if isinstance(change, DeleteFieldConfiguration):
-        return f"    await op.delete_field_configuration(alias={change.alias!r})"
+def _emit_update_custom_field(change: Any, allow_lockout: bool = False) -> str:
+    return _render_update(
+        "update_custom_field",
+        alias=change.alias,
+        name=change.name,
+        description=change.description,
+        searcher_key=change.searcher_key,
+    )
 
-    if isinstance(change, CreateIssueTypeScheme):
+
+def _emit_add_custom_field_option(change: Any, allow_lockout: bool = False) -> str:
+    parent_kv = f"\n        parent={change.parent!r}," if change.parent is not None else ""
+    return (
+        f"    await op.add_custom_field_option(\n"
+        f"        field_alias={change.field_alias!r},\n"
+        f"        value={change.value!r},{parent_kv}\n"
+        f"    )"
+    )
+
+
+def _emit_remove_custom_field_option(change: Any, allow_lockout: bool = False) -> str:
+    parent_kv = f"\n        parent={change.parent!r}," if change.parent is not None else ""
+    return (
+        f"    await op.remove_custom_field_option(\n"
+        f"        field_alias={change.field_alias!r},\n"
+        f"        value={change.value!r},{parent_kv}\n"
+        f"    )"
+    )
+
+
+def _emit_delete_custom_field(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_custom_field(alias={change.alias!r})"
+
+
+def _emit_create_issue_type(change: Any, allow_lockout: bool = False) -> str:
+    subtask_kv = ",\n        subtask=True" if change.subtask else ""
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    return (
+        f"    await op.create_issuetype(\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r}{desc_kv}{subtask_kv},\n"
+        f"    )"
+    )
+
+
+def _emit_update_issue_type(change: Any, allow_lockout: bool = False) -> str:
+    return _render_update(
+        "update_issuetype",
+        alias=change.alias,
+        name=change.name,
+        description=change.description,
+    )
+
+
+def _emit_delete_issue_type(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_issuetype(alias={change.alias!r})"
+
+
+def _emit_create_screen(change: Any, allow_lockout: bool = False) -> str:
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    return (
+        f"    await op.create_screen(\n        alias={change.alias!r},\n        name={change.name!r}{desc_kv},\n    )"
+    )
+
+
+def _emit_add_screen_tab(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.add_screen_tab(\n"
+        f"        screen_alias={change.screen_alias!r},\n"
+        f"        tab_name={change.tab_name!r},\n"
+        f"    )"
+    )
+
+
+def _emit_add_screen_tab_field(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.add_screen_tab_field(\n"
+        f"        screen_alias={change.screen_alias!r},\n"
+        f"        tab_name={change.tab_name!r},\n"
+        f"        field_alias={change.field_alias!r},\n"
+        f"    )"
+    )
+
+
+def _emit_update_screen(change: Any, allow_lockout: bool = False) -> str:
+    return _render_update(
+        "update_screen",
+        alias=change.alias,
+        name=change.name,
+        description=change.description,
+    )
+
+
+def _emit_delete_screen(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_screen(alias={change.alias!r})"
+
+
+def _emit_create_screen_scheme(change: Any, allow_lockout: bool = False) -> str:
+    screens_str = _render_dict(change.screens)
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    return (
+        f"    await op.create_screen_scheme(\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r}{desc_kv},\n"
+        f"        screens={screens_str},\n"
+        f"    )"
+    )
+
+
+def _emit_update_screen_scheme(change: Any, allow_lockout: bool = False) -> str:
+    kwargs: list[str] = [f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    if change.screens is not None:
+        kwargs.append(f"screens={_render_dict(change.screens)}")
+    return _kwargs_call("op.update_screen_scheme", kwargs)
+
+
+def _emit_delete_screen_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_screen_scheme(alias={change.alias!r})"
+
+
+def _emit_create_field_configuration(change: Any, allow_lockout: bool = False) -> str:
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    return (
+        f"    await op.create_field_configuration(\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r}{desc_kv},\n"
+        f"    )"
+    )
+
+
+def _emit_set_field_configuration_item(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [
+        f"fc_alias={change.fc_alias!r}",
+        f"field_alias={change.field_alias!r}",
+    ]
+    if change.required:
+        kwargs.append("required=True")
+    if change.hidden:
+        kwargs.append("hidden=True")
+    if change.description:
+        kwargs.append(f"description={change.description!r}")
+    return _kwargs_call("op.set_field_configuration_item", kwargs)
+
+
+def _emit_update_field_configuration(change: Any, allow_lockout: bool = False) -> str:
+    return _render_update(
+        "update_field_configuration",
+        alias=change.alias,
+        name=change.name,
+        description=change.description,
+    )
+
+
+def _emit_delete_field_configuration(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_field_configuration(alias={change.alias!r})"
+
+
+def _emit_create_issue_type_scheme(change: Any, allow_lockout: bool = False) -> str:
+    issuetypes_repr = "[" + ", ".join(repr(a) for a in change.issuetypes) + "]"
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    return (
+        f"    await op.create_issuetype_scheme(\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r}{desc_kv},\n"
+        f"        issuetypes={issuetypes_repr},\n"
+        f"        default_issuetype={change.default_issuetype!r},\n"
+        f"    )"
+    )
+
+
+def _emit_update_issue_type_scheme(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    if change.issuetypes is not None:
         issuetypes_repr = "[" + ", ".join(repr(a) for a in change.issuetypes) + "]"
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        return (
-            f"    await op.create_issuetype_scheme(\n"
-            f"        alias={change.alias!r},\n"
-            f"        name={change.name!r}{desc_kv},\n"
-            f"        issuetypes={issuetypes_repr},\n"
-            f"        default_issuetype={change.default_issuetype!r},\n"
-            f"    )"
+        kwargs.append(f"issuetypes={issuetypes_repr}")
+    if change.default_issuetype is not None:
+        kwargs.append(f"default_issuetype={change.default_issuetype!r}")
+    return _kwargs_call("op.update_issuetype_scheme", kwargs)
+
+
+def _emit_delete_issue_type_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_issuetype_scheme(alias={change.alias!r})"
+
+
+def _emit_set_project_issue_type_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.set_project_issuetype_scheme(\n"
+        f"        project_alias={change.project_alias!r},\n"
+        f"        scheme_alias={change.scheme_alias!r},\n"
+        f"    )"
+    )
+
+
+def _emit_create_issue_type_screen_scheme(change: Any, allow_lockout: bool = False) -> str:
+    mappings_str = _render_dict(change.mappings)
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    return (
+        f"    await op.create_issuetype_screen_scheme(\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r}{desc_kv},\n"
+        f"        mappings={mappings_str},\n"
+        f"    )"
+    )
+
+
+def _emit_update_issue_type_screen_scheme(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    if change.mappings is not None:
+        kwargs.append(f"mappings={_render_dict(change.mappings)}")
+    return _kwargs_call("op.update_issuetype_screen_scheme", kwargs)
+
+
+def _emit_delete_issue_type_screen_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_issuetype_screen_scheme(alias={change.alias!r})"
+
+
+def _emit_create_field_configuration_scheme(change: Any, allow_lockout: bool = False) -> str:
+    mappings_str = _render_dict(change.mappings)
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    return (
+        f"    await op.create_field_configuration_scheme(\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r}{desc_kv},\n"
+        f"        mappings={mappings_str},\n"
+        f"    )"
+    )
+
+
+def _emit_update_field_configuration_scheme(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    if change.mappings is not None:
+        kwargs.append(f"mappings={_render_dict(change.mappings)}")
+    return _kwargs_call("op.update_field_configuration_scheme", kwargs)
+
+
+def _emit_delete_field_configuration_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_field_configuration_scheme(alias={change.alias!r})"
+
+
+def _emit_create_issue_security_scheme(change: Any, allow_lockout: bool = False) -> str:
+    levels_str = "[]"
+    if change.levels:
+        entries = ",\n            ".join(
+            f"dict(alias={alias_!r}, name={name_!r}, description={desc_!r}"
+            f", is_default={change.default_level == alias_})"
+            for alias_, name_, desc_ in change.levels
         )
+        levels_str = "[\n            " + entries + ",\n        ]"
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    return (
+        f"    await op.create_issue_security_scheme(\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r}{desc_kv},\n"
+        f"        levels={levels_str},\n"
+        f"    )"
+    )
 
-    if isinstance(change, UpdateIssueTypeScheme):
-        kwargs = [f"alias={change.alias!r}"]
-        if change.name is not None:
-            kwargs.append(f"name={change.name!r}")
-        if change.description is not None:
-            kwargs.append(f"description={change.description!r}")
-        if change.issuetypes is not None:
-            issuetypes_repr = "[" + ", ".join(repr(a) for a in change.issuetypes) + "]"
-            kwargs.append(f"issuetypes={issuetypes_repr}")
-        if change.default_issuetype is not None:
-            kwargs.append(f"default_issuetype={change.default_issuetype!r}")
-        return _kwargs_call("op.update_issuetype_scheme", kwargs)
 
-    if isinstance(change, DeleteIssueTypeScheme):
-        return f"    await op.delete_issuetype_scheme(alias={change.alias!r})"
+def _emit_update_issue_security_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return _render_update(
+        "update_issue_security_scheme",
+        alias=change.alias,
+        name=change.name,
+        description=change.description,
+    )
 
-    if isinstance(change, SetProjectIssueTypeScheme):
-        return (
-            f"    await op.set_project_issuetype_scheme(\n"
-            f"        project_alias={change.project_alias!r},\n"
-            f"        scheme_alias={change.scheme_alias!r},\n"
-            f"    )"
-        )
 
-    if isinstance(change, CreateIssueTypeScreenScheme):
-        mappings_str = _render_dict(change.mappings)
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        return (
-            f"    await op.create_issuetype_screen_scheme(\n"
-            f"        alias={change.alias!r},\n"
-            f"        name={change.name!r}{desc_kv},\n"
-            f"        mappings={mappings_str},\n"
-            f"    )"
-        )
+def _emit_add_security_level(change: Any, allow_lockout: bool = False) -> str:
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    is_def_kv = ",\n        is_default=True" if change.is_default else ""
+    return (
+        f"    await op.add_issue_security_level(\n"
+        f"        scheme_alias={change.scheme_alias!r},\n"
+        f"        level_alias={change.level_alias!r},\n"
+        f"        name={change.level_name!r}{desc_kv}{is_def_kv},\n"
+        f"    )"
+    )
 
-    if isinstance(change, UpdateIssueTypeScreenScheme):
-        kwargs = [f"alias={change.alias!r}"]
-        if change.name is not None:
-            kwargs.append(f"name={change.name!r}")
-        if change.description is not None:
-            kwargs.append(f"description={change.description!r}")
-        if change.mappings is not None:
-            kwargs.append(f"mappings={_render_dict(change.mappings)}")
-        return _kwargs_call("op.update_issuetype_screen_scheme", kwargs)
 
-    if isinstance(change, DeleteIssueTypeScreenScheme):
-        return f"    await op.delete_issuetype_screen_scheme(alias={change.alias!r})"
+def _emit_add_security_level_member(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.add_issue_security_level_member(\n"
+        f"        scheme_alias={change.scheme_alias!r},\n"
+        f"        level_alias={change.level_alias!r},\n"
+        f"        member_type={change.member_type!r},\n"
+        f"        member_value={change.member_value!r},\n"
+        f"    )"
+    )
 
-    if isinstance(change, CreateFieldConfigurationScheme):
-        mappings_str = _render_dict(change.mappings)
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        return (
-            f"    await op.create_field_configuration_scheme(\n"
-            f"        alias={change.alias!r},\n"
-            f"        name={change.name!r}{desc_kv},\n"
-            f"        mappings={mappings_str},\n"
-            f"    )"
-        )
 
-    if isinstance(change, UpdateFieldConfigurationScheme):
-        kwargs = [f"alias={change.alias!r}"]
-        if change.name is not None:
-            kwargs.append(f"name={change.name!r}")
-        if change.description is not None:
-            kwargs.append(f"description={change.description!r}")
-        if change.mappings is not None:
-            kwargs.append(f"mappings={_render_dict(change.mappings)}")
-        return _kwargs_call("op.update_field_configuration_scheme", kwargs)
+def _emit_update_security_level(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [
+        f"scheme_alias={change.scheme_alias!r}",
+        f"level_alias={change.level_alias!r}",
+    ]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    return _kwargs_call("op.update_issue_security_level", kwargs)
 
-    if isinstance(change, DeleteFieldConfigurationScheme):
-        return f"    await op.delete_field_configuration_scheme(alias={change.alias!r})"
 
-    if isinstance(change, CreateIssueSecurityScheme):
-        levels_str = "[]"
-        if change.levels:
-            entries = ",\n            ".join(
-                f"dict(alias={alias_!r}, name={name_!r}, description={desc_!r}"
-                f", is_default={change.default_level == alias_})"
-                for alias_, name_, desc_ in change.levels
-            )
-            levels_str = "[\n            " + entries + ",\n        ]"
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        return (
-            f"    await op.create_issue_security_scheme(\n"
-            f"        alias={change.alias!r},\n"
-            f"        name={change.name!r}{desc_kv},\n"
-            f"        levels={levels_str},\n"
-            f"    )"
-        )
+def _emit_remove_security_level_member(change: Any, allow_lockout: bool = False) -> str:
+    lockout_kv = ",\n        allow_lockout=True" if allow_lockout else ""
+    return (
+        f"    await op.remove_issue_security_level_member(\n"
+        f"        scheme_alias={change.scheme_alias!r},\n"
+        f"        level_alias={change.level_alias!r},\n"
+        f"        member_type={change.member_type!r},\n"
+        f"        member_value={change.member_value!r},\n"
+        f"        member_id={change.member_id!r}{lockout_kv},\n"
+        f"    )"
+    )
 
-    if isinstance(change, UpdateIssueSecurityScheme):
-        return _render_update(
-            "update_issue_security_scheme",
-            alias=change.alias,
-            name=change.name,
-            description=change.description,
-        )
 
-    if isinstance(change, AddSecurityLevel):
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        is_def_kv = ",\n        is_default=True" if change.is_default else ""
-        return (
-            f"    await op.add_issue_security_level(\n"
-            f"        scheme_alias={change.scheme_alias!r},\n"
-            f"        level_alias={change.level_alias!r},\n"
-            f"        name={change.level_name!r}{desc_kv}{is_def_kv},\n"
-            f"    )"
-        )
+def _emit_remove_security_level(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [
+        f"scheme_alias={change.scheme_alias!r}",
+        f"level_alias={change.level_alias!r}",
+        f"level_id={change.level_id!r}",
+        f"level_name={change.level_name!r}",
+    ]
+    if change.replace_with:
+        kwargs.append(f"replace_with={change.replace_with!r}")
+    if change.project_keys:
+        kwargs.append(f"project_keys={change.project_keys!r}")
+    return _kwargs_call("op.remove_issue_security_level", kwargs)
 
-    if isinstance(change, AddSecurityLevelMember):
-        return (
-            f"    await op.add_issue_security_level_member(\n"
-            f"        scheme_alias={change.scheme_alias!r},\n"
-            f"        level_alias={change.level_alias!r},\n"
-            f"        member_type={change.member_type!r},\n"
-            f"        member_value={change.member_value!r},\n"
-            f"    )"
-        )
 
-    if isinstance(change, UpdateSecurityLevel):
-        kwargs = [
-            f"scheme_alias={change.scheme_alias!r}",
-            f"level_alias={change.level_alias!r}",
-        ]
-        if change.name is not None:
-            kwargs.append(f"name={change.name!r}")
-        if change.description is not None:
-            kwargs.append(f"description={change.description!r}")
-        return _kwargs_call("op.update_issue_security_level", kwargs)
+def _emit_set_default_security_level(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.set_default_issue_security_level(\n"
+        f"        scheme_alias={change.scheme_alias!r},\n"
+        f"        level_alias={change.level_alias!r},\n"
+        f"    )"
+    )
 
-    if isinstance(change, RemoveSecurityLevelMember):
-        lockout_kv = ",\n        allow_lockout=True" if allow_lockout else ""
-        return (
-            f"    await op.remove_issue_security_level_member(\n"
-            f"        scheme_alias={change.scheme_alias!r},\n"
-            f"        level_alias={change.level_alias!r},\n"
-            f"        member_type={change.member_type!r},\n"
-            f"        member_value={change.member_value!r},\n"
-            f"        member_id={change.member_id!r}{lockout_kv},\n"
-            f"    )"
-        )
 
-    if isinstance(change, RemoveSecurityLevel):
-        kwargs = [
-            f"scheme_alias={change.scheme_alias!r}",
-            f"level_alias={change.level_alias!r}",
-            f"level_id={change.level_id!r}",
-            f"level_name={change.level_name!r}",
-        ]
-        if change.replace_with:
-            kwargs.append(f"replace_with={change.replace_with!r}")
-        if change.project_keys:
-            kwargs.append(f"project_keys={change.project_keys!r}")
-        return _kwargs_call("op.remove_issue_security_level", kwargs)
+def _emit_clear_default_security_level(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.clear_default_issue_security_level(\n        scheme_alias={change.scheme_alias!r},\n    )"
 
-    if isinstance(change, SetDefaultSecurityLevel):
-        return (
-            f"    await op.set_default_issue_security_level(\n"
-            f"        scheme_alias={change.scheme_alias!r},\n"
-            f"        level_alias={change.level_alias!r},\n"
-            f"    )"
-        )
 
-    if isinstance(change, ClearDefaultSecurityLevel):
-        return f"    await op.clear_default_issue_security_level(\n        scheme_alias={change.scheme_alias!r},\n    )"
+def _emit_set_project_issue_security_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.set_project_issue_security_scheme(\n"
+        f"        project_alias={change.project_alias!r},\n"
+        f"        scheme_alias={change.scheme_alias!r},\n"
+        f"    )"
+    )
 
-    if isinstance(change, SetProjectIssueSecurityScheme):
-        return (
-            f"    await op.set_project_issue_security_scheme(\n"
-            f"        project_alias={change.project_alias!r},\n"
-            f"        scheme_alias={change.scheme_alias!r},\n"
-            f"    )"
-        )
 
-    if isinstance(change, DeleteIssueSecurityScheme):
-        return f"    await op.delete_issue_security_scheme(alias={change.alias!r})"
+def _emit_delete_issue_security_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_issue_security_scheme(alias={change.alias!r})"
 
-    if isinstance(change, CreateProjectRole):
-        kwargs = [
+
+def _emit_create_project_role(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [
+        f"alias={change.alias!r}",
+        f"name={change.name!r}",
+    ]
+    if change.description:
+        kwargs.append(f"description={change.description!r}")
+    return _kwargs_call("op.create_project_role", kwargs)
+
+
+def _emit_adopt_project_role(change: Any, allow_lockout: bool = False) -> str:
+    return _kwargs_call(
+        "op.adopt_project_role",
+        [
             f"alias={change.alias!r}",
             f"name={change.name!r}",
-        ]
-        if change.description:
-            kwargs.append(f"description={change.description!r}")
-        return _kwargs_call("op.create_project_role", kwargs)
+            f"role_id={change.role_id!r}",
+        ],
+    )
 
-    if isinstance(change, AdoptProjectRole):
-        return _kwargs_call(
-            "op.adopt_project_role",
-            [
-                f"alias={change.alias!r}",
-                f"name={change.name!r}",
-                f"role_id={change.role_id!r}",
-            ],
+
+def _emit_update_project_role(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    return _kwargs_call("op.update_project_role", kwargs)
+
+
+def _emit_add_project_role_actor(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.add_project_role_actor(\n"
+        f"        project_alias={change.project_alias!r},\n"
+        f"        role_name={change.role_name!r},\n"
+        f"        actor_type={change.actor_type!r},\n"
+        f"        actor_value={change.actor_value!r},\n"
+        f"    )"
+    )
+
+
+def _emit_remove_project_role_actor(change: Any, allow_lockout: bool = False) -> str:
+    lockout_kv = ",\n        allow_lockout=True" if allow_lockout else ""
+    return (
+        f"    await op.remove_project_role_actor(\n"
+        f"        project_alias={change.project_alias!r},\n"
+        f"        role_name={change.role_name!r},\n"
+        f"        actor_type={change.actor_type!r},\n"
+        f"        actor_parameter={change.actor_parameter!r}{lockout_kv},\n"
+        f"    )"
+    )
+
+
+def _emit_create_permission_scheme(change: Any, allow_lockout: bool = False) -> str:
+    grants_str = "[]"
+    if change.grants:
+        entries = ",\n            ".join(
+            f"dict(permission={permission!r}, holder_type={holder_type!r}, holder_parameter={param!r})"
+            for permission, holder_type, param in change.grants
         )
+        grants_str = "[\n            " + entries + ",\n        ]"
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    copy_kv = f",\n        copy_from={change.copy_from!r}" if change.copy_from else ""
+    return (
+        f"    await op.create_permission_scheme(\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r}{desc_kv}{copy_kv},\n"
+        f"        grants={grants_str},\n"
+        f"    )"
+    )
 
-    if isinstance(change, UpdateProjectRole):
-        kwargs = [f"alias={change.alias!r}"]
-        if change.name is not None:
-            kwargs.append(f"name={change.name!r}")
-        if change.description is not None:
-            kwargs.append(f"description={change.description!r}")
-        return _kwargs_call("op.update_project_role", kwargs)
 
-    if isinstance(change, AddProjectRoleActor):
-        return (
-            f"    await op.add_project_role_actor(\n"
-            f"        project_alias={change.project_alias!r},\n"
-            f"        role_name={change.role_name!r},\n"
-            f"        actor_type={change.actor_type!r},\n"
-            f"        actor_value={change.actor_value!r},\n"
-            f"    )"
+def _emit_update_permission_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return _render_update(
+        "update_permission_scheme",
+        alias=change.alias,
+        name=change.name,
+        description=change.description,
+    )
+
+
+def _emit_add_permission_grant(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [
+        f"scheme_alias={change.scheme_alias!r}",
+        f"permission={change.permission!r}",
+        f"holder_type={change.holder_type!r}",
+    ]
+    if change.holder_parameter:
+        kwargs.append(f"holder_parameter={change.holder_parameter!r}")
+    return _kwargs_call("op.add_permission_grant", kwargs)
+
+
+def _emit_remove_permission_grant(change: Any, allow_lockout: bool = False) -> str:
+    lockout_kv = ",\n        allow_lockout=True" if allow_lockout else ""
+    return (
+        f"    await op.remove_permission_grant(\n"
+        f"        scheme_alias={change.scheme_alias!r},\n"
+        f"        permission={change.permission!r},\n"
+        f"        holder_type={change.holder_type!r},\n"
+        f"        holder_parameter={change.holder_parameter!r}{lockout_kv},\n"
+        f"    )"
+    )
+
+
+def _emit_delete_permission_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_permission_scheme(alias={change.alias!r})"
+
+
+def _emit_set_project_permission_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.set_project_permission_scheme(\n"
+        f"        project_alias={change.project_alias!r},\n"
+        f"        scheme_alias={change.scheme_alias!r},\n"
+        f"    )"
+    )
+
+
+def _emit_create_workflow(change: Any, allow_lockout: bool = False) -> str:
+    statuses_str = _render_workflow_statuses(change.statuses, change.status_properties)
+    transitions_str = _render_workflow_transitions(change.transitions)
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    return (
+        f"    await op.create_workflow(\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r}{desc_kv},\n"
+        f"        statuses={statuses_str},\n"
+        f"        initial={change.initial!r},\n"
+        f"        transitions={transitions_str},\n"
+        f"    )"
+    )
+
+
+def _emit_adopt_workflow(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.adopt_workflow(alias={change.alias!r}, name={change.name!r})"
+
+
+def _emit_update_workflow(change: Any, allow_lockout: bool = False) -> str:
+    statuses_str = _render_workflow_statuses(change.statuses, change.status_properties)
+    transitions_str = _render_workflow_transitions(change.transitions)
+    kwargs = [
+        f"alias={change.alias!r}",
+        f"name={change.name!r}",
+        f"statuses={statuses_str}",
+        f"initial={change.initial!r}",
+        f"transitions={transitions_str}",
+    ]
+    if change.preserve_statuses:
+        kwargs.append(f"preserve_statuses={list(change.preserve_statuses)!r}")
+    if change.preserve_transitions:
+        kwargs.append(f"preserve_transitions={_render_raw_payloads(change.preserve_transitions)}")
+    if allow_lockout:
+        kwargs.append("allow_lockout=True")
+    return _kwargs_call("op.update_workflow", kwargs)
+
+
+def _emit_delete_workflow(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_workflow(alias={change.alias!r})"
+
+
+def _emit_create_workflow_scheme(change: Any, allow_lockout: bool = False) -> str:
+    mappings_str = "[]"
+    if change.mappings:
+        entries = ",\n            ".join(
+            f"dict(issuetype={it_alias!r}, workflow={wf_alias!r})" for it_alias, wf_alias in change.mappings
         )
+        mappings_str = "[\n            " + entries + ",\n        ]"
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    return (
+        f"    await op.create_workflow_scheme(\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r}{desc_kv},\n"
+        f"        default_workflow={change.default_workflow!r},\n"
+        f"        mappings={mappings_str},\n"
+        f"    )"
+    )
 
-    if isinstance(change, RemoveProjectRoleActor):
-        lockout_kv = ",\n        allow_lockout=True" if allow_lockout else ""
-        return (
-            f"    await op.remove_project_role_actor(\n"
-            f"        project_alias={change.project_alias!r},\n"
-            f"        role_name={change.role_name!r},\n"
-            f"        actor_type={change.actor_type!r},\n"
-            f"        actor_parameter={change.actor_parameter!r}{lockout_kv},\n"
-            f"    )"
+
+def _emit_adopt_workflow_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.adopt_workflow_scheme(alias={change.alias!r}, name={change.name!r})"
+
+
+def _emit_update_workflow_scheme(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    if change.default_workflow is not None:
+        kwargs.append(f"default_workflow={change.default_workflow!r}")
+    if change.mappings is not None:
+        entries = ",\n            ".join(
+            f"dict(issuetype={it_alias!r}, workflow={wf_alias!r})" for it_alias, wf_alias in change.mappings
         )
+        kwargs.append("mappings=[\n            " + entries + ",\n        ]")
+    return _kwargs_call("op.update_workflow_scheme", kwargs)
 
-    if isinstance(change, CreatePermissionScheme):
-        grants_str = "[]"
-        if change.grants:
-            entries = ",\n            ".join(
-                f"dict(permission={permission!r}, holder_type={holder_type!r}, holder_parameter={param!r})"
-                for permission, holder_type, param in change.grants
-            )
-            grants_str = "[\n            " + entries + ",\n        ]"
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        copy_kv = f",\n        copy_from={change.copy_from!r}" if change.copy_from else ""
-        return (
-            f"    await op.create_permission_scheme(\n"
-            f"        alias={change.alias!r},\n"
-            f"        name={change.name!r}{desc_kv}{copy_kv},\n"
-            f"        grants={grants_str},\n"
-            f"    )"
-        )
 
-    if isinstance(change, UpdatePermissionScheme):
-        return _render_update(
-            "update_permission_scheme",
-            alias=change.alias,
-            name=change.name,
-            description=change.description,
-        )
+def _emit_delete_workflow_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_workflow_scheme(alias={change.alias!r})"
 
-    if isinstance(change, AddPermissionGrant):
-        kwargs = [
-            f"scheme_alias={change.scheme_alias!r}",
-            f"permission={change.permission!r}",
-            f"holder_type={change.holder_type!r}",
-        ]
-        if change.holder_parameter:
-            kwargs.append(f"holder_parameter={change.holder_parameter!r}")
-        return _kwargs_call("op.add_permission_grant", kwargs)
 
-    if isinstance(change, RemovePermissionGrant):
-        lockout_kv = ",\n        allow_lockout=True" if allow_lockout else ""
-        return (
-            f"    await op.remove_permission_grant(\n"
-            f"        scheme_alias={change.scheme_alias!r},\n"
-            f"        permission={change.permission!r},\n"
-            f"        holder_type={change.holder_type!r},\n"
-            f"        holder_parameter={change.holder_parameter!r}{lockout_kv},\n"
-            f"    )"
-        )
+def _emit_create_automation_rule(change: Any, allow_lockout: bool = False) -> str:
+    return _render_automation_rule_call("op.create_automation_rule", change, allow_lockout=allow_lockout)
 
-    if isinstance(change, DeletePermissionScheme):
-        return f"    await op.delete_permission_scheme(alias={change.alias!r})"
 
-    if isinstance(change, SetProjectPermissionScheme):
-        return (
-            f"    await op.set_project_permission_scheme(\n"
-            f"        project_alias={change.project_alias!r},\n"
-            f"        scheme_alias={change.scheme_alias!r},\n"
-            f"    )"
-        )
+def _emit_adopt_automation_rule(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.adopt_automation_rule(alias={change.alias!r}, name={change.name!r})"
 
-    if isinstance(change, CreateWorkflow):
-        statuses_str = _render_workflow_statuses(change.statuses, change.status_properties)
-        transitions_str = _render_workflow_transitions(change.transitions)
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        return (
-            f"    await op.create_workflow(\n"
-            f"        alias={change.alias!r},\n"
-            f"        name={change.name!r}{desc_kv},\n"
-            f"        statuses={statuses_str},\n"
-            f"        initial={change.initial!r},\n"
-            f"        transitions={transitions_str},\n"
-            f"    )"
-        )
 
-    if isinstance(change, AdoptWorkflow):
-        return f"    await op.adopt_workflow(alias={change.alias!r}, name={change.name!r})"
+def _emit_update_automation_rule(change: Any, allow_lockout: bool = False) -> str:
+    return _render_automation_rule_call("op.update_automation_rule", change, allow_lockout=allow_lockout)
 
-    if isinstance(change, UpdateWorkflow):
-        statuses_str = _render_workflow_statuses(change.statuses, change.status_properties)
-        transitions_str = _render_workflow_transitions(change.transitions)
-        kwargs = [
-            f"alias={change.alias!r}",
-            f"name={change.name!r}",
-            f"statuses={statuses_str}",
-            f"initial={change.initial!r}",
-            f"transitions={transitions_str}",
-        ]
-        if change.preserve_statuses:
-            kwargs.append(f"preserve_statuses={list(change.preserve_statuses)!r}")
-        if change.preserve_transitions:
-            kwargs.append(f"preserve_transitions={_render_raw_payloads(change.preserve_transitions)}")
-        if allow_lockout:
-            kwargs.append("allow_lockout=True")
-        return _kwargs_call("op.update_workflow", kwargs)
 
-    if isinstance(change, DeleteWorkflow):
-        return f"    await op.delete_workflow(alias={change.alias!r})"
+def _emit_set_automation_rule_state(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.set_automation_rule_state(\n"
+        f"        alias={change.alias!r},\n"
+        f"        enabled={change.enabled!r},\n"
+        f"    )"
+    )
 
-    if isinstance(change, CreateWorkflowScheme):
-        mappings_str = "[]"
-        if change.mappings:
-            entries = ",\n            ".join(
-                f"dict(issuetype={it_alias!r}, workflow={wf_alias!r})" for it_alias, wf_alias in change.mappings
-            )
-            mappings_str = "[\n            " + entries + ",\n        ]"
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        return (
-            f"    await op.create_workflow_scheme(\n"
-            f"        alias={change.alias!r},\n"
-            f"        name={change.name!r}{desc_kv},\n"
-            f"        default_workflow={change.default_workflow!r},\n"
-            f"        mappings={mappings_str},\n"
-            f"    )"
-        )
 
-    if isinstance(change, AdoptWorkflowScheme):
-        return f"    await op.adopt_workflow_scheme(alias={change.alias!r}, name={change.name!r})"
+def _emit_set_automation_rule_scope(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.set_automation_rule_scope(\n"
+        f"        alias={change.alias!r},\n"
+        f"        scope_projects={list(change.scope_projects)!r},\n"
+        f"    )"
+    )
 
-    if isinstance(change, UpdateWorkflowScheme):
-        kwargs = [f"alias={change.alias!r}"]
-        if change.name is not None:
-            kwargs.append(f"name={change.name!r}")
-        if change.description is not None:
-            kwargs.append(f"description={change.description!r}")
-        if change.default_workflow is not None:
-            kwargs.append(f"default_workflow={change.default_workflow!r}")
-        if change.mappings is not None:
-            entries = ",\n            ".join(
-                f"dict(issuetype={it_alias!r}, workflow={wf_alias!r})" for it_alias, wf_alias in change.mappings
-            )
-            kwargs.append("mappings=[\n            " + entries + ",\n        ]")
-        return _kwargs_call("op.update_workflow_scheme", kwargs)
 
-    if isinstance(change, DeleteWorkflowScheme):
-        return f"    await op.delete_workflow_scheme(alias={change.alias!r})"
+def _emit_delete_automation_rule(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_automation_rule(alias={change.alias!r})"
 
-    if isinstance(change, CreateAutomationRule):
-        return _render_automation_rule_call("op.create_automation_rule", change, allow_lockout=allow_lockout)
 
-    if isinstance(change, AdoptAutomationRule):
-        return f"    await op.adopt_automation_rule(alias={change.alias!r}, name={change.name!r})"
+def _emit_set_project_workflow_scheme(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [
+        f"project_alias={change.project_alias!r}",
+        f"scheme_alias={change.scheme_alias!r}",
+        f"live={change.live!r}",
+    ]
+    if change.status_mappings:
+        entries = ", ".join(f"{old!r}: {new!r}" for old, new in change.status_mappings)
+        kwargs.append("status_mappings={\n            " + entries + ",\n        }")
+    else:
+        kwargs.append("status_mappings={}")
+    if allow_lockout:
+        kwargs.append("allow_lockout=True")
+    return _kwargs_call("op.set_project_workflow_scheme", kwargs)
 
-    if isinstance(change, UpdateAutomationRule):
-        return _render_automation_rule_call("op.update_automation_rule", change, allow_lockout=allow_lockout)
 
-    if isinstance(change, SetAutomationRuleState):
-        return (
-            f"    await op.set_automation_rule_state(\n"
-            f"        alias={change.alias!r},\n"
-            f"        enabled={change.enabled!r},\n"
-            f"    )"
-        )
+def _emit_create_project(change: Any, allow_lockout: bool = False) -> str:
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    role_kv = f",\n        lead_role={change.lead_role!r}" if change.lead_role else ""
+    return (
+        f"    await op.create_project(\n"
+        f"        alias={change.alias!r},\n"
+        f"        key={change.key!r},\n"
+        f"        name={change.name!r},\n"
+        f"        project_type_key={change.project_type_key!r},\n"
+        f"        lead={change.lead!r}{desc_kv}{role_kv},\n"
+        f"    )"
+    )
 
-    if isinstance(change, SetAutomationRuleScope):
-        return (
-            f"    await op.set_automation_rule_scope(\n"
-            f"        alias={change.alias!r},\n"
-            f"        scope_projects={list(change.scope_projects)!r},\n"
-            f"    )"
-        )
 
-    if isinstance(change, DeleteAutomationRule):
-        return f"    await op.delete_automation_rule(alias={change.alias!r})"
+def _emit_set_project_issue_type_screen_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.set_project_issuetype_screen_scheme(\n"
+        f"        project_alias={change.project_alias!r},\n"
+        f"        scheme_alias={change.scheme_alias!r},\n"
+        f"    )"
+    )
 
-    if isinstance(change, SetProjectWorkflowScheme):
-        kwargs = [
-            f"project_alias={change.project_alias!r}",
-            f"scheme_alias={change.scheme_alias!r}",
-            f"live={change.live!r}",
-        ]
-        if change.status_mappings:
-            entries = ", ".join(f"{old!r}: {new!r}" for old, new in change.status_mappings)
-            kwargs.append("status_mappings={\n            " + entries + ",\n        }")
-        else:
-            kwargs.append("status_mappings={}")
-        if allow_lockout:
-            kwargs.append("allow_lockout=True")
-        return _kwargs_call("op.set_project_workflow_scheme", kwargs)
 
-    if isinstance(change, CreateProject):
-        desc_kv = f",\n        description={change.description!r}" if change.description else ""
-        role_kv = f",\n        lead_role={change.lead_role!r}" if change.lead_role else ""
-        return (
-            f"    await op.create_project(\n"
-            f"        alias={change.alias!r},\n"
-            f"        key={change.key!r},\n"
-            f"        name={change.name!r},\n"
-            f"        project_type_key={change.project_type_key!r},\n"
-            f"        lead={change.lead!r}{desc_kv}{role_kv},\n"
-            f"    )"
-        )
+def _emit_set_project_field_configuration_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.set_project_field_configuration_scheme(\n"
+        f"        project_alias={change.project_alias!r},\n"
+        f"        scheme_alias={change.scheme_alias!r},\n"
+        f"    )"
+    )
 
-    if isinstance(change, SetProjectIssueTypeScreenScheme):
-        return (
-            f"    await op.set_project_issuetype_screen_scheme(\n"
-            f"        project_alias={change.project_alias!r},\n"
-            f"        scheme_alias={change.scheme_alias!r},\n"
-            f"    )"
-        )
 
-    if isinstance(change, SetProjectFieldConfigurationScheme):
-        return (
-            f"    await op.set_project_field_configuration_scheme(\n"
-            f"        project_alias={change.project_alias!r},\n"
-            f"        scheme_alias={change.scheme_alias!r},\n"
-            f"    )"
-        )
+def _emit_delete_project(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_project(\n        alias={change.alias!r},\n        key={change.key!r},\n    )"
 
-    if isinstance(change, DeleteProject):
-        return f"    await op.delete_project(\n        alias={change.alias!r},\n        key={change.key!r},\n    )"
 
-    if isinstance(change, UpdateProject):
-        kwargs = [f"alias={change.alias!r}"]
-        if change.name is not None:
-            kwargs.append(f"name={change.name!r}")
-        if change.lead is not None:
-            kwargs.append(f"lead={change.lead!r}")
-        if change.description is not None:
-            kwargs.append(f"description={change.description!r}")
-        return _kwargs_call("op.update_project", kwargs)
+def _emit_update_project(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.lead is not None:
+        kwargs.append(f"lead={change.lead!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    return _kwargs_call("op.update_project", kwargs)
 
-    raise NotImplementedError(f"emit: no renderer for {type(change).__name__}")
+
+_RENDERERS: dict[type, Any] = {
+    CreateCustomField: _emit_create_custom_field,
+    UpdateCustomField: _emit_update_custom_field,
+    AddCustomFieldOption: _emit_add_custom_field_option,
+    RemoveCustomFieldOption: _emit_remove_custom_field_option,
+    DeleteCustomField: _emit_delete_custom_field,
+    CreateIssueType: _emit_create_issue_type,
+    UpdateIssueType: _emit_update_issue_type,
+    DeleteIssueType: _emit_delete_issue_type,
+    CreateScreen: _emit_create_screen,
+    AddScreenTab: _emit_add_screen_tab,
+    AddScreenTabField: _emit_add_screen_tab_field,
+    UpdateScreen: _emit_update_screen,
+    DeleteScreen: _emit_delete_screen,
+    CreateScreenScheme: _emit_create_screen_scheme,
+    UpdateScreenScheme: _emit_update_screen_scheme,
+    DeleteScreenScheme: _emit_delete_screen_scheme,
+    CreateFieldConfiguration: _emit_create_field_configuration,
+    SetFieldConfigurationItem: _emit_set_field_configuration_item,
+    UpdateFieldConfiguration: _emit_update_field_configuration,
+    DeleteFieldConfiguration: _emit_delete_field_configuration,
+    CreateIssueTypeScheme: _emit_create_issue_type_scheme,
+    UpdateIssueTypeScheme: _emit_update_issue_type_scheme,
+    DeleteIssueTypeScheme: _emit_delete_issue_type_scheme,
+    SetProjectIssueTypeScheme: _emit_set_project_issue_type_scheme,
+    CreateIssueTypeScreenScheme: _emit_create_issue_type_screen_scheme,
+    UpdateIssueTypeScreenScheme: _emit_update_issue_type_screen_scheme,
+    DeleteIssueTypeScreenScheme: _emit_delete_issue_type_screen_scheme,
+    CreateFieldConfigurationScheme: _emit_create_field_configuration_scheme,
+    UpdateFieldConfigurationScheme: _emit_update_field_configuration_scheme,
+    DeleteFieldConfigurationScheme: _emit_delete_field_configuration_scheme,
+    CreateIssueSecurityScheme: _emit_create_issue_security_scheme,
+    UpdateIssueSecurityScheme: _emit_update_issue_security_scheme,
+    AddSecurityLevel: _emit_add_security_level,
+    AddSecurityLevelMember: _emit_add_security_level_member,
+    UpdateSecurityLevel: _emit_update_security_level,
+    RemoveSecurityLevelMember: _emit_remove_security_level_member,
+    RemoveSecurityLevel: _emit_remove_security_level,
+    SetDefaultSecurityLevel: _emit_set_default_security_level,
+    ClearDefaultSecurityLevel: _emit_clear_default_security_level,
+    SetProjectIssueSecurityScheme: _emit_set_project_issue_security_scheme,
+    DeleteIssueSecurityScheme: _emit_delete_issue_security_scheme,
+    CreateProjectRole: _emit_create_project_role,
+    AdoptProjectRole: _emit_adopt_project_role,
+    UpdateProjectRole: _emit_update_project_role,
+    AddProjectRoleActor: _emit_add_project_role_actor,
+    RemoveProjectRoleActor: _emit_remove_project_role_actor,
+    CreatePermissionScheme: _emit_create_permission_scheme,
+    UpdatePermissionScheme: _emit_update_permission_scheme,
+    AddPermissionGrant: _emit_add_permission_grant,
+    RemovePermissionGrant: _emit_remove_permission_grant,
+    DeletePermissionScheme: _emit_delete_permission_scheme,
+    SetProjectPermissionScheme: _emit_set_project_permission_scheme,
+    CreateWorkflow: _emit_create_workflow,
+    AdoptWorkflow: _emit_adopt_workflow,
+    UpdateWorkflow: _emit_update_workflow,
+    DeleteWorkflow: _emit_delete_workflow,
+    CreateWorkflowScheme: _emit_create_workflow_scheme,
+    AdoptWorkflowScheme: _emit_adopt_workflow_scheme,
+    UpdateWorkflowScheme: _emit_update_workflow_scheme,
+    DeleteWorkflowScheme: _emit_delete_workflow_scheme,
+    CreateAutomationRule: _emit_create_automation_rule,
+    AdoptAutomationRule: _emit_adopt_automation_rule,
+    UpdateAutomationRule: _emit_update_automation_rule,
+    SetAutomationRuleState: _emit_set_automation_rule_state,
+    SetAutomationRuleScope: _emit_set_automation_rule_scope,
+    DeleteAutomationRule: _emit_delete_automation_rule,
+    SetProjectWorkflowScheme: _emit_set_project_workflow_scheme,
+    CreateProject: _emit_create_project,
+    SetProjectIssueTypeScreenScheme: _emit_set_project_issue_type_screen_scheme,
+    SetProjectFieldConfigurationScheme: _emit_set_project_field_configuration_scheme,
+    DeleteProject: _emit_delete_project,
+    UpdateProject: _emit_update_project,
+}
+
+
+def _render_one(change: Change, allow_lockout: bool = False) -> str:
+    renderer = _RENDERERS.get(type(change))
+    if renderer is None:
+        raise NotImplementedError(f"emit: no renderer for {type(change).__name__}")
+    return renderer(change, allow_lockout=allow_lockout)
 
 
 def _render_update(op_name: str, *, alias: str, name: Any, description: Any, searcher_key: Any = None) -> str:

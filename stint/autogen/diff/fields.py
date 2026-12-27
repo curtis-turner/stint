@@ -13,28 +13,17 @@ if TYPE_CHECKING:
     from stint.state.snapshot import Snapshot
 
 from stint.autogen.diff._helpers import (
-    _fcs_mappings_changed,
     _warn_orphans,
-    field_configuration_item_changes,
 )
 from stint.autogen.diff.changes import (
     AddCustomFieldOption,
     CreateCustomField,
-    CreateFieldConfiguration,
-    CreateFieldConfigurationScheme,
-    CreateIssueType,
     DeleteCustomField,
-    DeleteFieldConfiguration,
-    DeleteFieldConfigurationScheme,
-    DeleteIssueType,
     DiffResult,
     RemoveCustomFieldOption,
-    SetFieldConfigurationItem,
     UpdateCustomField,
-    UpdateFieldConfiguration,
-    UpdateFieldConfigurationScheme,
-    UpdateIssueType,
 )
+from stint.autogen.diff.simple import diff_kind
 
 
 # ── Custom fields ────────────────────────────────────────────────────
@@ -162,39 +151,7 @@ def _diff_issuetypes(
     state: StateFile,
     allow_delete: bool,
 ) -> None:
-    for alias, want in desired.issuetypes.items():
-        if alias not in state.issuetypes:
-            r.changes.append(
-                CreateIssueType(
-                    alias=alias,
-                    name=want.name,
-                    description=want.description,
-                    subtask=want.subtask,
-                )
-            )
-            continue
-        existing_id = state.issuetypes[alias].id
-        actual = snapshot.issuetypes.get(existing_id)
-        if actual is None:
-            r.warnings.append(f"issuetype {alias!r}: state references id {existing_id!r} but it's not present in Jira")
-            continue
-        name_change = want.name if actual.name != want.name else None
-        desc_change = want.description if actual.description != want.description else None
-        if name_change is not None or desc_change is not None:
-            r.changes.append(
-                UpdateIssueType(
-                    alias=alias,
-                    name=name_change,
-                    description=desc_change,
-                )
-            )
-
-    if allow_delete:
-        for alias in sorted(state.issuetypes):
-            if alias not in desired.issuetypes:
-                r.changes.append(DeleteIssueType(alias=alias))
-    else:
-        _warn_orphans(r, "issuetype", state.issuetypes, desired.issuetypes)
+    diff_kind(r, desired, snapshot, state, allow_delete, "issuetype")
 
 
 # ── FCS ──────────────────────────────────────────────────────────────
@@ -205,49 +162,7 @@ def _diff_fcs(
     state: StateFile,
     allow_delete: bool,
 ) -> None:
-    for alias, want in desired.field_configuration_schemes.items():
-        if alias not in state.field_configuration_schemes:
-            r.changes.append(
-                CreateFieldConfigurationScheme(
-                    alias=alias,
-                    name=want.name,
-                    description=want.description,
-                    mappings=dict(want.mappings),
-                )
-            )
-            continue
-        existing_id = state.field_configuration_schemes[alias].id
-        actual = snapshot.field_configuration_schemes.get(existing_id)
-        if actual is None:
-            r.warnings.append(
-                f"field_configuration_scheme {alias!r}: state references id "
-                f"{existing_id!r} but it's not present in Jira"
-            )
-            continue
-        name_change = want.name if actual.name != want.name else None
-        desc_change = want.description if actual.description != want.description else None
-        mappings_change = _fcs_mappings_changed(want, actual, state)
-        if name_change is not None or desc_change is not None or mappings_change is not None:
-            r.changes.append(
-                UpdateFieldConfigurationScheme(
-                    alias=alias,
-                    name=name_change,
-                    description=desc_change,
-                    mappings=mappings_change,
-                )
-            )
-
-    if allow_delete:
-        for alias in sorted(state.field_configuration_schemes):
-            if alias not in desired.field_configuration_schemes:
-                r.changes.append(DeleteFieldConfigurationScheme(alias=alias))
-    else:
-        _warn_orphans(
-            r,
-            "field_configuration_scheme",
-            state.field_configuration_schemes,
-            desired.field_configuration_schemes,
-        )
+    diff_kind(r, desired, snapshot, state, allow_delete, "field_configuration_scheme")
 
 
 # ── Field configurations ─────────────────────────────────────────────
@@ -258,57 +173,7 @@ def _diff_field_configurations(
     state: StateFile,
     allow_delete: bool,
 ) -> None:
-    for alias, want in desired.field_configurations.items():
-        if alias not in state.field_configurations:
-            r.changes.append(
-                CreateFieldConfiguration(
-                    alias=alias,
-                    name=want.name,
-                    description=want.description,
-                )
-            )
-            for item in want.items:
-                r.changes.append(
-                    SetFieldConfigurationItem(
-                        fc_alias=alias,
-                        field_alias=item.field_alias,
-                        required=item.required,
-                        hidden=item.hidden,
-                    )
-                )
-            continue
-        existing_id = state.field_configurations[alias].id
-        actual = snapshot.field_configurations.get(existing_id)
-        if actual is None:
-            r.warnings.append(
-                f"field_configuration {alias!r}: state references id {existing_id!r} but it's not present in Jira"
-            )
-            continue
-        item_changes, item_warnings = field_configuration_item_changes(alias, want, actual, state)
-        r.changes.extend(item_changes)
-        r.warnings.extend(item_warnings)
-        name_change = want.name if actual.name != want.name else None
-        desc_change = want.description if actual.description != want.description else None
-        if name_change is not None or desc_change is not None:
-            r.changes.append(
-                UpdateFieldConfiguration(
-                    alias=alias,
-                    name=name_change,
-                    description=desc_change,
-                )
-            )
-
-    if allow_delete:
-        for alias in sorted(state.field_configurations):
-            if alias not in desired.field_configurations:
-                r.changes.append(DeleteFieldConfiguration(alias=alias))
-    else:
-        _warn_orphans(
-            r,
-            "field_configuration",
-            state.field_configurations,
-            desired.field_configurations,
-        )
+    diff_kind(r, desired, snapshot, state, allow_delete, "field_configuration")
 
 
 __all__ = [
