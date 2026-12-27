@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
 import respx
 
 from stint import (
+    AsyncSession,
     PartialCommitError,
     PATAuth,
     Session,
@@ -23,6 +28,7 @@ from stint import (
     select,
 )
 from stint.engine import Engine
+from stint.query.sync import _connection_bound_loop, _pool_bound_loop
 from stint.state.file import (
     CustomFieldMapping,
     ProjectMapping,
@@ -100,9 +106,9 @@ def test_session_after_close_engine_false_gives_a_clear_error():
     engine = _cloud_engine()
     session = Session(engine, _platform_state(), close_engine=False)
     session.close()
-    asyncio.run(engine.close())
     with pytest.raises(RuntimeError, match="close_engine=False"):
         Session(engine, _platform_state())
+    asyncio.run(engine.close())
 
 
 # ── Reads ────────────────────────────────────────────────────────────
@@ -268,3 +274,314 @@ def test_session_partial_commit_raises():
     assert [r.operation for r in err.successes] == ["insert", "update"]
     assert len(err.failures) == 1
     assert ok.key == "PLAT-1"  # first insert did commit
+
+
+# ── Engine closed / bound-loop guards ────────────────────────────────
+def test_session_refuses_a_closed_engine():
+    engine = _cloud_engine()
+    asyncio.run(engine.close())
+    with pytest.raises(RuntimeError, match="HTTP client is closed"):
+        Session(engine, _platform_state())
+
+
+def test_session_methods_refuse_after_close():
+    import examples.company_managed.platform_schema as p
+
+    engine = _cloud_engine()
+    session = Session(engine, _platform_state())
+    session.close()
+    bug = p.Bug(summary="boom", reporter="alice", severity="S1")
+    with pytest.raises(RuntimeError, match="Session is closed"):
+        session.get_raw("PLAT-1")
+    with pytest.raises(RuntimeError, match="Session is closed"):
+        session.add(bug)
+    with pytest.raises(RuntimeError, match="Session is closed"):
+        session.delete(p.Bug(key="PLAT-1", summary="boom", reporter="alice", severity="S1"))
+
+
+def _http_pool(engine: Engine) -> Any:
+    pool_attr = "_pool"
+    return getattr(engine.client._client._transport, pool_attr)
+
+
+def _fake_pooled_connection(loop: asyncio.AbstractEventLoop | None) -> SimpleNamespace:
+    transport = SimpleNamespace(_loop=loop)
+    return SimpleNamespace(
+        _connection=SimpleNamespace(_network_stream=SimpleNamespace(_stream=SimpleNamespace(_transport=transport)))
+    )
+
+
+def test_connection_bound_loop_returns_none_for_incomplete_shapes():
+    assert _connection_bound_loop(object()) is None
+    assert _connection_bound_loop(SimpleNamespace(_connection=SimpleNamespace())) is None
+    assert (
+        _connection_bound_loop(SimpleNamespace(_connection=SimpleNamespace(_network_stream=SimpleNamespace()))) is None
+    )
+    assert (
+        _connection_bound_loop(
+            SimpleNamespace(_connection=SimpleNamespace(_network_stream=SimpleNamespace(_stream=SimpleNamespace())))
+        )
+        is None
+    )
+    assert _connection_bound_loop(_fake_pooled_connection(None)) is None
+    stray = SimpleNamespace(
+        _connection=SimpleNamespace(
+            _network_stream=SimpleNamespace(_stream=SimpleNamespace(_transport=SimpleNamespace(_loop="not-a-loop")))
+        )
+    )
+    assert _connection_bound_loop(stray) is None
+
+
+def test_pool_bound_loop_skips_connections_without_a_loop():
+    engine = _cloud_engine()
+    connections = _http_pool(engine)._connections
+    connections.append(object())
+    loop = asyncio.new_event_loop()
+    try:
+        connections.append(_fake_pooled_connection(loop))
+        assert _pool_bound_loop(engine) is loop
+        connections.clear()
+        assert _pool_bound_loop(engine) is None
+    finally:
+        loop.close()
+        asyncio.run(engine.close())
+
+
+def test_pool_bound_loop_returns_none_without_a_pool():
+    engine = SimpleNamespace(client=SimpleNamespace(_client=SimpleNamespace(_transport=SimpleNamespace())))
+    assert _pool_bound_loop(engine) is None
+
+
+def test_session_refuses_pool_bound_to_another_open_loop():
+    engine = _cloud_engine()
+    loop = asyncio.new_event_loop()
+    _http_pool(engine)._connections.append(_fake_pooled_connection(loop))
+    try:
+        with pytest.raises(RuntimeError, match="still running"):
+            Session(engine, _platform_state())
+    finally:
+        _http_pool(engine)._connections.clear()
+        loop.close()
+        asyncio.run(engine.close())
+
+
+def test_session_refuses_pool_bound_to_a_closed_loop():
+    engine = _cloud_engine()
+    loop = asyncio.new_event_loop()
+    loop.close()
+    _http_pool(engine)._connections.append(_fake_pooled_connection(loop))
+    try:
+        with pytest.raises(RuntimeError, match="event loop that is closed"):
+            Session(engine, _platform_state())
+    finally:
+        _http_pool(engine)._connections.clear()
+        asyncio.run(engine.close())
+
+
+class _KeepAliveHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self) -> None:
+        body = b'{"key":"PLAT-1","fields":{"summary":"x"}}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def test_session_refuses_engine_left_bound_by_async_session():
+    """Keep-alive connections from AsyncSession stay on that loop. After
+    asyncio.run closes it, a new Session must refuse instead of failing
+    later with ``Event loop is closed``."""
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _KeepAliveHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    engine = create_engine(f"jira_cloud+{base}", auth=PATAuth("tok"))
+    state = StateFile(env="dev", jira_url=base)
+
+    async def _read() -> None:
+        async with AsyncSession(engine, state) as session:
+            await session.get_raw("PLAT-1")
+
+    try:
+        asyncio.run(_read())
+        with pytest.raises(RuntimeError, match="connection pool is bound"):
+            Session(engine, state)
+    finally:
+        httpd.shutdown()
+        thread.join(timeout=2)
+        # The pooled sockets still belong to the closed asyncio.run loop, so
+        # engine.close() cannot aclose them. Drop the bookkeeping instead.
+        _http_pool(engine)._connections.clear()
+        engine.client.close_sync()
+
+
+# ── Parity with AsyncSession ─────────────────────────────────────────
+@respx.mock
+def test_session_get_fresh_bypasses_identity_map():
+    import examples.company_managed.platform_schema as p
+
+    respx.get(f"{CLOUD_ROOT}/issue/PLAT-1").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "key": "PLAT-1",
+                    "fields": {
+                        "summary": "first",
+                        "reporter": {"accountId": "acc-1"},
+                        "customfield_10042": {"value": "S1"},
+                    },
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "key": "PLAT-1",
+                    "fields": {
+                        "summary": "changed elsewhere",
+                        "reporter": {"accountId": "acc-1"},
+                        "customfield_10042": {"value": "S1"},
+                    },
+                },
+            ),
+        ]
+    )
+    with Session(_cloud_engine(), _platform_state()) as session:
+        cached = session.get(p.Bug, "PLAT-1")
+        fresh = session.get(p.Bug, "PLAT-1", fresh=True)
+    assert fresh is cached
+    assert fresh is not None
+    assert fresh.summary == "changed elsewhere"
+
+
+@respx.mock
+def test_session_transitions_comments_changelog_attachments_and_links(tmp_path):
+    csv_file = tmp_path / "export.csv"
+    csv_file.write_bytes(b"record,status\n1,open\n")
+    transitions = {
+        "transitions": [
+            {"id": "11", "name": "Done", "to": {"name": "Done", "statusCategory": {"key": "done"}}},
+        ]
+    }
+    comment = {
+        "id": "10001",
+        "author": {"accountId": "acc-1", "displayName": "automation bot"},
+        "created": "2026-11-23T10:00:00.000+0000",
+        "body": {
+            "type": "doc",
+            "version": 1,
+            "content": [{"type": "paragraph", "content": [{"type": "text", "text": "ok"}]}],
+        },
+    }
+    changelog = {
+        "values": [
+            {
+                "id": "10000",
+                "author": {"accountId": "acc-1", "displayName": "alice"},
+                "created": "2026-11-23T09:00:00.000+0000",
+                "items": [
+                    {
+                        "field": "status",
+                        "fieldtype": "jira",
+                        "from": "1",
+                        "fromString": "To Do",
+                        "to": "2",
+                        "toString": "Done",
+                    }
+                ],
+            }
+        ],
+        "startAt": 0,
+        "total": 1,
+        "isLast": True,
+    }
+    attachment = {
+        "id": "20001",
+        "filename": "export.csv",
+        "size": 42,
+        "created": "2026-11-23T10:00:00.000+0000",
+        "content": f"{BASE}/rest/api/3/attachment/content/20001",
+    }
+
+    respx.get(f"{CLOUD_ROOT}/issue/PLAT-1/transitions").mock(return_value=httpx.Response(200, json=transitions))
+    respx.post(f"{CLOUD_ROOT}/issue/PLAT-1/transitions").mock(return_value=httpx.Response(204))
+    respx.post(f"{CLOUD_ROOT}/issue/PLAT-1/comment").mock(return_value=httpx.Response(201, json=comment))
+    respx.get(f"{CLOUD_ROOT}/issue/PLAT-1/comment").mock(
+        return_value=httpx.Response(200, json={"comments": [comment], "startAt": 0, "total": 1, "isLast": True})
+    )
+    delete_comment = respx.delete(f"{CLOUD_ROOT}/issue/PLAT-1/comment/10001").mock(return_value=httpx.Response(204))
+    respx.get(f"{CLOUD_ROOT}/issue/PLAT-1/changelog").mock(return_value=httpx.Response(200, json=changelog))
+    respx.post(f"{CLOUD_ROOT}/issue/PLAT-1/attachments").mock(return_value=httpx.Response(200, json=attachment))
+    respx.get(f"{CLOUD_ROOT}/issue/PLAT-1").mock(
+        side_effect=[
+            httpx.Response(200, json={"key": "PLAT-1", "fields": {"attachment": [attachment]}}),
+            httpx.Response(200, json={"key": "PLAT-1", "fields": {"issuelinks": []}}),
+            httpx.Response(
+                200,
+                json={
+                    "key": "PLAT-1",
+                    "fields": {
+                        "issuelinks": [
+                            {
+                                "id": "10000",
+                                "type": {"name": "Blocks"},
+                                "outwardIssue": {"key": "PLAT-2"},
+                            }
+                        ]
+                    },
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "key": "PLAT-1",
+                    "fields": {
+                        "attachment": [
+                            attachment,
+                            {**attachment, "id": "20002", "filename": "log.txt"},
+                        ]
+                    },
+                },
+            ),
+        ]
+    )
+    respx.get(f"{CLOUD_ROOT}/attachment/content/20001").mock(return_value=httpx.Response(200, content=b"csv-bytes"))
+    delete_attachment = respx.delete(f"{CLOUD_ROOT}/attachment/20001").mock(return_value=httpx.Response(204))
+    respx.post(f"{CLOUD_ROOT}/issueLink").mock(return_value=httpx.Response(201))
+    unlink = respx.delete(f"{CLOUD_ROOT}/issueLink/10000").mock(return_value=httpx.Response(204))
+
+    with Session(_cloud_engine(), _platform_state()) as session:
+        available = session.available_transitions("PLAT-1")
+        session.transition("PLAT-1", to_status="Done")
+        posted = session.add_comment("PLAT-1", "ok")
+        listed = session.comments("PLAT-1")
+        session.delete_comment("PLAT-1", "10001")
+        changes = session.changelog("PLAT-1")
+        uploaded = session.attach("PLAT-1", csv_file)
+        files = session.attachments("PLAT-1")
+        data = session.download_attachment("20001")
+        session.link("PLAT-1", "PLAT-2", link_type="Blocks")
+        links = session.links("PLAT-1")
+        session.unlink("10000")
+        replaced = session.replace_attachment("PLAT-1", csv_file)
+        session.delete_attachment("20001")
+
+    assert available[0].to_status == "Done"
+    assert posted.body_text == "ok"
+    assert listed[0].id == "10001"
+    assert delete_comment.called
+    assert changes[0].to_value == "Done"
+    assert uploaded.filename == "export.csv"
+    assert files[0].id == "20001"
+    assert data == b"csv-bytes"
+    assert links[0].other_key == "PLAT-2"
+    assert unlink.called
+    assert replaced.id == "20001"
+    assert delete_attachment.called
