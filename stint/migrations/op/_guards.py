@@ -7,6 +7,7 @@ from typing import Any
 
 from stint.dialects.base import CmpDialect
 from stint.exceptions import StintError
+from stint.holders import HolderKind, is_holder_kind
 from stint.lockout import (
     account_sees_security_level,
     missing_permissions,
@@ -37,8 +38,9 @@ async def _guard_role_removal(
     account_id = await dialect.my_account_id()
     groups = await dialect.user_groups(account_id)
     memberships = await dialect.project_role_memberships(project_id, account_id)
-    touches_account = (actor_type == "user" and actor_parameter == account_id) or (
-        actor_type == "group" and actor_parameter.casefold() in {name.casefold() for name in groups}
+    touches_account = (is_holder_kind(actor_type, HolderKind.USER) and actor_parameter == account_id) or (
+        is_holder_kind(actor_type, HolderKind.GROUP)
+        and actor_parameter.casefold() in {name.casefold() for name in groups}
     )
     if not touches_account:
         return  # removing someone else's membership cannot lock us out

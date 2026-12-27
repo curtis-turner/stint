@@ -29,6 +29,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from stint.holders import HolderKind, canonical_holder_kind
+
 # Role-actor removals: the account must stay able to see and administer the
 # project.
 DEFAULT_ROLE_GUARD_PERMISSIONS: tuple[str, ...] = ("BROWSE_PROJECTS", "ADMINISTER_PROJECTS")
@@ -55,20 +57,20 @@ def holder_grants_permission(
     role_name_to_id: Mapping[str, str],
 ) -> bool:
     """Whether one grant holder matches the authenticated account."""
-    holder_type = holder_type.lower()
-    if holder_type in ("applicationrole", "anyone"):
+    kind = canonical_holder_kind(holder_type)
+    if kind in (HolderKind.APPLICATION_ROLE, HolderKind.ANYONE):
         return True
-    if holder_type == "user":
+    if kind is HolderKind.USER:
         return bool(holder_parameter) and holder_parameter == account_id
-    if holder_type == "projectrole":
+    if kind is HolderKind.PROJECT_ROLE:
         # Jira's holder parameter is the role id; account facts are names.
         # Role names are case-insensitive in Jira (resolve_project_role_id).
         role_names = {name.casefold() for name, rid in role_name_to_id.items() if rid == holder_parameter}
         return bool(role_names & {name.casefold() for name in account_role_names})
-    if holder_type == "group":
+    if kind is HolderKind.GROUP:
         folded = {name.casefold() for name in account_groups}
         return bool(holder_parameter) and holder_parameter.casefold() in folded
-    if holder_type == "projectlead":
+    if kind is HolderKind.PROJECT_LEAD:
         return bool(project_lead_id) and project_lead_id == account_id
     # reporter / assignee / userCustomField / groupCustomField / unknown:
     # per-issue or unresolvable — never count as retention evidence.

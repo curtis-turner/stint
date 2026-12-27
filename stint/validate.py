@@ -13,6 +13,7 @@ from typing import Any
 from stint.exceptions import ConfigurationError
 from stint.fields import CustomField
 from stint.registry import registry
+from stint.schema.permissions import ProjectRole
 
 
 def validate() -> list[str]:
@@ -134,7 +135,7 @@ def validate() -> list[str]:
         if ps is not None and declared_role_names:
             for permission, holders in (getattr(ps, "grants", {}) or {}).items():
                 for holder in holders:
-                    if type(holder).__name__ == "ProjectRole" and holder.name.lower() not in declared_role_names:
+                    if isinstance(holder, ProjectRole) and holder.name.lower() not in declared_role_names:
                         problems.append(
                             f"Project {key!r}: permission scheme {ps.alias!r} grants "
                             f"{permission} to ProjectRole {holder.name!r}, which the "
@@ -186,7 +187,7 @@ def validate() -> list[str]:
         for wf_alias, workflow in registry.workflows.items():
             for transition in getattr(workflow, "transitions", ()) or ():
                 for holder in getattr(transition, "restrict_to", ()) or ():
-                    if type(holder).__name__ == "ProjectRole" and holder.name.lower() not in declared_role_names:
+                    if isinstance(holder, ProjectRole) and holder.name.lower() not in declared_role_names:
                         problems.append(
                             f"Workflow {wf_alias!r} transition {transition.name!r} restricts to "
                             f"ProjectRole {holder.name!r}, which the schema does not declare "

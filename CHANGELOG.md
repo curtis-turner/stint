@@ -8,6 +8,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Permission, security, workflow-restrict, and role-actor holder types go through one `HolderKind`. Diff, check, and apply match `projectRole` without regard to case. `stint check` and `stint validate` identify declared `User`, `Group`, `ProjectRole`, and `Permission` holders with `isinstance`.
 - `CmpDialect` declares the company-managed methods migration ops call, including role-membership cache invalidation. Adding, removing, or renaming a project-role actor drops the cached memberships so later lockout guards see the live roles.
 - Schema diff, stamp, registry, and migration emit share object-spec tables. Adding a managed object no longer means copying a simple diff, a stamp matcher, a registry method, and an emit branch.
 - Migration operations, the Jira Cloud dialect, and schema diff now live in packages. `from stint.migrations import op`, `from stint.dialects.jira.cloud import JiraCloudDialect`, and `from stint.autogen.diff import diff` still work.

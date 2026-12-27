@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from stint.exceptions import RegistryError
 from stint.fields import CustomField
+from stint.holders import HolderKind
 from stint.registry import registry as default_registry
 from stint.schema.permissions import holder_jira_type, holder_parameter
 from stint.schema.roles import Group, User
@@ -719,13 +720,13 @@ def build_desired_snapshot(
     # ── Workflows + workflow schemes ─────────────────────────────────
     def _restrict_holder(holder: Any) -> DesiredTransitionRestrict:
         if isinstance(holder, ProjectRole):
-            return DesiredTransitionRestrict(holder_type="projectRole", holder_parameter=holder.name)
+            return DesiredTransitionRestrict(holder_type=HolderKind.PROJECT_ROLE.value, holder_parameter=holder.name)
         if isinstance(holder, Group):
-            return DesiredTransitionRestrict(holder_type="group", holder_parameter=holder.name)
+            return DesiredTransitionRestrict(holder_type=HolderKind.GROUP.value, holder_parameter=holder.name)
         if isinstance(holder, User):
-            return DesiredTransitionRestrict(holder_type="user", holder_parameter=holder.value)
+            return DesiredTransitionRestrict(holder_type=HolderKind.USER.value, holder_parameter=holder.value)
         if isinstance(holder, Permission):
-            return DesiredTransitionRestrict(holder_type="permission", holder_parameter=holder.key)
+            return DesiredTransitionRestrict(holder_type=HolderKind.PERMISSION.value, holder_parameter=holder.key)
         raise RegistryError(
             f"Unsupported transition restrict holder {holder!r}. Supported holders: "
             "ProjectRole (project role), Group (group), User (account), Permission (permission key)."

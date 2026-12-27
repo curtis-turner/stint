@@ -32,6 +32,7 @@ from stint.autogen.diff.changes import (
 from stint.autogen.diff.permissions import (
     _project_role_id,
 )
+from stint.holders import HolderKind, holder_kind_key, is_holder_kind
 
 
 # ── Issue security schemes ───────────────────────────────────────────
@@ -224,12 +225,12 @@ def _resolve_declared_security_member(
 
     canonical = canonical_security_member_type(member.type) or member.type
     value = member.value
-    if canonical == "user" and "@" in value:
+    if is_holder_kind(canonical, HolderKind.USER) and "@" in value:
         resolved = (member_params or {}).get(value)
         if not resolved:
             return canonical, value, False
         return canonical, resolved, True
-    if canonical == "projectRole" and value:
+    if is_holder_kind(canonical, HolderKind.PROJECT_ROLE) and value:
         role_id = _project_role_id(snapshot, value)
         if not role_id:
             return canonical, value, False
@@ -270,9 +271,12 @@ def _diff_security_level_members(
                 f"members are not removed (a wrong remove would strip the wrong holder)."
             )
         else:
-            declared_keys.add((canonical.lower(), parameter))
-        live_keys = {(m.parameter, (canonical_security_member_type(m.type) or m.type).lower()) for m in live}
-        if (parameter, canonical.lower()) in live_keys or (member.value, canonical.lower()) in live_keys:
+            declared_keys.add((holder_kind_key(canonical), parameter))
+        live_keys = {(m.parameter, holder_kind_key(canonical_security_member_type(m.type) or m.type)) for m in live}
+        if (parameter, holder_kind_key(canonical)) in live_keys or (
+            member.value,
+            holder_kind_key(canonical),
+        ) in live_keys:
             continue
         r.changes.append(
             AddSecurityLevelMember(
@@ -292,7 +296,7 @@ def _diff_security_level_members(
                 f"(custom-field holders and unknown types stay). Left in place."
             )
             continue
-        if (canonical.lower(), member.parameter) in declared_keys:
+        if (holder_kind_key(canonical), member.parameter) in declared_keys:
             continue
         if canonical in unresolved_types:
             continue

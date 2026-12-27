@@ -17,6 +17,7 @@ from stint.exceptions import (
     ReflectionError,
     TransportError,
 )
+from stint.holders import HolderKind, is_holder_kind
 from stint.state.snapshot import (
     PermissionSchemeSnapshot,
 )
@@ -97,9 +98,9 @@ class PermissionsMixin(CloudDialectBase):
         """Resolve a declared grant holder value to Jira's ``holder.parameter``
         form: user emails via user search; project role names via the global
         role listing. Groups and parameterless holders pass through."""
-        if holder_type.lower() == "user":
+        if is_holder_kind(holder_type, HolderKind.USER):
             return await self.resolve_user(holder_parameter) if holder_parameter else ""
-        if holder_type.lower() == "projectrole":
+        if is_holder_kind(holder_type, HolderKind.PROJECT_ROLE):
             if not holder_parameter:
                 raise ConfigurationError("projectRole grant holder requires a role name")
             return await self.get_global_role_id(holder_parameter)

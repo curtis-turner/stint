@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from stint.autogen.desired import (
     DesiredSnapshot,
 )
+from stint.holders import HolderKind, is_holder_kind
 from stint.lockout import restrict_rule_parameters
 from stint.roles import casefold_role_index
 
@@ -67,8 +68,8 @@ def _restrict_comparable(
     unresolvable role name makes the comparison unprovable, which the
     engine.check layer reports as drift rather than the diff rewriting.
     """
-    declared_keys = sorted(p for t, p in declared if t.lower() == "permission")
-    declared_role_names = [p for t, p in declared if t.lower() == "projectrole"]
+    declared_keys = sorted(p for t, p in declared if is_holder_kind(t, HolderKind.PERMISSION))
+    declared_role_names = [p for t, p in declared if is_holder_kind(t, HolderKind.PROJECT_ROLE)]
     if declared_role_names:
         # Role names are unique in Jira without regard to case.
         roles_by_fold = casefold_role_index(snapshot.project_roles or {})
@@ -80,7 +81,7 @@ def _restrict_comparable(
             declared_roles.append(role_id)
     else:
         declared_roles = []
-    if any(t in ("group", "user") for t, _ in declared):
+    if any(is_holder_kind(t, HolderKind.GROUP) or is_holder_kind(t, HolderKind.USER) for t, _ in declared):
         return None
     if actual_params is None:
         return not declared_keys and not declared_roles

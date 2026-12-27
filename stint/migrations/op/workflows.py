@@ -8,6 +8,7 @@ from typing import Any
 
 from stint.dialects.base import CmpDialect
 from stint.exceptions import ConfigurationError, NotFoundError
+from stint.holders import HolderKind, is_holder_kind
 from stint.migrations.context import get_context
 from stint.migrations.exceptions import MigrationError
 from stint.migrations.op._guards import (
@@ -64,12 +65,24 @@ async def _resolve_restrict_parameters(
     holders = list(restrict_to)
     if not holders:
         return None
-    role_names = [str(h.get("holder_parameter", "")) for h in holders if h.get("holder_type") == "projectRole"]
-    group_names = [str(h.get("holder_parameter", "")) for h in holders if h.get("holder_type") == "group"]
-    permission_keys = [str(h.get("holder_parameter", "")) for h in holders if h.get("holder_type") == "permission"]
+    role_names = [
+        str(h.get("holder_parameter", ""))
+        for h in holders
+        if is_holder_kind(str(h.get("holder_type", "")), HolderKind.PROJECT_ROLE)
+    ]
+    group_names = [
+        str(h.get("holder_parameter", ""))
+        for h in holders
+        if is_holder_kind(str(h.get("holder_type", "")), HolderKind.GROUP)
+    ]
+    permission_keys = [
+        str(h.get("holder_parameter", ""))
+        for h in holders
+        if is_holder_kind(str(h.get("holder_type", "")), HolderKind.PERMISSION)
+    ]
     account_ids: list[str] = []
     for h in holders:
-        if h.get("holder_type") == "user":
+        if is_holder_kind(str(h.get("holder_type", "")), HolderKind.USER):
             account_ids.append(await dialect.resolve_user(str(h.get("holder_parameter", ""))))
     role_map = await dialect.global_project_role_ids() if role_names else {}
     folded_roles = casefold_role_index(role_map)
