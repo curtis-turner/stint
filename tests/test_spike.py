@@ -46,11 +46,9 @@ def _load_example():
 
 @pytest.fixture(autouse=True)
 def fresh_registry():
-    """Each test starts with an empty registry."""
-    registry.reset()
+    """Unload the platform example so a later import re-registers it."""
     sys.modules.pop("examples.company_managed.platform_schema", None)
     yield
-    registry.reset()
     sys.modules.pop("examples.company_managed.platform_schema", None)
 
 

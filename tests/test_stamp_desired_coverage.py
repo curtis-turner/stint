@@ -68,13 +68,6 @@ from stint.state.snapshot import (
 )
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
-    yield
-    registry.reset()
-
-
 def _empty_snapshot() -> Snapshot:
     return Snapshot(server_info=ServerInfoSnapshot(deployment_type="Cloud", version="9", base_url="x"))
 

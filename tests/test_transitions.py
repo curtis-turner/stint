@@ -19,7 +19,6 @@ from stint.engine import Engine
 from stint.exceptions import ConfigurationError, TransitionError
 from stint.query.hydrate import field_keys_for_model, hydrate
 from stint.query.payload import build_fields_payload
-from stint.registry import registry
 from stint.schema.issuetype import IssueType
 from stint.state.file import (
     ProjectMapping,
@@ -31,11 +30,9 @@ CLOUD_ROOT = f"{BASE}/rest/api/3"
 
 
 @pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
+def _unload_example_modules():
     sys.modules.pop("examples.company_managed.platform_schema", None)
     yield
-    registry.reset()
     sys.modules.pop("examples.company_managed.platform_schema", None)
 
 

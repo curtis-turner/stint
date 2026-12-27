@@ -28,13 +28,6 @@ from stint.schema.workflows import Status, Transition, Workflow, WorkflowScheme
 from stint.validate import validate, validate_or_raise
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
-    yield
-    registry.reset()
-
-
 def _cmp_bits(prefix: str, field: CustomField) -> tuple[ScreenScheme, FieldConfiguration]:
     create = Screen(alias=f"{prefix}_c", name="C", fields=["Summary", field])
     edit = Screen(alias=f"{prefix}_e", name="E", fields=["Summary", field])

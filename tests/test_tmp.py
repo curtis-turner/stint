@@ -36,7 +36,6 @@ from stint.dialects.jira.tmp.state import TmpState
 from stint.engine import Engine
 from stint.exceptions import ConfigurationError, StintError, UnsupportedTMPOpError
 from stint.migrations.context import MigrationContext, reset_context, set_context
-from stint.registry import registry
 from stint.schema.roles import User
 from stint.state.file import AutomationRuleMapping, ProjectMapping, SimpleMapping
 from stint.state.snapshot import (
@@ -53,11 +52,9 @@ AUTOMATION_ROOT = f"https://api.atlassian.com/automation/public/jira/{CLOUD_ID_T
 
 
 @pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
+def _unload_example_modules():
     sys.modules.pop("examples.company_managed.platform_schema", None)
     yield
-    registry.reset()
     sys.modules.pop("examples.company_managed.platform_schema", None)
 
 

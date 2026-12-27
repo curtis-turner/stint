@@ -7,7 +7,7 @@ import pytest
 
 from stint import CustomField, PATAuth, TextField, create_engine, create_tmp_engine
 from stint.exceptions import RegistryError, StateFileCorruptError
-from stint.registry import Registry, _declaring_module, registry
+from stint.registry import Registry, _declaring_module
 from stint.schema.field_config import FieldConfiguration
 from stint.schema.permissions import PermissionScheme
 from stint.schema.roles import Role
@@ -27,11 +27,9 @@ from stint.state.lock import StateLock, _lock_file_is_ours, _read_holder
 
 
 @pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
+def _unload_example_modules():
     sys.modules.pop("examples.company_managed.platform_schema", None)
     yield
-    registry.reset()
     sys.modules.pop("examples.company_managed.platform_schema", None)
 
 

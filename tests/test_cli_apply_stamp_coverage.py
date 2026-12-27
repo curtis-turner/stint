@@ -11,7 +11,6 @@ import respx
 
 from stint.cli.main import main
 from stint.fields import TextField
-from stint.registry import registry
 from stint.state.file import AutomationRuleMapping, StateFile, TmpProjectState
 
 BASE = "https://cumulusec.atlassian.net"
@@ -81,13 +80,6 @@ class Widgets(Project):
     __key__ = "CMP"
     __issuetypes__ = [Bug]
 """
-
-
-@pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
-    yield
-    registry.reset()
 
 
 def _write(tmp_path: Path, body: str, name: str = "schema.py") -> str:

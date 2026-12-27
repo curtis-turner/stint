@@ -11,12 +11,10 @@ import json
 from pathlib import Path
 
 import httpx
-import pytest
 import respx
 
 from stint.cli.main import main
 from stint.fields import TextField
-from stint.registry import registry
 from stint.state.file import StateFile
 
 BASE = "https://cumulusec.atlassian.net"
@@ -78,13 +76,6 @@ class VulnGuarded(Project):
 """
 
 _GUARD_SCHEMA = _TMP_SCHEMA + _GUARD_SCHEMA_PART
-
-
-@pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
-    yield
-    registry.reset()
 
 
 def _write_schema(tmp_path: Path) -> str:

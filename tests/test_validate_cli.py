@@ -10,17 +10,8 @@ from __future__ import annotations
 import textwrap
 from pathlib import Path
 
-import pytest
-
 from stint import registry
 from stint.cli.main import main
-
-
-@pytest.fixture(autouse=True)
-def _reset_registry():
-    registry.reset()
-    yield
-    registry.reset()
 
 
 def _write_schema(tmp_path: Path, body: str) -> Path:

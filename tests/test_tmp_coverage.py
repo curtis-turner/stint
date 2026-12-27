@@ -65,7 +65,6 @@ from stint.dialects.jira.tmp.stamp import stamp_tmp
 from stint.dialects.jira.tmp.state import TmpState
 from stint.exceptions import ConfigurationError, ReflectionError, TmpApiError
 from stint.fields import SelectField, TextField
-from stint.registry import registry
 from stint.schema.field_config import FieldConfiguration
 from stint.state.file import AutomationRuleMapping, CustomFieldMapping, ProjectMapping, StateFile, TmpProjectState
 from stint.state.snapshot import (
@@ -87,13 +86,6 @@ TENANT_INFO_URL = f"{BASE}/_edge/tenant_info"
 ISSUETYPE_PROJECT_URL = f"{API_ROOT}/issuetype/project"
 CLOUD_ID = "cloud-1"
 AUTOMATION_ROOT = f"https://api.atlassian.com/automation/public/jira/{CLOUD_ID}/rest/v1"
-
-
-@pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
-    yield
-    registry.reset()
 
 
 def _client() -> JiraHTTPClient:

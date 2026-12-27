@@ -16,7 +16,18 @@ callsites — except for exceptions raised in ``side_effect`` callbacks,
 which must use ``httpx2.*`` types so stint's retry/error mapping sees them.
 """
 
+import pytest
 import pytest_httpx2  # noqa: F401  (registers the httpcore2 mocker)
 from respx import mocks as respx_mocks
 
+from stint.registry import registry
+
 respx_mocks.DEFAULT_MOCKER = "httpcore2"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_registry():
+    """Each test starts and ends with an empty process-wide registry."""
+    registry.reset()
+    yield
+    registry.reset()

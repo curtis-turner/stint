@@ -12,7 +12,6 @@ from stint.autogen.stamp import stamp
 from stint.cli.main import main
 from stint.dialects.jira.tmp.models import TmpSnapshot
 from stint.fields import SelectField, TextField
-from stint.registry import registry
 from stint.state.snapshot import (
     AutomationRuleSnapshot,
     CustomFieldSnapshot,
@@ -33,11 +32,9 @@ from stint.state.snapshot import (
 
 
 @pytest.fixture(autouse=True)
-def _isolate_registry():
-    registry.reset()
+def _unload_example_modules():
     sys.modules.pop("examples.company_managed.platform_schema", None)
     yield
-    registry.reset()
     sys.modules.pop("examples.company_managed.platform_schema", None)
 
 
