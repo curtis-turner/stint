@@ -13,11 +13,43 @@ Jobs:
   - `ruff format --check .`
   - `ruff check .`
   - `ty check`
-  - `pytest` with the 100% branch-coverage gate
+  - `pytest -m "not integration"` with the 100% branch-coverage gate
 - `floors` on Python 3.11: install every direct dependency at its
   lowest declared version, then run the same pytest coverage gate
+- `jira-integration` on Python 3.13: live Jira Cloud checks. The job
+  runs only when `STINT_JIRA_URL`, `STINT_JIRA_EMAIL`, and
+  `STINT_JIRA_TOKEN` are present as GitHub Actions secrets. Fork pull
+  requests never receive those secrets, so the job skips and the unit
+  matrix stays green.
 
 `scripts/test-all.sh` reproduces the pytest matrix locally.
+
+### Jira integration secrets
+
+Add these as repository secrets (**Settings → Secrets and variables →
+Actions**). Do not commit them.
+
+| Secret | Required | Value |
+| --- | --- | --- |
+| `STINT_JIRA_URL` | yes | Cloud site URL, e.g. `https://example.atlassian.net` |
+| `STINT_JIRA_EMAIL` | yes | Service-account email |
+| `STINT_JIRA_TOKEN` | yes | Service-account API token |
+| `STINT_JIRA_PROJECT` | no | Project key for the issue create/read/update/delete round-trip |
+
+The live tests authenticate, read `/myself` and `/serverInfo`, search
+projects, run a bounded JQL query, and reject a bad token. They never
+enable or execute automation rules. When `STINT_JIRA_PROJECT` is set,
+they also create, read, update, and delete one throwaway issue.
+
+Locally:
+
+```bash
+export STINT_JIRA_URL=https://example.atlassian.net
+export STINT_JIRA_EMAIL=bot@example.com
+export STINT_JIRA_TOKEN=...
+export STINT_JIRA_PROJECT=PLAT   # optional
+uv run pytest --strict-config --strict-markers -m integration tests/integration
+```
 
 ## `docs.yml`
 

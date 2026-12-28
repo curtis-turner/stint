@@ -23,8 +23,9 @@ Use uv for all Python operations in this project.
 
 ## Testing
 
-- Run tests: `uv run pytest`
-- Coverage gate: `uv run pytest --strict-config --strict-markers --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100`
+- Run tests: `uv run pytest -m "not integration"`
+- Coverage gate: `uv run pytest --strict-config --strict-markers -m "not integration" --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100`
+- Live Jira tests: `uv run pytest -m integration tests/integration` when `STINT_JIRA_URL`, `STINT_JIRA_EMAIL`, and `STINT_JIRA_TOKEN` are set. Skip unless those credentials are already available. Never print them.
 - Install the commit hook once: `uv run prek install`. A commit that changes `stint/`, `tests/`, or `pyproject.toml` runs that coverage gate and fails below 100%.
 - Write tests in `tests/` following pytest conventions
 - Import from the installed package: `from stint import Project`

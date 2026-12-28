@@ -6,6 +6,10 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Live Jira Cloud integration tests run in CI when `STINT_JIRA_URL`, `STINT_JIRA_EMAIL`, and `STINT_JIRA_TOKEN` are set. The job skips when those secrets are absent, including on fork pull requests. `STINT_JIRA_PROJECT` is optional and enables an issue create/read/update/delete round-trip. The unit suite stays offline.
+
 ## [0.41.1] - 2026-12-28
 
 ### Changed

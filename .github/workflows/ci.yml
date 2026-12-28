@@ -34,7 +34,7 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run ty check
-      - run: uv run pytest --strict-config --strict-markers --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100
+      - run: uv run pytest --strict-config --strict-markers -m "not integration" --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100
 
   floors:
     # Guards that the declared dependency minimums actually install and pass, so
@@ -51,4 +51,25 @@ jobs:
           python-version: "3.11"
           enable-cache: true
       - run: uv sync --resolution lowest-direct --all-extras --dev
-      - run: uv run --no-sync pytest --strict-config --strict-markers --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100
+      - run: uv run --no-sync pytest --strict-config --strict-markers -m "not integration" --cov=stint --cov-branch --cov-report=term-missing --cov-fail-under=100
+
+  jira-integration:
+    # Live Jira Cloud checks. GitHub leaves these secrets empty on fork
+    # pull requests and when they have not been added yet; a skipped job
+    # does not fail the required unit matrix.
+    if: ${{ secrets.STINT_JIRA_URL != '' && secrets.STINT_JIRA_EMAIL != '' && secrets.STINT_JIRA_TOKEN != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked --all-extras --dev
+      - name: Run live Jira integration tests
+        env:
+          STINT_JIRA_URL: ${{ secrets.STINT_JIRA_URL }}
+          STINT_JIRA_EMAIL: ${{ secrets.STINT_JIRA_EMAIL }}
+          STINT_JIRA_TOKEN: ${{ secrets.STINT_JIRA_TOKEN }}
+          STINT_JIRA_PROJECT: ${{ secrets.STINT_JIRA_PROJECT }}
+        run: uv run pytest --strict-config --strict-markers -m integration tests/integration
