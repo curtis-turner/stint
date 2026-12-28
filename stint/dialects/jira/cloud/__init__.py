@@ -77,6 +77,8 @@ class JiraCloudDialect(
     FIELD_SCHEMES_SEGMENT: ClassVar[str] = "config/fieldschemes"
     # The v2 bulk endpoints cap each request at 100 top-level field ids.
     FIELD_SCHEME_BATCH_SIZE: ClassVar[int] = 100
+    # Jira caps custom-field option creates at 1000 per POST.
+    OPTION_CREATE_BATCH_SIZE: ClassVar[int] = 1000
     # Endpoints taking a repeated ``projectId`` query filter cap it around
     # 100 ids per request; beyond that they 400 (all reflection fails) or
     # silently truncate (missing bindings fabricate scheme drift). (M10)
@@ -104,6 +106,9 @@ class JiraCloudDialect(
         self._company_managed_projects_cache: tuple[tuple[str, str], ...] | None = None
         self._permission_scheme_bindings_cache: dict[str, str | None] = {}
         self._security_scheme_bindings_cache: dict[str, str | None] = {}
+        # Default field-context ids, reused by option reads and writes for
+        # the life of the dialect instance. Field delete drops the entry.
+        self._default_context_id_cache: dict[str, str | None] = {}
         # Automation rule-management client state (mixin attributes).
         self._cloud_id_cache: str | None = None
         self._automation_actor_cache: str | None = None

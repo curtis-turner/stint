@@ -30,6 +30,7 @@ class CloudDialectBase:
     FIELD_CONFIG_API_V2: ClassVar[str]
     FIELD_SCHEMES_SEGMENT: ClassVar[str]
     FIELD_SCHEME_BATCH_SIZE: ClassVar[int]
+    OPTION_CREATE_BATCH_SIZE: ClassVar[int]
     PROJECT_FILTER_BATCH_SIZE: ClassVar[int]
 
     _lead_cache: dict[str, str]
@@ -48,6 +49,7 @@ class CloudDialectBase:
     _company_managed_projects_cache: tuple[tuple[str, str], ...] | None
     _permission_scheme_bindings_cache: dict[str, str | None]
     _security_scheme_bindings_cache: dict[str, str | None]
+    _default_context_id_cache: dict[str, str | None]
 
     if TYPE_CHECKING:
 

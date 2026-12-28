@@ -109,15 +109,15 @@ async def _fill_missing_options(
 ) -> None:
     """Create any declared-but-unmapped parent and child options.
 
-    Shared by the fresh-create and idempotent paths so a mid-loop failure
-    always leaves the field plus already-created options on disk and a
-    re-run fills exactly the gaps.
+    Shared by the fresh-create and idempotent paths so a failed batch
+    leaves the field plus already-persisted options on disk and a re-run
+    fills exactly the gaps. Missing parents go in one POST, then each
+    parent's missing children.
     """
-    for opt_value in options or []:
-        if opt_value in mapping.options:
-            continue
-        opt_id = await ctx.engine.dialect.add_custom_field_option(field_id, opt_value)
-        mapping.options[opt_value] = opt_id
+    missing_parents = [opt_value for opt_value in (options or []) if opt_value not in mapping.options]
+    if missing_parents:
+        created = await ctx.engine.dialect.add_custom_field_options(field_id, missing_parents)
+        mapping.options.update(created)
         ctx.persist()
     for parent_value, children in (child_options or {}).items():
         parent_id = mapping.options.get(parent_value)
@@ -125,16 +125,18 @@ async def _fill_missing_options(
             raise ConfigurationError(
                 f"create_custom_field: child_options references parent {parent_value!r}, which is not in options."
             )
-        for child_value in children:
-            if child_value in mapping.child_options.get(parent_value, {}):
-                continue
-            child_id = await ctx.engine.dialect.add_custom_field_option(
-                field_id,
-                child_value,
-                parent_id=parent_id,
-            )
-            mapping.child_options.setdefault(parent_value, {})[child_value] = child_id
-            ctx.persist()
+        missing_children = [
+            child_value for child_value in children if child_value not in mapping.child_options.get(parent_value, {})
+        ]
+        if not missing_children:
+            continue
+        created_children = await ctx.engine.dialect.add_custom_field_options(
+            field_id,
+            missing_children,
+            parent_id=parent_id,
+        )
+        mapping.child_options.setdefault(parent_value, {}).update(created_children)
+        ctx.persist()
 
 
 async def update_custom_field(
