@@ -6,7 +6,7 @@ Team-managed writes live in the separate ``stint.dialects.jira.tmp`` dialect.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from stint.client.http import JiraHTTPClient
 from stint.dialects.jira.automation import AutomationRuleClient
@@ -26,6 +26,7 @@ from stint.dialects.jira.cloud.data_plane import DataPlaneMixin
 from stint.dialects.jira.cloud.fields_v2 import FieldsV2Mixin
 from stint.dialects.jira.cloud.permissions import PermissionsMixin
 from stint.dialects.jira.cloud.projects import ProjectsMixin
+from stint.dialects.jira.cloud.reflect_scope import build_reflection_scope
 from stint.dialects.jira.cloud.screens import ScreensMixin
 from stint.dialects.jira.cloud.security import SecurityMixin
 from stint.dialects.jira.cloud.workflows import WorkflowsMixin
@@ -36,6 +37,9 @@ from stint.state.snapshot import (
     ServerInfoSnapshot,
     Snapshot,
 )
+
+if TYPE_CHECKING:
+    from stint.state.file import StateFile
 
 
 class JiraCloudDialect(
@@ -141,7 +145,7 @@ class JiraCloudDialect(
         return payload
 
     # ── Full reflection ──────────────────────────────────────────────
-    async def reflect(self) -> Snapshot:
+    async def reflect(self, *, state: StateFile | None = None) -> Snapshot:
         # The stages are independent tenant-wide listings, so they run
         # concurrently: startup check pays this whole snapshot, and the
         # serial baseline measured 96 s on a small tenant (2026-12-04,
@@ -149,6 +153,13 @@ class JiraCloudDialect(
         # each stage dominating. The client's in-flight limiter bounds
         # the fan-out, so 429 pressure stays capped.
         #
+        # Nested reads (field contexts/options, screen tabs, project
+        # roles, permission bindings, security members) run only for
+        # state ids and declared names when a schema or state file is
+        # in play. Catalog listings stay tenant-wide so stamp can still
+        # match by name. ``stint reflect`` loads neither and dumps the
+        # whole tenant.
+        scope = build_reflection_scope(state)
         # The capability probe is awaited first, not gathered: several
         # stages consult its cached result, and probing once up front
         # keeps them reading the cache instead of double-probing.
@@ -160,16 +171,16 @@ class JiraCloudDialect(
             "_ReflectedTenant",
             await asyncio.gather(
                 self._server_info(),
-                self._reflect_custom_fields(),
+                self._reflect_custom_fields(scope),
                 self._reflect_issuetypes(),
-                self._reflect_projects(),
-                self._reflect_screens(),
+                self._reflect_projects(scope),
+                self._reflect_screens(scope),
                 self._reflect_screen_schemes(),
                 self._reflect_issuetype_schemes(),
                 self._reflect_issuetype_screen_schemes(),
                 self._reflect_field_configurations(),
                 self._reflect_field_configuration_schemes(),
-                self._reflect_issue_security_schemes(),
+                self._reflect_issue_security_schemes(scope),
                 self._reflect_permission_schemes(),
                 self._reflect_global_project_roles(),
                 self._reflect_workflows(),

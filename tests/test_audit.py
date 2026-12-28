@@ -182,7 +182,7 @@ def _run_check(snapshot: Snapshot, state: StateFile, project_cls: type[Project])
     engine = create_engine(f"jira_cloud+{BASE}", auth=PATAuth("tok"))
 
     class _FakeDialect:
-        async def reflect(self) -> Snapshot:
+        async def reflect(self, **_kwargs: Any) -> Snapshot:
             return snapshot
 
         async def get_createmeta(self, project_key: str) -> dict[str, Any]:

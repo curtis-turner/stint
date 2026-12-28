@@ -259,7 +259,7 @@ def _run_autogenerate(
         auth_obj = _build_auth(auth, token_env, user_env)
         engine = create_engine(url, auth=auth_obj, dialect=dialect, verify_ssl=not no_verify_ssl)
         try:
-            snapshot = await engine.reflect()
+            snapshot = await engine.reflect(state=state_file)
             # User members are declared as emails (schema convention), but
             # both the state file and reflection carry the resolved
             # accountId. Resolving here — while the engine is open and the

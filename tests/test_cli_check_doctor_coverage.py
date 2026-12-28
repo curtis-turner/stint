@@ -369,7 +369,7 @@ def _patch_check_engine(monkeypatch, reports: list[CheckReport]):
         def __init__(self) -> None:
             self._reports = list(reports)
 
-        async def reflect(self):
+        async def reflect(self, **_kwargs):
             return None
 
         async def check(self, project_cls, state_file, **kwargs):

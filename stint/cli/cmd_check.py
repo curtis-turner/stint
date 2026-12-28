@@ -97,7 +97,7 @@ async def check_cmd(
         snapshot = None
         permission_error = None
         try:
-            snapshot = await engine.reflect()
+            snapshot = await engine.reflect(state=state_file)
         except PermissionError as exc:
             permission_error = exc
         for project_cls in registry.projects.values():

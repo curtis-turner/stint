@@ -67,8 +67,8 @@ class Engine:
     # raw "Event loop is closed" escape at first-request time.
     _pool_loop_orphaned: bool = False
 
-    async def reflect(self) -> Snapshot:
-        return await self.dialect.reflect()
+    async def reflect(self, *, state: StateFile | None = None) -> Snapshot:
+        return await self.dialect.reflect(state=state)
 
     async def detect(self) -> bool:
         """Confirm the configured dialect matches the live server."""

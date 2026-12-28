@@ -206,7 +206,7 @@ class _Dialect:
         self.group_ids: dict[str, str] = {"jira-admins": "g-1"}
         self.global_roles: dict[str, str] = {"Administrators": "10360"}
 
-    async def reflect(self) -> Snapshot:
+    async def reflect(self, **_kwargs: Any) -> Snapshot:
         assert self.snapshot is not None
         return self.snapshot
 

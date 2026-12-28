@@ -15,6 +15,7 @@ from stint.dialects.jira.cloud._helpers import (
     _expect_id,
     _transport_body,
 )
+from stint.dialects.jira.cloud.reflect_scope import ReflectionScope
 from stint.exceptions import (
     BadRequestError,
     ConfigurationError,
@@ -42,7 +43,7 @@ class ProjectsMixin(CloudDialectBase):
         return {it.id: it for it in (common.parse_issuetype(p) for p in raw)}
 
     # ── Projects ─────────────────────────────────────────────────────
-    async def _reflect_projects(self) -> dict[str, ProjectSnapshot]:
+    async def _reflect_projects(self, scope: ReflectionScope | None = None) -> dict[str, ProjectSnapshot]:
         result: dict[str, ProjectSnapshot] = {}
         async for entry in common.paginate(self.client, f"{self.api_root}/project/search"):
             proj = common.parse_project(entry)
@@ -55,7 +56,11 @@ class ProjectsMixin(CloudDialectBase):
         # SetProject*Scheme — schema-declared schemes go unbound). The
         # binding listings are independent, so they run concurrently; the
         # client's in-flight limiter bounds the fan-out.
+        # Permission bindings and role actors are one GET per project (and
+        # per role), so a scoped run limits those to state ids and declared
+        # keys. The bulk scheme-binding listings stay tenant-wide.
         project_ids = [p.id for p in result.values()]
+        scoped_ids = [p.id for p in result.values() if scope is None or scope.includes_project(p.id, p.key)]
         (
             its_map,
             itss_map,
@@ -76,17 +81,17 @@ class ProjectsMixin(CloudDialectBase):
             ),
             self._reflect_project_field_configuration_bindings(project_ids),
             self._reflect_project_issue_security_bindings(project_ids),
-            self._reflect_project_permission_scheme_bindings(project_ids),
+            self._reflect_project_permission_scheme_bindings(scoped_ids),
             self._reflect_project_scheme_bindings(
                 f"{self.api_root}/workflowscheme/project",
                 project_ids=project_ids,
                 scheme_key="workflowScheme",
             ),
         )
-        projs = list(result.values())
-        roles_list = await asyncio.gather(*(self._reflect_project_roles(p.id) for p in projs))
+        scoped_projs = [proj for proj in result.values() if proj.id in set(scoped_ids)]
+        roles_list = await asyncio.gather(*(self._reflect_project_roles(p.id) for p in scoped_projs))
         roles_map: dict[str, dict[str, tuple[RoleActorSnapshot, ...]]] = {
-            proj.id: roles for proj, roles in zip(projs, roles_list, strict=True)
+            proj.id: roles for proj, roles in zip(scoped_projs, roles_list, strict=True)
         }
         for key, proj in list(result.items()):
             result[key] = dataclasses.replace(
