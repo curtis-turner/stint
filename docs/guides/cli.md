@@ -12,7 +12,7 @@ $ stint --help
 |---|---|
 | `stint validate` | Run schema-level checks on a Python schema module. **No network calls.** |
 | `stint doctor` | Read-only permission preflight: print which stint operations the authenticated account can do (verified live against `/mypermissions` and the rule API), so a permission gap surfaces before a run, not as a 403 mid-run. See [permissions](permissions.md). |
-| `stint check` | Runtime schema check: compare a declared project against the live tenant (one reflect + createmeta, read-only). Non-zero exit on errors. Degrades to createmeta-only when the token lacks Administer Jira. |
+| `stint check` | Runtime schema check: compare declared projects against the live tenant (one reflect per run, plus createmeta per project, read-only). Non-zero exit on errors. Degrades to createmeta-only when the token lacks Administer Jira. |
 | `stint stamp` | Brownfield: populate the state file by matching schema declarations to *existing* Jira objects (read-only, no writes). `--revision` must name a migration in `--migrations-dir`. |
 | `stint reflect` | Reflect the tenant into a snapshot (`ServerInfoSnapshot`-shaped) and print it as YAML (default) or JSON. Useful for the [autogen](migrations.md) diff to work with. |
 | `stint revision` | Create a new migration file: empty skeleton, `--merge` to join heads, or `--autogenerate` to diff the schema against a live environment. |
@@ -68,7 +68,7 @@ $ stint upgrade --env prod
 
 ## Runtime check (service startup)
 
-`stint check` answers the question `stint validate` cannot: does the tenant STILL match the code, right now? It reflects the project (one reflect's worth of reads plus the create-metadata endpoint — nothing written) and reports:
+`stint check` answers the question `stint validate` cannot: does the tenant STILL match the code, right now? It reflects the tenant once per run (plus the create-metadata endpoint for each declared project — nothing written) and reports:
 
 - **errors** — a declared field or option is missing, an issuetype is gone or not on the project, a field is not on the create screen;
 - **warnings** — extra options on the tenant, renamed issuetype/field descriptions.

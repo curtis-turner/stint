@@ -1,9 +1,10 @@
 """`stint check`: runtime schema check against a live tenant.
 
-Imports the user's schema module, loads the state file, then runs
-`engine.check(project, state)` for every registered project — reflect plus
-createmeta, all reads, nothing applied. Exits non-zero if any project has
-errors, so a service can use it as a startup gate.
+Imports the user's schema module, loads the state file, reflects the
+tenant once, then runs `engine.check(project, state)` for every registered
+project against that snapshot — plus createmeta per project, all reads,
+nothing applied. Exits non-zero if any project has errors, so a service
+can use it as a startup gate.
 
 Distinct from `stint validate` (offline, no network) and
 `revision --autogenerate` (writes a migration file): this is the read-only
@@ -23,7 +24,7 @@ from stint.cli.app import app
 from stint.cli.env_config import default_state_path, require_resolved_connection, resolve_connection
 from stint.client.auth import APITokenAuth, Auth, BasicAuth, PATAuth
 from stint.engine import create_engine
-from stint.exceptions import ConfigurationError
+from stint.exceptions import ConfigurationError, PermissionError
 from stint.registry import registry
 from stint.state.file import StateFile
 
@@ -93,8 +94,19 @@ async def check_cmd(
 
     any_errors = False
     try:
+        snapshot = None
+        permission_error = None
+        try:
+            snapshot = await engine.reflect()
+        except PermissionError as exc:
+            permission_error = exc
         for project_cls in registry.projects.values():
-            report = await engine.check(project_cls, state_file)
+            report = await engine.check(
+                project_cls,
+                state_file,
+                snapshot=snapshot,
+                permission_error=permission_error,
+            )
             if report.ok and not report.warnings and not report.infos:
                 print(f"{report.project}: OK")
                 continue

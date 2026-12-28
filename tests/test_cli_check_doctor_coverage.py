@@ -55,6 +55,23 @@ class Bug(IssueType):
     __alias__ = "lonely"
 """
 
+_TWO_PROJECT_SCHEMA = """
+from typing import ClassVar
+
+from stint import IssueType, Project
+
+class Bug(IssueType):
+    __alias__ = "bug"
+
+class Platform(Project):
+    __key__ = "PLAT"
+    __issuetypes__: ClassVar[list] = [Bug]
+
+class Other(Project):
+    __key__ = "OTHR"
+    __issuetypes__: ClassVar[list] = [Bug]
+"""
+
 
 @pytest.fixture(autouse=True)
 def _unload_example_modules():
@@ -352,7 +369,10 @@ def _patch_check_engine(monkeypatch, reports: list[CheckReport]):
         def __init__(self) -> None:
             self._reports = list(reports)
 
-        async def check(self, project_cls, state_file):
+        async def reflect(self):
+            return None
+
+        async def check(self, project_cls, state_file, **kwargs):
             return self._reports.pop(0)
 
         async def close(self) -> None:
@@ -455,6 +475,70 @@ def test_check_cli_live_reflect_reports_missing_project(tmp_path, monkeypatch, c
     assert rc == 1
     combined = captured.out + captured.err
     assert "does not exist" in combined or "error:" in combined.lower() or "ERROR:" in combined
+
+
+def _screens_calls() -> int:
+    return sum(1 for call in respx.calls if call.request.url.path == "/rest/api/3/screens")
+
+
+@respx.mock
+def test_check_cli_reflects_once_for_every_project(tmp_path, monkeypatch, capsys):
+    _stub_empty(respx.mock)
+    schema = _write_schema(tmp_path, _TWO_PROJECT_SCHEMA)
+    state_path = tmp_path / "state.yaml"
+    StateFile(env="dev", jira_url=BASE).save(state_path)
+    monkeypatch.setenv("STINT_TOKEN", "tok")
+    monkeypatch.setenv("STINT_USER", "you@example.com")
+    rc = main(
+        [
+            "check",
+            "--schema",
+            schema,
+            "--state",
+            str(state_path),
+            "--url",
+            f"jira_cloud+{BASE}",
+            "--auth",
+            "api-token",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert rc == 1
+    combined = captured.out + captured.err
+    assert "PLAT" in combined
+    assert "OTHR" in combined
+    assert _screens_calls() == 1
+
+
+@respx.mock
+def test_check_cli_degraded_reflects_once_for_every_project(tmp_path, monkeypatch, capsys):
+    _stub_empty(respx.mock)
+    respx.get(f"{CLOUD_ROOT}/screens").mock(return_value=httpx.Response(403, json={"errorMessages": ["denied"]}))
+    schema = _write_schema(tmp_path, _TWO_PROJECT_SCHEMA)
+    state_path = tmp_path / "state.yaml"
+    StateFile(env="dev", jira_url=BASE).save(state_path)
+    monkeypatch.setenv("STINT_TOKEN", "tok")
+    monkeypatch.setenv("STINT_USER", "you@example.com")
+    rc = main(
+        [
+            "check",
+            "--schema",
+            schema,
+            "--state",
+            str(state_path),
+            "--url",
+            f"jira_cloud+{BASE}",
+            "--auth",
+            "api-token",
+        ]
+    )
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "PLAT" in combined
+    assert "OTHR" in combined
+    assert "Administer Jira" in combined
+    assert _screens_calls() == 1
+    assert rc == 1
 
 
 def test_check_defaults_state_from_env(tmp_path, monkeypatch):

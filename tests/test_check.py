@@ -220,6 +220,31 @@ async def test_in_sync_project_reports_no_errors_or_warnings():
 
 
 @pytest.mark.asyncio
+async def test_check_reuses_a_provided_snapshot_without_reflecting():
+    engine, stub = _engine_with(_snapshot(), _CREATE_FIELDS)
+    snapshot = await engine.reflect()
+    assert stub.reflect_calls == 1
+    report = await engine.check(Platform, _state(), snapshot=snapshot)
+    assert report.ok
+    assert stub.reflect_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_check_reuses_a_permission_error_without_reflecting():
+    engine, stub = _engine_reflect_403(_CREATE_FIELDS)
+    from stint.exceptions import PermissionError
+
+    async def _should_not_reflect() -> Any:
+        raise AssertionError("reflect should not run when permission_error is provided")
+
+    stub.reflect = _should_not_reflect  # type: ignore[method-assign]
+    error = PermissionError("403 from /rest/api/3/screens")
+    report = await engine.check(Platform, _state(), permission_error=error)
+    assert report.errors == []
+    assert any("Administer Jira" in info for info in report.infos)
+
+
+@pytest.mark.asyncio
 async def test_raise_for_errors_passes_when_ok():
     engine, _ = _engine_with(_snapshot(), _CREATE_FIELDS)
     report = await engine.check(Platform, _state())
