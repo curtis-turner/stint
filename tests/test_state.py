@@ -92,6 +92,7 @@ def test_state_file_save_mid_write_crash_keeps_previous_file(tmp_path: Path, mon
     target = tmp_path / "dev.yaml"
     sf.save(target)
     original = target.read_text(encoding="utf-8")
+    sf.env = "prod"
 
     monkeypatch.setattr(os, "fsync", boom)
     with pytest.raises(StateFileWriteError):
@@ -143,6 +144,60 @@ def test_fsync_directory_open_failure_raises(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(os, "open", boom)
     with pytest.raises(OSError, match="cannot open dir"):
         _fsync_directory(tmp_path)
+
+
+def test_state_file_save_skips_write_when_bytes_unchanged(tmp_path: Path, monkeypatch):
+    """A checkpoint that serializes to the bytes already on disk skips the
+    temp-file write and the parent-directory fsync."""
+    seen: list[Path] = []
+    real = _fsync_directory
+
+    def spy(directory: Path) -> None:
+        seen.append(directory)
+        real(directory)
+
+    monkeypatch.setattr("stint.state.file._fsync_directory", spy)
+    sf = StateFile(env="dev", jira_url="https://dev.example.com")
+    target = tmp_path / "dev.yaml"
+    sf.save(target)
+    original = target.read_bytes()
+    mtime = target.stat().st_mtime_ns
+    sf.save(target)
+    assert seen == [tmp_path]
+    assert target.read_bytes() == original
+    assert target.stat().st_mtime_ns == mtime
+    assert [q.name for q in tmp_path.iterdir()] == ["dev.yaml"]
+
+
+def test_state_file_save_writes_when_bytes_change(tmp_path: Path, monkeypatch):
+    seen: list[Path] = []
+    real = _fsync_directory
+
+    def spy(directory: Path) -> None:
+        seen.append(directory)
+        real(directory)
+
+    monkeypatch.setattr("stint.state.file._fsync_directory", spy)
+    sf = StateFile(env="dev", jira_url="https://dev.example.com")
+    target = tmp_path / "dev.yaml"
+    sf.save(target)
+    sf.env = "prod"
+    sf.save(target)
+    assert seen == [tmp_path, tmp_path]
+    assert StateFile.load(target).env == "prod"
+
+
+def test_state_file_save_does_not_repeat_ensure_writable(tmp_path: Path, monkeypatch):
+    """``save()`` still creates parent directories and writes the file.
+    The throwaway writability probe stays on the CLI/runner preflight."""
+
+    def boom(_path: str | Path) -> None:
+        raise AssertionError("save() must not call ensure_writable")
+
+    monkeypatch.setattr(StateFile, "ensure_writable", boom)
+    target = tmp_path / "state" / "dev.yaml"
+    StateFile(env="dev", jira_url="https://dev.example.com").save(target)
+    assert StateFile.load(target).env == "dev"
 
 
 def test_state_file_save_unwritable_path_raises_stint_error(tmp_path: Path):
