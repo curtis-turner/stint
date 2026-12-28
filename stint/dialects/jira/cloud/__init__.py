@@ -98,6 +98,12 @@ class JiraCloudDialect(
         self._global_roles_folded: dict[str, str] | None = None
         self._project_roles_cache: dict[str, dict[str, str]] = {}
         self._project_roles_folded: dict[str, dict[str, str]] = {}
+        # Classic project list and scheme bindings, reused by lockout guards
+        # for the life of the dialect instance. Writes that change either
+        # drop the matching cache.
+        self._company_managed_projects_cache: tuple[tuple[str, str], ...] | None = None
+        self._permission_scheme_bindings_cache: dict[str, str | None] = {}
+        self._security_scheme_bindings_cache: dict[str, str | None] = {}
         # Automation rule-management client state (mixin attributes).
         self._cloud_id_cache: str | None = None
         self._automation_actor_cache: str | None = None

@@ -45,6 +45,9 @@ class CloudDialectBase:
     _global_roles_folded: dict[str, str] | None
     _project_roles_cache: dict[str, dict[str, str]]
     _project_roles_folded: dict[str, dict[str, str]]
+    _company_managed_projects_cache: tuple[tuple[str, str], ...] | None
+    _permission_scheme_bindings_cache: dict[str, str | None]
+    _security_scheme_bindings_cache: dict[str, str | None]
 
     if TYPE_CHECKING:
 

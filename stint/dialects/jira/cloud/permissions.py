@@ -52,19 +52,26 @@ class PermissionsMixin(CloudDialectBase):
         project carries a scheme, Jira's default included). IDs come back as
         ints; stringify for snapshot parity.
         """
-        out: dict[str, str] = {}
-        # No bulk endpoint: one GET per project. Independent calls, so
-        # they fan out.
-        payloads = await asyncio.gather(
-            *(
-                self.client.get_json(f"{self.api_root}/project/{project_id}/permissionscheme")
-                for project_id in project_ids
+        missing = [project_id for project_id in project_ids if project_id not in self._permission_scheme_bindings_cache]
+        if missing:
+            # No bulk endpoint: one GET per project. Independent calls, so
+            # they fan out. Cached per project for later lockout guards.
+            payloads = await asyncio.gather(
+                *(
+                    self.client.get_json(f"{self.api_root}/project/{project_id}/permissionscheme")
+                    for project_id in missing
+                )
             )
-        )
-        for project_id, payload in zip(project_ids, payloads, strict=True):
-            if isinstance(payload, dict) and payload.get("id") is not None:
-                out[project_id] = str(payload["id"])
-        return out
+            for project_id, payload in zip(missing, payloads, strict=True):
+                if isinstance(payload, dict) and payload.get("id") is not None:
+                    self._permission_scheme_bindings_cache[project_id] = str(payload["id"])
+                else:
+                    self._permission_scheme_bindings_cache[project_id] = None
+        return {
+            project_id: scheme_id
+            for project_id in project_ids
+            if (scheme_id := self._permission_scheme_bindings_cache.get(project_id)) is not None
+        }
 
     async def _reflect_permission_schemes(self) -> dict[str, PermissionSchemeSnapshot]:
         """Reflect all permission schemes with their grants.
@@ -223,10 +230,13 @@ class PermissionsMixin(CloudDialectBase):
             f"{self.api_root}/project/{project_id}/permissionscheme",
             json={"id": scheme_id},
         )
+        self._permission_scheme_bindings_cache.pop(project_id, None)
 
     async def get_project_permission_scheme_id(self, project_id: str) -> str | None:
         """The id of the scheme bound to a project (always exists in Jira)."""
+        if project_id in self._permission_scheme_bindings_cache:
+            return self._permission_scheme_bindings_cache[project_id]
         payload = await self.client.get_json(f"{self.api_root}/project/{project_id}/permissionscheme")
-        if isinstance(payload, dict) and payload.get("id") is not None:
-            return str(payload["id"])
-        return None
+        scheme_id = str(payload["id"]) if isinstance(payload, dict) and payload.get("id") is not None else None
+        self._permission_scheme_bindings_cache[project_id] = scheme_id
+        return scheme_id

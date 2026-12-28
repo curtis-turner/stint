@@ -59,18 +59,28 @@ class SecurityMixin(CloudDialectBase):
         filter is chunked (M10), same as the sibling bindings. IDs come back
         as ints; stringify for snapshot parity.
         """
-        out: dict[str, str] = {}
-        for chunk in self._chunked_ids(project_ids, self.PROJECT_FILTER_BATCH_SIZE):
-            async for entry in common.paginate(
-                self.client,
-                f"{self.api_root}/issuesecurityschemes/project",
-                extra_params={"projectId": chunk},
-            ):
-                scheme_id = entry.get("issueSecuritySchemeId")
-                project_id = entry.get("projectId")
-                if scheme_id is not None and project_id is not None:
-                    out[str(project_id)] = str(scheme_id)
-        return out
+        missing = [project_id for project_id in project_ids if project_id not in self._security_scheme_bindings_cache]
+        if missing:
+            fetched: dict[str, str] = {}
+            for chunk in self._chunked_ids(missing, self.PROJECT_FILTER_BATCH_SIZE):
+                async for entry in common.paginate(
+                    self.client,
+                    f"{self.api_root}/issuesecurityschemes/project",
+                    extra_params={"projectId": chunk},
+                ):
+                    scheme_id = entry.get("issueSecuritySchemeId")
+                    project_id = entry.get("projectId")
+                    if scheme_id is not None and project_id is not None:
+                        fetched[str(project_id)] = str(scheme_id)
+            for project_id in missing:
+                self._security_scheme_bindings_cache[project_id] = fetched.get(project_id)
+            for project_id, scheme_id in fetched.items():
+                self._security_scheme_bindings_cache[project_id] = scheme_id
+        return {
+            project_id: scheme_id
+            for project_id in project_ids
+            if (scheme_id := self._security_scheme_bindings_cache.get(project_id))
+        }
 
     async def project_security_scheme_bindings(self, project_ids: list[str]) -> dict[str, str]:
         """project id → issue-security-scheme id for the projects that have one."""
@@ -375,6 +385,7 @@ class SecurityMixin(CloudDialectBase):
         if old_to_new_level_mappings:
             body["oldToNewSecurityLevelMappings"] = old_to_new_level_mappings
         result = await self.client.put_for_task(f"{self.api_root}/issuesecurityschemes/project", json=body)
+        self._security_scheme_bindings_cache.pop(str(project_id), None)
         return result if isinstance(result, dict) else {}
 
     async def disassociate_security_scheme_from_project(self, project_id: str) -> None:
@@ -386,6 +397,7 @@ class SecurityMixin(CloudDialectBase):
             f"{self.api_root}/issuesecurityschemes/project",
             json={"projectId": project_id},
         )
+        self._security_scheme_bindings_cache.pop(str(project_id), None)
 
     # ── Issue security level member operations ────────────────────────────
 
