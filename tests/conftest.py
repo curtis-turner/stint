@@ -31,3 +31,20 @@ def _isolate_registry():
     registry.reset()
     yield
     registry.reset()
+
+
+@pytest.fixture(autouse=True)
+def _skip_retry_and_poll_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the suite off wall-clock waits.
+
+    Task polls use ``_ASSOCIATE_POLL_DELAY``; HTTP and automation retries
+    await a module-local ``_sleep``. Tests that need the real backoff
+    schedule monkeypatch that ``_sleep`` themselves and record the delays.
+    """
+    monkeypatch.setattr("stint.migrations.op._ASSOCIATE_POLL_DELAY", 0)
+
+    async def _no_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("stint.client.http._sleep", _no_sleep)
+    monkeypatch.setattr("stint.dialects.jira.automation._sleep", _no_sleep)

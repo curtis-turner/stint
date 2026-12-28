@@ -46,6 +46,10 @@ from stint.exceptions import (
     TransportError,
 )
 
+# Bound locally so tests can no-op retry waits without replacing asyncio.sleep
+# for the rest of the process (``stint.client.http.asyncio`` is the stdlib module).
+_sleep = asyncio.sleep
+
 RETRYABLE_STATUSES = (429, 503)
 # A Retry-After of hours would stall the process. Cap the wait and retry.
 RETRY_AFTER_CAP_SECONDS = 60.0
@@ -319,7 +323,7 @@ class JiraHTTPClient:
                         f"{method} {path} failed at the transport layer: {exc}",
                         status_code=None,
                     ) from exc
-                await asyncio.sleep(self._transport_backoff(attempt))
+                await _sleep(self._transport_backoff(attempt))
                 attempt += 1
                 continue
             if response.status_code not in RETRYABLE_STATUSES:
@@ -329,7 +333,7 @@ class JiraHTTPClient:
             if attempt >= self._max_retries:
                 return response  # let _unwrap raise TransportError
             delay = self._compute_delay(response, attempt)
-            await asyncio.sleep(delay)
+            await _sleep(delay)
             attempt += 1
 
     def _transport_backoff(self, attempt: int) -> float:
