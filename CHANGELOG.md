@@ -6,6 +6,10 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The offline test suite skips HTTP retry sleeps, automation create-retry sleeps, and the 2s task-poll delay. Retry tests still assert the backoff schedule.
+
 ## [0.41.0] - 2026-12-27
 
 ### Added

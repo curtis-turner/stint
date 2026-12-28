@@ -668,7 +668,7 @@ async def test_retry_after_is_capped(monkeypatch):
     async def _sleep(delay: float) -> None:
         slept.append(delay)
 
-    monkeypatch.setattr("stint.client.http.asyncio.sleep", _sleep)
+    monkeypatch.setattr("stint.client.http._sleep", _sleep)
     respx.get(f"{BASE}/rest/api/3/serverInfo").mock(
         side_effect=[
             httpx.Response(429, headers={"Retry-After": "3600"}),

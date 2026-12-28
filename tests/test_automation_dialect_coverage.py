@@ -478,7 +478,7 @@ async def test_create_rule_missing_uuid_and_transient_retry(monkeypatch: pytest.
     async def _sleep(delay: float) -> None:
         slept.append(delay)
 
-    monkeypatch.setattr("stint.dialects.jira.automation.asyncio.sleep", _sleep)
+    monkeypatch.setattr("stint.dialects.jira.automation._sleep", _sleep)
     url = "https://api.atlassian.com/automation/public/jira/cid/rest/v1/rule"
     respx.post(url).mock(return_value=httpx.Response(200, json={"no": "uuid"}))
     with pytest.raises(ReflectionError, match="no ruleUuid"):

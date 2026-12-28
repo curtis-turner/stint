@@ -119,7 +119,7 @@ async def test_retry_after_http_date_negative_and_missing(monkeypatch: pytest.Mo
     async def _sleep(delay: float) -> None:
         slept.append(delay)
 
-    monkeypatch.setattr("stint.client.http.asyncio.sleep", _sleep)
+    monkeypatch.setattr("stint.client.http._sleep", _sleep)
     monkeypatch.setattr("stint.client.http.random.uniform", lambda _a, _b: 0.0)
     respx.get(f"{BASE}/date").mock(
         side_effect=[

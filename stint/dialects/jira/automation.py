@@ -34,6 +34,10 @@ from stint.exceptions import (
 )
 from stint.state.snapshot import AutomationRuleSnapshot
 
+# Bound locally so tests can no-op create-retry waits without replacing
+# asyncio.sleep for the rest of the process.
+_sleep = asyncio.sleep
+
 # Page-loop budget shared with the other reflect loops.
 _MAX_AUTOMATION_PAGES = common._MAX_PAGES
 
@@ -175,7 +179,7 @@ class AutomationRuleClient:
                 if not transient or attempt >= 2:
                     raise
                 attempt += 1
-                await asyncio.sleep(2.0 * 2 ** (attempt - 1))
+                await _sleep(2.0 * 2 ** (attempt - 1))
 
     async def user_project_permissions(
         self, account_id: str, project_id: str, permissions: list[str]
