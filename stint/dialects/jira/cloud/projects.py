@@ -286,24 +286,34 @@ class ProjectsMixin(CloudDialectBase):
     async def _reflect_issuetype_schemes(self) -> dict[str, IssueTypeSchemeSnapshot]:
         """Reflect global IssueTypeSchemes and their member issuetypes.
 
-        Cloud serves the scheme list at /issuetypescheme and the per-scheme
-        member list at /issuetypescheme/mapping (paginated, filterable by
-        scheme id).
+        Cloud serves the scheme list at /issuetypescheme and the member
+        list at /issuetypescheme/mapping. The mapping endpoint is paginated
+        and returns every classic-project row when ``issueTypeSchemeId`` is
+        omitted, so reflection pages it once and groups by scheme.
         """
         headers: list[Any] = []
         async for entry in common.paginate(self.client, f"{self.api_root}/issuetypescheme"):
             headers.append(common.parse_issuetype_scheme_header(entry))
-        members_list = await asyncio.gather(*(self._reflect_issuetype_scheme_members(header.id) for header in headers))
+        members_by_scheme = await self._reflect_issuetype_scheme_members_by_scheme() if headers else {}
         result: dict[str, IssueTypeSchemeSnapshot] = {}
-        for header, member_ids in zip(headers, members_list, strict=True):
+        for header in headers:
             result[header.id] = IssueTypeSchemeSnapshot(
                 id=header.id,
                 name=header.name,
                 description=header.description,
-                issuetype_ids=tuple(member_ids),
+                issuetype_ids=tuple(members_by_scheme.get(header.id, ())),
                 default_issuetype_id=header.default_issuetype_id,
             )
         return result
+
+    async def _reflect_issuetype_scheme_members_by_scheme(self) -> dict[str, list[str]]:
+        """One paginated ``GET /issuetypescheme/mapping``, grouped by scheme id."""
+        grouped: dict[str, list[str]] = {}
+        async for entry in common.paginate(self.client, f"{self.api_root}/issuetypescheme/mapping"):
+            row_scheme_id, row_issuetype_id = common.parse_issuetype_scheme_mapping(entry)
+            if row_scheme_id and row_issuetype_id:
+                grouped.setdefault(row_scheme_id, []).append(row_issuetype_id)
+        return grouped
 
     async def _reflect_issuetype_scheme_members(self, scheme_id: str) -> list[str]:
         """Cloud: list issuetype IDs belonging to a scheme via /issuetypescheme/mapping."""

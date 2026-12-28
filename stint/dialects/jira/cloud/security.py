@@ -26,6 +26,25 @@ from stint.state.snapshot import (
 )
 
 
+def _security_member_snapshot(member: dict[str, Any], page: int) -> tuple[str, SecurityLevelMemberSnapshot]:
+    """Parse one level-member row. ``page`` fills in a missing member id."""
+    holder = member.get("holder", {})
+    if not isinstance(holder, dict):
+        holder = {}
+    # Members without an "id" (observed on some holder types, e.g.
+    # parameterless ones) must not collapse onto one " " key — last
+    # one wins would truncate the member list.
+    member_id = str(member.get("id", "")) or f"idx-{page}"
+    return member_id, SecurityLevelMemberSnapshot(
+        id=str(member.get("id", "")),
+        type=str(holder.get("type", "unknown")),
+        name=str(holder.get("name", "")),
+        # holder.parameter is the group name / accountId that member
+        # add/remove and diff compare against (H8 follow-up).
+        parameter=str(holder.get("parameter", "") or holder.get("name", "")),
+    )
+
+
 class SecurityMixin(CloudDialectBase):
     """Mixin: Issue security schemes and levels."""
 
@@ -153,7 +172,7 @@ class SecurityMixin(CloudDialectBase):
         The list endpoint omits ``levels`` entirely, so this uses the
         single-scheme GET (``GET /issuesecurityschemes/{id}``), whose
         payload embeds them; a level without inline ``members`` falls back
-        to the level-member endpoint (H8).
+        to one scheme-scoped member listing (H8).
         """
         result: dict[str, SecurityLevelSnapshot] = {}
         payload = await self.client.get_json(f"{self.api_root}/issuesecurityschemes/{scheme_id}")
@@ -170,20 +189,18 @@ class SecurityMixin(CloudDialectBase):
                     f"a non-object level entry: {str(level_entry)[:200]!r}"
                 )
         # Levels whose payload strips inline ``members`` fall back to the
-        # member endpoint (H8); those fetches are independent, so they
-        # fan out. ``member_fetch`` holds, per level index, either the
-        # fetched member map or None (inline members present).
-        slots = [
-            (i, self._reflect_issue_security_level_members(scheme_id, str(level.get("id", ""))))
-            for i, level in enumerate(raw_levels)
-            if isinstance(level, dict) and not level.get("members")
-        ]
-        fetched = await asyncio.gather(*(coro for _, coro in slots))
-        member_fetch: dict[int, dict[str, SecurityLevelMemberSnapshot]] = {
-            slot[0]: members for slot, members in zip(slots, fetched, strict=True)
+        # member endpoint (H8). One paginated call per scheme, grouped by
+        # level, replaces a call per level. ``levels_needing_members`` is
+        # the set of level ids that still need that fallback.
+        levels_needing_members = {
+            str(level.get("id", "")) for level in raw_levels if isinstance(level, dict) and not level.get("members")
         }
-        for index, level_entry in enumerate(raw_levels):
-            members_by_id = member_fetch.get(index)
+        members_by_level: dict[str, dict[str, SecurityLevelMemberSnapshot]] = {}
+        if levels_needing_members:
+            members_by_level = await self._reflect_issue_security_scheme_members(
+                scheme_id, fallback_level_ids=levels_needing_members
+            )
+        for level_entry in raw_levels:
             level_id = str(level_entry.get("id", ""))
             raw_members = level_entry.get("members")
             # Fallback not only when the key is absent but also when it is an
@@ -191,9 +208,9 @@ class SecurityMixin(CloudDialectBase):
             # elsewhere, and treating that as "the level has no members"
             # hides them from the diff, which then re-emits member adds that
             # Jira rejects as duplicates. A genuinely memberless level
-            # costs one extra GET that returns an empty page.
-            if members_by_id is not None:
-                members = list(members_by_id.values())
+            # costs the scheme-wide member GET that returns an empty page.
+            if level_id in levels_needing_members:
+                members = list(members_by_level.get(level_id, {}).values())
             else:
                 members = []
                 for m in raw_members or []:
@@ -217,6 +234,41 @@ class SecurityMixin(CloudDialectBase):
                 members=tuple(members),
             )
         return result
+
+    async def _reflect_issue_security_scheme_members(
+        self,
+        scheme_id: str,
+        *,
+        fallback_level_ids: set[str],
+    ) -> dict[str, dict[str, SecurityLevelMemberSnapshot]]:
+        """Reflect every member of one scheme, grouped by level id.
+
+        ``GET /issuesecurityschemes/level/member`` accepts ``schemeId``
+        without ``levelId``, so one paginated listing covers every level.
+        Rows that omit ``issueSecurityLevelId`` attach to the only level
+        that needed the fallback; with several such levels they are skipped
+        rather than guessed onto the wrong one.
+        """
+        grouped: dict[str, dict[str, SecurityLevelMemberSnapshot]] = {level_id: {} for level_id in fallback_level_ids}
+        page_by_level: dict[str, int] = {level_id: 0 for level_id in fallback_level_ids}
+        sole_fallback = next(iter(fallback_level_ids)) if len(fallback_level_ids) == 1 else ""
+        async for member in common.paginate(
+            self.client,
+            f"{self.api_root}/issuesecurityschemes/level/member",
+            extra_params={"schemeId": scheme_id},
+        ):
+            if not isinstance(member, dict):
+                raise ReflectionError(
+                    f"security scheme {scheme_id!r} included a non-object member entry: {str(member)[:200]!r}"
+                )
+            level_id = str(member.get("issueSecurityLevelId", "") or "") or sole_fallback
+            if level_id not in grouped:
+                continue
+            page = page_by_level[level_id]
+            page_by_level[level_id] = page + 1
+            member_id, snapshot = _security_member_snapshot(member, page)
+            grouped[level_id][member_id] = snapshot
+        return grouped
 
     async def _reflect_issue_security_level_members(
         self,
@@ -244,20 +296,9 @@ class SecurityMixin(CloudDialectBase):
                     f"security level {level_id!r} of scheme {scheme_id!r} included "
                     f"a non-object member entry: {str(member)[:200]!r}"
                 )
-            holder = member.get("holder", {})
-            # Members without an "id" (observed on some holder types, e.g.
-            # parameterless ones) must not collapse onto one " " key — last
-            # one wins would truncate the member list.
-            member_id = str(member.get("id", "")) or f"idx-{page}"
+            member_id, snapshot = _security_member_snapshot(member, page)
             page += 1
-            result[member_id] = SecurityLevelMemberSnapshot(
-                id=str(member.get("id", "")),
-                type=str(holder.get("type", "unknown")),
-                name=str(holder.get("name", "")),
-                # holder.parameter is the group name / accountId that member
-                # add/remove and diff compare against (H8 follow-up).
-                parameter=str(holder.get("parameter", "") or holder.get("name", "")),
-            )
+            result[member_id] = snapshot
         return result
 
     async def create_issue_security_scheme(

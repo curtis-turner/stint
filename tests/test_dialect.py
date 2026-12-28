@@ -355,8 +355,8 @@ async def test_reflect_captures_screen_schemes_and_itss():
             200,
             json=_paginated(
                 [
-                    {"issueTypeId": "default", "screenSchemeId": "10200"},
-                    {"issueTypeId": "10001", "screenSchemeId": "10200"},
+                    {"issueTypeScreenSchemeId": "10300", "issueTypeId": "default", "screenSchemeId": "10200"},
+                    {"issueTypeScreenSchemeId": "10300", "issueTypeId": "10001", "screenSchemeId": "10200"},
                 ]
             ),
         )
@@ -422,7 +422,11 @@ async def test_reflect_captures_field_configuration_schemes():
             200,
             json=_paginated(
                 [
-                    {"issueTypeId": "default", "fieldConfigurationId": "10400"},
+                    {
+                        "fieldConfigurationSchemeId": "10500",
+                        "issueTypeId": "default",
+                        "fieldConfigurationId": "10400",
+                    },
                 ]
             ),
         )
@@ -534,8 +538,8 @@ async def test_reflect_skips_screens_whose_tabs_endpoint_returns_400():
 @pytest.mark.asyncio
 @respx.mock
 async def test_reflect_captures_issuetype_schemes_with_members():
-    """IssueTypeScheme reflect: members come from /issuetypescheme/mapping
-    filtered to the scheme id. Members are kept ordered."""
+    """IssueTypeScheme reflect: members come from one /issuetypescheme/mapping
+    listing, grouped by scheme id. Members are kept ordered."""
     _stub_empty_admin(respx.mock)
     respx.get(f"{CLOUD_ROOT}/issuetypescheme").mock(
         return_value=httpx.Response(

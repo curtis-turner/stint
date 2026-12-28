@@ -122,26 +122,25 @@ class ScreensMixin(CloudDialectBase):
         headers: list[Any] = []
         async for entry in common.paginate(self.client, f"{self.api_root}/issuetypescreenscheme"):
             headers.append(common.parse_itss_header(entry))
-        mappings_list = await asyncio.gather(*(self._reflect_itss_mappings(header.id) for header in headers))
+        mappings_by_scheme = await self._reflect_itss_mappings_by_scheme() if headers else {}
         result: dict[str, IssueTypeScreenSchemeSnapshot] = {}
-        for header, mappings in zip(headers, mappings_list, strict=True):
+        for header in headers:
             result[header.id] = IssueTypeScreenSchemeSnapshot(
                 id=header.id,
                 name=header.name,
                 description=header.description,
-                mappings=tuple(mappings),
+                mappings=tuple(mappings_by_scheme.get(header.id, ())),
             )
         return result
 
-    async def _reflect_itss_mappings(self, scheme_id: str):
-        out = []
-        async for entry in common.paginate(
-            self.client,
-            f"{self.api_root}/issuetypescreenscheme/mapping",
-            extra_params={"issueTypeScreenSchemeId": scheme_id},
-        ):
-            out.append(common.parse_itss_mapping(entry))
-        return out
+    async def _reflect_itss_mappings_by_scheme(self):
+        """One paginated ``GET /issuetypescreenscheme/mapping``, grouped by scheme."""
+        grouped: dict[str, list[Any]] = {}
+        async for entry in common.paginate(self.client, f"{self.api_root}/issuetypescreenscheme/mapping"):
+            scheme_id = str(entry.get("issueTypeScreenSchemeId", ""))
+            if scheme_id:
+                grouped.setdefault(scheme_id, []).append(common.parse_itss_mapping(entry))
+        return grouped
 
     # ── Screens ──────────────────────────────────────────────────────
     async def create_screen(self, *, name: str, description: str = "") -> str:

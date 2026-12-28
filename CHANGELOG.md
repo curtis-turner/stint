@@ -11,6 +11,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `stint check` reflects the tenant once per run and reuses that snapshot for every declared project.
 - Reflection fetches field contexts and options, screen tabs, project roles, permission bindings, and security-scheme members only for state ids and declared names. Catalog listings stay tenant-wide. `stint reflect` still dumps the whole tenant.
 - Project-role reflection gathers scoped `GET /project/{id}/role` and per-role actor reads with `return_exceptions=True`. A 404 on one project or one role no longer fails the whole reflect.
+- Reflection pages each scheme-mapping endpoint once and groups the rows by scheme. Issue-type schemes, issue-type screen schemes, and field-configuration schemes no longer issue one mapping call per scheme. Security-scheme reflection reads members once per scheme and groups them by level.
 - The offline test suite skips HTTP retry sleeps, automation create-retry sleeps, and the 2s task-poll delay. Retry tests still assert the backoff schedule.
 
 ## [0.41.0] - 2026-12-27
