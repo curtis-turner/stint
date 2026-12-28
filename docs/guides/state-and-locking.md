@@ -12,6 +12,10 @@ at the same path wherever applies run. Secrets stay in `STINT_USER` and
 revision pointer is the one value stamp cannot derive; set it with
 `stamp --revision <rev>`.
 
+A save that would write the same bytes already on disk leaves the file
+untouched. `upgrade`, `downgrade`, `stamp`, and `apply` still check that
+the state path is writable once before they talk to Jira.
+
 ## Local lock
 
 `stint upgrade`, `stint downgrade`, `stint stamp`, and `stint apply` take

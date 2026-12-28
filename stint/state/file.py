@@ -722,14 +722,25 @@ class StateFile:
         alias -> Jira ID mappings. Failures raise ``StateFileWriteError``
         (a ``StintError``), not a raw ``OSError``, so the CLI prints a
         message rather than a traceback.
+
+        When the on-disk bytes already match the serialized state, the
+        write is skipped: no temp file and no fsync. Parent directories
+        are still created on a real write. The throwaway writability
+        probe lives on ``ensure_writable``, which CLI commands and the
+        runner call once before any Jira write; ``save`` does not repeat
+        that probe on every checkpoint.
         """
         p = Path(path)
-        StateFile.ensure_writable(p)
+        payload = self.to_yaml()
+        encoded = payload.encode("utf-8")
         try:
+            if p.is_file() and p.read_bytes() == encoded:
+                return
+            p.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp_name = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(self.to_yaml())
+                with os.fdopen(fd, "wb") as f:
+                    f.write(encoded)
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp_name, p)
@@ -748,8 +759,9 @@ class StateFile:
         Creates parent directories (``stint upgrade --state state/dev.yaml``
         previously mutated Jira first and only then died on the missing
         ``state/``) and proves the directory accepts files by creating and
-        removing a throwaway temp file -- the same thing ``save()`` does, so
-        this is a true preflight. Call this before issuing any Jira writes.
+        removing a throwaway temp file. Call this once before issuing any
+        Jira writes. ``save()`` creates parent directories on a real write
+        and does not repeat this probe.
         """
         p = Path(path)
         try:

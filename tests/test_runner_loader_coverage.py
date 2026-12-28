@@ -392,6 +392,9 @@ async def test_persist_skips_when_state_path_unset(tmp_path):
         ctx.state_path = path
         ctx.persist()
         assert path.exists()
+        original = path.read_bytes()
+        ctx.persist()
+        assert path.read_bytes() == original
     finally:
         await engine.close()
 
