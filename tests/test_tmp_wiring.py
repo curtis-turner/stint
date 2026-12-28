@@ -288,6 +288,49 @@ async def test_template_hunt_reraises_unexpected_errors():
     ctx2 = _make_ctx(ops, _Dialect(), {"first": "10001"})
     result = await ops._find_template_remote(ctx2, "never-there", skip_worktype_alias="target")
     assert result is None
+    # No sibling to read: the skipped alias is the only mapped work type.
+    ctx3 = _make_ctx(ops, _Dialect(), {"target": "10009"})
+    assert await ops._find_template_remote(ctx3, "customfield_9", skip_worktype_alias="target") is None
+
+
+@pytest.mark.asyncio
+async def test_template_hunt_reraises_non_stint_errors():
+    from stint.dialects.jira.tmp import ops
+
+    class _BoomError(Exception):
+        pass
+
+    class _Dialect:
+        async def read_layout(self, *, project_id, issuetype_id):
+            raise _BoomError("layout reader exploded")
+
+    ctx = _make_ctx(ops, _Dialect(), {"task": "10001"})
+    with pytest.raises(_BoomError, match="layout reader exploded"):
+        await ops._find_template_remote(ctx, "customfield_9", skip_worktype_alias="target")
+
+
+@pytest.mark.asyncio
+async def test_template_hunt_returns_the_first_sibling_that_has_the_field():
+    from stint.dialects.jira.tmp import ops
+
+    class _Item:
+        def __init__(self, field_id):
+            self.field_id = field_id
+
+    class _Layout:
+        def __init__(self, items):
+            self.items = items
+
+    class _Dialect:
+        async def read_layout(self, *, project_id, issuetype_id):
+            if issuetype_id == 10001:
+                return _Layout([_Item("customfield_9")])
+            return _Layout([_Item("customfield_9")])
+
+    ctx = _make_ctx(ops, _Dialect(), {"task": "10001", "bug": "10002"})
+    item = await ops._find_template_remote(ctx, "customfield_9", skip_worktype_alias="target")
+    assert item is not None
+    assert item.field_id == "customfield_9"
 
 
 from stint.exceptions import StintError  # noqa: E402  -- used above the class defs

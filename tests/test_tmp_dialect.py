@@ -9,6 +9,7 @@ dialect yet (it doesn't satisfy BaseDialect until later build phases), so
 these tests construct it directly rather than through create_engine.
 """
 
+import asyncio
 import json
 
 import httpx
@@ -568,6 +569,204 @@ async def test_read_layout_raises_when_config_node_missing():
         await _dialect().read_layout(project_id="10001", issuetype_id=10007)
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_read_layout_reuses_a_successful_read():
+    route = respx.post(GIRA_URL).mock(return_value=httpx.Response(200, json=_layout_response()))
+    dialect = _dialect()
+    first = await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    second = await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    assert first is second
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_read_layout_does_not_cache_a_failed_read():
+    bad = _layout_response()
+    bad["data"]["issueLayoutConfiguration"]["__typename"] = "SomethingElse"
+    route = respx.post(GIRA_URL).mock(
+        side_effect=[
+            httpx.Response(200, json=bad),
+            httpx.Response(200, json=_layout_response()),
+        ]
+    )
+    dialect = _dialect()
+    with pytest.raises(TmpApiError, match="unexpected issueLayoutConfiguration typename"):
+        await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    layout = await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    assert layout.layout_id == "c6b31d04-d184-48ef-877e-a11908f07576"
+    assert route.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_read_layout_shares_one_in_flight_fetch():
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = {"n": 0}
+
+    async def _hold(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        started.set()
+        await release.wait()
+        return httpx.Response(200, json=_layout_response())
+
+    respx.post(GIRA_URL).mock(side_effect=_hold)
+    dialect = _dialect()
+    first = asyncio.create_task(dialect.read_layout(project_id="10001", issuetype_id=10007))
+    await started.wait()
+    second = asyncio.create_task(dialect.read_layout(project_id="10001", issuetype_id=10007))
+    await asyncio.sleep(0)
+    release.set()
+    layouts = await asyncio.gather(first, second)
+    assert layouts[0] is layouts[1]
+    assert calls["n"] == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_write_layout_drops_the_cached_read():
+    layout = _sample_layout()
+    read_route = respx.post(GIRA_URL).mock(return_value=httpx.Response(200, json=_layout_response()))
+    respx.put(f"{ISSUE_LAYOUTS_URL}/{layout.layout_id}").mock(
+        return_value=httpx.Response(200, json=_write_layout_response("tasks tasks tasks"))
+    )
+    dialect = _dialect()
+    await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    await dialect.write_layout(project_id="10001", issuetype_id=10007, layout=layout)
+    await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    assert read_route.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_create_field_drops_every_cached_layout():
+    read_route = respx.post(GIRA_URL).mock(return_value=httpx.Response(200, json=_layout_response()))
+    respx.post(GATEWAY_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {
+                    "jira": {
+                        "createCustomFieldInProjectAndAddToAllIssueTypes": {
+                            "success": True,
+                            "fieldAssociationWithIssueTypes": _field_association(
+                                "customfield_10179", "Severity", "", "PROJECT", []
+                            ),
+                        }
+                    }
+                }
+            },
+        )
+    )
+    dialect = _dialect()
+    await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    await dialect.create_field(
+        cloud_id="cid",
+        project_id="10001",
+        type_key="com.atlassian.jira.plugin.system.customfieldtypes:textfield",
+        name="Severity",
+    )
+    await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    assert read_route.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_edit_and_delete_field_drop_cached_layouts():
+    read_route = respx.post(GIRA_URL).mock(return_value=httpx.Response(200, json=_layout_response()))
+
+    def _gateway(request: httpx.Request) -> httpx.Response:
+        op = json.loads(request.content).get("operationName")
+        if op == "StintTmpFieldEdit":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "jira": {
+                            "editCustomField": {
+                                "success": True,
+                                "fieldAssociationWithIssueTypes": _field_association(
+                                    "customfield_10179", "Severity", "", "PROJECT", []
+                                ),
+                            }
+                        }
+                    }
+                },
+            )
+        return httpx.Response(200, json={"data": {"jira": {"deleteCustomField": {"success": True}}}})
+
+    respx.post(GATEWAY_URL).mock(side_effect=_gateway)
+    dialect = _dialect()
+    await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    await dialect.edit_field(cloud_id="cid", project_id="10001", field_id="customfield_10179", name="Severity")
+    await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    await dialect.delete_field(cloud_id="cid", project_id="10001", field_id="customfield_10179")
+    await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    assert read_route.call_count == 3
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_delete_worktype_drops_that_cached_layout():
+    read_route = respx.post(GIRA_URL).mock(return_value=httpx.Response(200, json=_layout_response()))
+    respx.get(f"{ISSUETYPE_URL}/checkDelete/10007").mock(
+        return_value=httpx.Response(200, json={"safeToDelete": True, "issueCount": 0})
+    )
+    respx.delete(f"{ISSUETYPE_URL}/10007").mock(return_value=httpx.Response(204))
+    dialect = _dialect()
+    await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    await dialect.delete_worktype(project_id="10001", worktype_id="10007")
+    await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    assert read_route.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_read_layout_does_not_cache_a_fetch_invalidated_in_flight():
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _hold(request: httpx.Request) -> httpx.Response:
+        started.set()
+        await release.wait()
+        return httpx.Response(200, json=_layout_response())
+
+    route = respx.post(GIRA_URL).mock(side_effect=_hold)
+    dialect = _dialect()
+    pending = asyncio.create_task(dialect.read_layout(project_id="10001", issuetype_id=10007))
+    await started.wait()
+    dialect._invalidate_layouts(dialect._layout_key("10001", 10007))
+    release.set()
+    await pending
+    await dialect.read_layout(project_id="10001", issuetype_id=10007)
+    assert route.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_read_layout_failed_fetch_invalidated_in_flight_still_raises():
+    started = asyncio.Event()
+    release = asyncio.Event()
+    bad = _layout_response()
+    bad["data"]["issueLayoutConfiguration"]["__typename"] = "SomethingElse"
+
+    async def _hold(request: httpx.Request) -> httpx.Response:
+        started.set()
+        await release.wait()
+        return httpx.Response(200, json=bad)
+
+    respx.post(GIRA_URL).mock(side_effect=_hold)
+    dialect = _dialect()
+    pending = asyncio.create_task(dialect.read_layout(project_id="10001", issuetype_id=10007))
+    await started.wait()
+    dialect._invalidate_layouts()
+    release.set()
+    with pytest.raises(TmpApiError, match="unexpected issueLayoutConfiguration typename"):
+        await pending
+
+
 # ── create_worktype / delete_worktype ──────────────────────────────────
 ISSUETYPE_URL = f"{SIMPLIFIED_URL}/project/10001/settings/issuetype"
 
@@ -940,6 +1139,49 @@ async def test_reflect_assembles_snapshot_and_layouts():
     assert snap.projects["VM"].id == "10001"
     assert snap.projects["VM"].style == "next-gen"
     assert tmp_snapshot.layouts["10007"].layout_id == "c6b31d04-d184-48ef-877e-a11908f07576"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_reflect_reads_work_type_layouts_together():
+    state = {"in_flight": 0, "peak": 0}
+
+    async def _track(request: httpx.Request) -> httpx.Response:
+        state["in_flight"] += 1
+        state["peak"] = max(state["peak"], state["in_flight"])
+        await asyncio.sleep(0.02)
+        state["in_flight"] -= 1
+        return httpx.Response(200, json=_layout_response())
+
+    respx.get(TENANT_INFO_URL).mock(return_value=httpx.Response(200, json={"cloudId": "cloud-1"}))
+    respx.get(f"{API_ROOT}/serverInfo").mock(
+        return_value=httpx.Response(200, json={"deploymentType": "Cloud", "version": "1001.0.0", "baseUrl": BASE})
+    )
+    respx.post(GATEWAY_URL).mock(
+        side_effect=_gateway_dispatch(
+            {
+                "StintTmpResolveProject": _project_by_key_response(
+                    10001, "proj-uuid-1", "VM", "Vulnerability Management", "TEAM_MANAGED_PROJECT"
+                ),
+                "StintTmpFieldEnumeration": _enumeration_response([]),
+            }
+        )
+    )
+    respx.get(ISSUETYPE_PROJECT_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {"id": "10007", "name": "Task", "description": "", "subtask": False},
+                {"id": "10008", "name": "Bug", "description": "", "subtask": False},
+            ],
+        )
+    )
+    respx.post(GIRA_URL).mock(side_effect=_track)
+
+    tmp_snapshot = await _dialect().reflect(project_key="VM")
+
+    assert set(tmp_snapshot.layouts) == {"10007", "10008"}
+    assert state["peak"] >= 2
 
 
 # ── Experimental warning + check_capabilities ───────────────────────────
