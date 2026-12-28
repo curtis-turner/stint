@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import warnings
 from typing import Any
 
 from stint.dialects.jira import common
@@ -30,6 +31,18 @@ from stint.state.snapshot import (
     ProjectSnapshot,
     RoleActorSnapshot,
 )
+
+
+def _warn_skipped_404_role_reads(kind: str, skipped: list[str]) -> None:
+    """One summary when a role listing or actor GET 404s during reflect."""
+    if not skipped:
+        return
+    shown = ", ".join(skipped[:3])
+    more = "" if len(skipped) <= 3 else f" (+{len(skipped) - 3} more)"
+    warnings.warn(
+        f"reflection skipped {len(skipped)} {kind} that returned 404: {shown}{more}",
+        stacklevel=2,
+    )
 
 
 class ProjectsMixin(CloudDialectBase):
@@ -89,10 +102,23 @@ class ProjectsMixin(CloudDialectBase):
             ),
         )
         scoped_projs = [proj for proj in result.values() if proj.id in set(scoped_ids)]
-        roles_list = await asyncio.gather(*(self._reflect_project_roles(p.id) for p in scoped_projs))
-        roles_map: dict[str, dict[str, tuple[RoleActorSnapshot, ...]]] = {
-            proj.id: roles for proj, roles in zip(scoped_projs, roles_list, strict=True)
-        }
+        # Nested role reads stay on scoped projects (state ids + declared
+        # keys). return_exceptions keeps one 404 from failing the whole
+        # reflect; any other error still raises.
+        roles_list = await asyncio.gather(
+            *(self._reflect_project_roles(p.id) for p in scoped_projs),
+            return_exceptions=True,
+        )
+        roles_map: dict[str, dict[str, tuple[RoleActorSnapshot, ...]]] = {}
+        skipped_projects: list[str] = []
+        for proj, roles in zip(scoped_projs, roles_list, strict=True):
+            if isinstance(roles, BaseException):
+                if isinstance(roles, NotFoundError):
+                    skipped_projects.append(f"{proj.id} ({proj.key})")
+                    continue
+                raise roles
+            roles_map[proj.id] = roles
+        _warn_skipped_404_role_reads("project role listing(s)", skipped_projects)
         for key, proj in list(result.items()):
             result[key] = dataclasses.replace(
                 proj,
@@ -209,18 +235,27 @@ class ProjectsMixin(CloudDialectBase):
         roles = await self.get_project_roles(project_id)
         # One GET per role; they are independent so they fan out (a
         # project with a dozen roles costs one round trip instead of
-        # a dozen serial ones).
+        # a dozen serial ones). A 404 on one role must not drop the rest.
+        role_items = list(roles.items())
         payloads = await asyncio.gather(
             *(
                 self.client.get_json(f"{self.api_root}/project/{project_id}/role/{role_id}")
-                for role_id in roles.values()
-            )
+                for _, role_id in role_items
+            ),
+            return_exceptions=True,
         )
         result: dict[str, tuple[RoleActorSnapshot, ...]] = {}
-        for (role_name, _), payload in zip(roles.items(), payloads, strict=True):
+        skipped_roles: list[str] = []
+        for (role_name, role_id), payload in zip(role_items, payloads, strict=True):
+            if isinstance(payload, BaseException):
+                if isinstance(payload, NotFoundError):
+                    skipped_roles.append(f"{project_id}/{role_id} ({role_name!r})")
+                    continue
+                raise payload
             if not isinstance(payload, dict):
                 continue
             result[str(role_name)] = common.parse_role_actors(payload.get("actors") or [])
+        _warn_skipped_404_role_reads("project role actor read(s)", skipped_roles)
         return result
 
     async def _reflect_global_project_roles(self) -> tuple[dict[str, str], dict[str, str]]:
