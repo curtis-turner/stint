@@ -10,7 +10,7 @@ test suite resets it between cases (``registry.reset()``).
 
 from __future__ import annotations
 
-import inspect
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -64,15 +64,19 @@ def _declaring_module() -> str:
     scoped autogenerate to attribute declared-but-unreferenced objects to
     their defining module (M5).
     """
-    for frame_info in inspect.stack():
-        name = frame_info.frame.f_globals.get("__name__", "")
+    frame = sys._getframe(1)
+    while frame is not None:
+        name = frame.f_globals.get("__name__", "")
         if not name:
+            frame = frame.f_back
             continue
         if name == "stint" or name.startswith("stint."):
+            frame = frame.f_back
             continue
         if name == "dataclasses":
             # dataclasses' generated __init__ runs user __post_init__ from
             # inside the dataclasses module globals — skip past it.
+            frame = frame.f_back
             continue
         return name
     return ""
