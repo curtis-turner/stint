@@ -52,7 +52,8 @@ security-level members, guard actors) uses:
 
 | Operation | Permission | Endpoints |
 |---|---|---|
-| Resolve a user by email | **Browse users and groups** (global) | `GET /rest/api/3/user/search`, `GET /rest/api/3/users/search` |
+| Resolve a user by email | **Browse users and groups** (global) | `GET /rest/api/3/user/search` |
+| Find the Automation for Jira actor | **Browse users and groups** (global) | `GET /rest/api/3/user/search` |
 | Resolve a user's groups | **Browse users and groups** (global) | `GET /rest/api/3/user?accountId=...&expand=groups` |
 | Resolve group names to ids | **Browse users and groups** (global) | `GET /rest/api/3/group/bulk` |
 

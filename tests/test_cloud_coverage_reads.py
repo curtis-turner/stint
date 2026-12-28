@@ -750,6 +750,7 @@ async def test_permission_workflow_named_and_search_reads(monkeypatch: pytest.Mo
         )
         with pytest.raises(ReflectionError, match="exceeded"):
             await dialect.read_workflow_by_name("zzz")
+        monkeypatch.setattr(common, "_MAX_PAGES", 1000)
 
         assert await dialect.resolve_status_ids([]) == {}
         respx.get(f"{ROOT}/statuses/byNames").mock(
@@ -764,13 +765,63 @@ async def test_permission_workflow_named_and_search_reads(monkeypatch: pytest.Mo
         )
         assert await dialect.global_project_role_ids() == {"Admins": "7"}
 
-        respx.get(f"{ROOT}/group/bulk").mock(
+        assert await dialect.resolve_group_ids([]) == {}
+        group_route = respx.get(f"{ROOT}/group/bulk").mock(
             return_value=httpx.Response(
                 200,
-                json={"values": ["skip", {"name": "Other"}, {"name": "devs", "groupId": "g1"}]},
+                json={
+                    "values": [
+                        "skip",
+                        {"name": "Other"},
+                        {"name": "", "groupId": "gx"},
+                        {"name": "devs", "groupId": "g1"},
+                    ]
+                },
             )
         )
         assert await dialect.resolve_group_ids(["devs"]) == {"devs": "g1"}
+        group_route.mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "values": [
+                        {"name": "DEVS", "groupId": "g1"},
+                        {"name": "ops", "groupId": "g2"},
+                    ],
+                    "isLast": True,
+                },
+            )
+        )
+        assert await dialect.resolve_group_ids(["devs", "ops", "devs"]) == {"devs": "g1", "ops": "g2"}
+        assert group_route.call_count == 2
+        bulk_url = str(group_route.calls.last.request.url)
+        assert "groupName=devs" in bulk_url
+        assert "groupName=ops" in bulk_url
+
+        group_route.mock(
+            side_effect=[
+                httpx.Response(
+                    200,
+                    json={
+                        "values": [{"name": f"g{i}", "groupId": str(i)} for i in range(50)],
+                        "isLast": False,
+                    },
+                ),
+                httpx.Response(200, json={"values": [{"name": "tail", "groupId": "gt"}], "isLast": True}),
+            ]
+        )
+        assert await dialect.resolve_group_ids(["g0", "tail"]) == {"g0": "0", "tail": "gt"}
+
+        monkeypatch.setattr(common, "_MAX_PAGES", 1)
+        group_route.mock(
+            return_value=httpx.Response(
+                200,
+                json={"values": [{"name": f"g{i}", "groupId": str(i)} for i in range(50)], "isLast": False},
+            )
+        )
+        with pytest.raises(ReflectionError, match="exceeded"):
+            await dialect.resolve_group_ids(["missing"])
+        monkeypatch.setattr(common, "_MAX_PAGES", 1000)
 
         respx.get(f"{ROOT}/workflowscheme").mock(
             return_value=httpx.Response(200, json=_paginated(["skip", {"name": "S", "id": 3}]))

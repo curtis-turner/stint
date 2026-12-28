@@ -320,25 +320,25 @@ class AutomationRuleClient:
         it cannot be deactivated by offboarding). Found by
         ``accountType == "app"`` + display name, never by the ``557058:``
         id prefix (the prefix misses most app accounts and matches real
-        humans). Raises when the tenant has no such account.
+        humans). The lookup is ``GET /user/search?query=Automation for Jira``
+        so a large tenant is not paged in full. Raises when the tenant has
+        no such account.
         """
         if self._automation_actor_cache is not None:
             return self._automation_actor_cache
         start = 0
-        page_size = 200
+        page_size = 50
+        query = "Automation for Jira"
         for _ in range(_MAX_AUTOMATION_PAGES):
             payload = await self.client.get_json(
-                "/rest/api/3/users/search",
-                params={"startAt": start, "maxResults": page_size},
+                "/rest/api/3/user/search",
+                params={"query": query, "startAt": start, "maxResults": page_size},
             )
             users = payload if isinstance(payload, list) else []
             for user in users:
                 if not isinstance(user, dict):
                     continue
-                if (
-                    user.get("accountType") == "app"
-                    and str(user.get("displayName", "")).strip() == "Automation for Jira"
-                ):
+                if user.get("accountType") == "app" and str(user.get("displayName", "")).strip() == query:
                     if user.get("accountId"):
                         self._automation_actor_cache = str(user["accountId"])
                         return self._automation_actor_cache

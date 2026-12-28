@@ -210,26 +210,45 @@ class WorkflowsMixin(CloudDialectBase):
             return {}
 
     async def resolve_group_ids(self, names: list[str]) -> dict[str, str]:
-        """Group name → groupId (``GET /group/bulk?groupName=``).
+        """Group name → groupId (``GET /group/bulk`` with repeated ``groupName``).
 
         The restrict-issue-transition rule's ``groupIds`` parameter carries
-        group *ids* while declarations name groups. Names that match no
-        group are omitted; the caller raises with the unmatched names."""
-        out: dict[str, str] = {}
-        for name in names:
-            payload = await self.client.get_json(
-                f"{self.api_root}/group/bulk",
-                params={"groupName": name, "maxResults": 50},
-            )
-            for entry in (payload or {}).get("values") or []:
+        group *ids* while declarations name groups. Jira accepts several
+        names on one call (``groupName=a&groupName=b``). Names that match
+        no group are omitted; the caller raises with the unmatched names.
+        Matching is case-insensitive, and the result is keyed by the
+        requested name."""
+        if not names:
+            return {}
+        unique = list(dict.fromkeys(names))
+        found: dict[str, str] = {}
+        page_size = 50
+        for offset in range(0, len(unique), page_size):
+            chunk = unique[offset : offset + page_size]
+            start = 0
+            for _ in range(common._MAX_PAGES):
+                params: list[tuple[str, str | int]] = [("groupName", name) for name in chunk]
+                params.append(("startAt", start))
+                params.append(("maxResults", page_size))
+                payload = await self.client.get_json(f"{self.api_root}/group/bulk", params=params)
+                values = (payload.get("values") or []) if isinstance(payload, dict) else []
+                for entry in values:
+                    if not isinstance(entry, dict) or not entry.get("groupId"):
+                        continue
+                    live = str(entry.get("name", ""))
+                    if live:
+                        found.setdefault(live.lower(), str(entry["groupId"]))
                 if (
-                    isinstance(entry, dict)
-                    and str(entry.get("name", "")).lower() == name.lower()
-                    and entry.get("groupId")
+                    not isinstance(payload, dict)
+                    or payload.get("isLast") is True
+                    or not values
+                    or len(values) < page_size
                 ):
-                    out[name] = str(entry["groupId"])
                     break
-        return out
+                start += len(values)
+            else:
+                raise ReflectionError(f"GET {self.api_root}/group/bulk exceeded {common._MAX_PAGES} pages")
+        return {name: found[name.lower()] for name in names if name.lower() in found}
 
     # ── Workflow schemes ─────────────────────────────────────────────
 

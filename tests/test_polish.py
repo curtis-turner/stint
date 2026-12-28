@@ -764,6 +764,41 @@ async def test_post_503_is_not_retried():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_search_jql_503_is_retried():
+    """POST /search/jql is a read, so a 503 is retried like a GET."""
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(
+        side_effect=[
+            httpx.Response(503, headers={"Retry-After": "0"}),
+            httpx.Response(200, json={"issues": []}),
+        ]
+    )
+    engine = _engine()
+    try:
+        issues = [issue async for issue in engine.dialect.search(jql="project = X", fields=["id"])]
+        assert issues == []
+    finally:
+        await engine.close()
+    assert respx.calls.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_search_jql_read_timeout_is_retried():
+    """A dropped search read is safe to re-send; the POST does not write."""
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(side_effect=httpx2.ReadTimeout("read timed out"))
+    engine = _engine()
+    try:
+        with pytest.raises(TransportError) as exc_info:
+            async for _issue in engine.dialect.search(jql="project = X", fields=["id"]):
+                pass
+        assert exc_info.value.status_code is None
+    finally:
+        await engine.close()
+    assert respx.calls.call_count == 4
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_put_503_is_retried():
     """503 on an idempotent PUT is retried (503#2 then success). (M12)"""
     respx.put(f"{CLOUD_ROOT}/fieldconfiguration/123").mock(

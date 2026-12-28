@@ -8,6 +8,9 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Group-name lookups send every requested name on one `GET /group/bulk` (`groupName` repeated) instead of one call per name.
+- The default automation actor is found with `GET /user/search?query=Automation for Jira` instead of paging every user on the tenant.
+- `POST /search/jql` is treated as idempotent, so a 503 or a dropped read is retried like a GET. Create POSTs still are not retried after a possible write.
 - Schema declarations record the declaring module by walking frames with `sys._getframe` instead of `inspect.stack()`. Importing a schema no longer builds a full stack listing for every registered object.
 - `stint check` reflects the tenant once per run and reuses that snapshot for every declared project.
 - Reflection fetches field contexts and options, screen tabs, project roles, permission bindings, and security-scheme members only for state ids and declared names. Catalog listings stay tenant-wide. `stint reflect` still dumps the whole tenant.
