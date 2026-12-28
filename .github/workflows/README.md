@@ -16,11 +16,14 @@ Jobs:
   - `pytest -m "not integration"` with the 100% branch-coverage gate
 - `floors` on Python 3.11: install every direct dependency at its
   lowest declared version, then run the same pytest coverage gate
+- `jira-credentials`: records whether `STINT_JIRA_URL`,
+  `STINT_JIRA_EMAIL`, and `STINT_JIRA_TOKEN` are present. GitHub does
+  not allow the `secrets` context in `jobs.<job_id>.if`, so this job
+  maps the secrets into env and exposes an `available` output.
 - `jira-integration` on Python 3.13: live Jira Cloud checks. The job
-  runs only when `STINT_JIRA_URL`, `STINT_JIRA_EMAIL`, and
-  `STINT_JIRA_TOKEN` are present as GitHub Actions secrets. Fork pull
-  requests never receive those secrets, so the job skips and the unit
-  matrix stays green.
+  runs only when `jira-credentials` reports the three secrets present.
+  Fork pull requests never receive those secrets, so the job skips and
+  the unit matrix stays green.
 
 `scripts/test-all.sh` reproduces the pytest matrix locally.
 
