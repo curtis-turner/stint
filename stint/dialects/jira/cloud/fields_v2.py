@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import warnings
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from typing import Any, TypeVar
 
 from stint.dialects.jira import common
@@ -391,25 +391,64 @@ class FieldsV2Mixin(CloudDialectBase):
         option id (the v3 cascading shape: a flat entry whose ``optionId``
         names the parent).
         """
+        created = await self.add_custom_field_options(field_id, [value], parent_id=parent_id)
+        return created[value]
+
+    async def add_custom_field_options(
+        self,
+        field_id: str,
+        values: Iterable[str],
+        *,
+        parent_id: str | None = None,
+    ) -> dict[str, str]:
+        """POST options through the field context in batches of up to 1000.
+
+        Returns ``value -> option id``. ``parent_id`` creates cascading
+        children under that parent option.
+        """
+        pending = list(values)
+        if not pending:
+            return {}
         ctx_id = await self._default_context_id(field_id)
         if not ctx_id:
-            raise ReflectionError(f"Cloud field {field_id} has no context; cannot add option {value!r}")
-        entry: dict[str, Any] = {"value": value}
-        if parent_id:
-            entry["optionId"] = parent_id
-        # The Cloud option endpoint accepts an array per call.
-        result = await self.client.post_json(
-            f"{self.api_root}/field/{field_id}/context/{ctx_id}/option",
-            json={"options": [entry]},
-        )
-        values = (result or {}).get("options") or []
-        if not values or "id" not in values[0]:
-            raise ReflectionError(f"Cloud add-option for {field_id} returned no id: {result!r}")
-        return str(values[0]["id"])
+            raise ReflectionError(f"Cloud field {field_id} has no context; cannot add option {pending[0]!r}")
+        created: dict[str, str] = {}
+        size = self.OPTION_CREATE_BATCH_SIZE
+        for start in range(0, len(pending), size):
+            chunk = pending[start : start + size]
+            entries: list[dict[str, Any]] = []
+            for value in chunk:
+                entry: dict[str, Any] = {"value": value}
+                if parent_id:
+                    entry["optionId"] = parent_id
+                entries.append(entry)
+            result = await self.client.post_json(
+                f"{self.api_root}/field/{field_id}/context/{ctx_id}/option",
+                json={"options": entries},
+            )
+            returned = (result or {}).get("options") or []
+            by_value: dict[str, str] = {}
+            for index, item in enumerate(returned):
+                if not isinstance(item, dict) or "id" not in item:
+                    continue
+                if item.get("value") is not None:
+                    key = str(item["value"])
+                elif index < len(chunk):
+                    key = chunk[index]
+                else:
+                    continue
+                by_value[key] = str(item["id"])
+            for value in chunk:
+                option_id = by_value.get(value)
+                if not option_id:
+                    raise ReflectionError(f"Cloud add-option for {field_id} returned no id: {result!r}")
+                created[value] = option_id
+        return created
 
     async def delete_custom_field(self, field_id: str) -> None:
         await self.client.delete(f"{self.api_root}/field/{field_id}")
         self._invalidate_all_field_ids()
+        self._default_context_id_cache.pop(field_id, None)
 
     async def update_custom_field(
         self,
@@ -439,19 +478,28 @@ class FieldsV2Mixin(CloudDialectBase):
             return
 
     async def _default_context_id(self, field_id: str) -> str | None:
+        if field_id in self._default_context_id_cache:
+            return self._default_context_id_cache[field_id]
         contexts: list[dict[str, Any]] = []
         async for ctx in common.paginate(self.client, f"{self.api_root}/field/{field_id}/context"):
             contexts.append(ctx)
+        ctx_id: str | None
         if not contexts:
-            return None
-        # The API does not guarantee context ordering and the default
-        # context is not necessarily first; the global context is the one
-        # that applies to every issue, so prefer it explicitly and fall
-        # back to the first entry otherwise.
-        for ctx in contexts:
-            if ctx.get("isGlobalContext") is True:
-                return str(ctx.get("id", "")) or None
-        return str(contexts[0].get("id", "")) or None
+            ctx_id = None
+        else:
+            # The API does not guarantee context ordering and the default
+            # context is not necessarily first; the global context is the one
+            # that applies to every issue, so prefer it explicitly and fall
+            # back to the first entry otherwise.
+            ctx_id = None
+            for ctx in contexts:
+                if ctx.get("isGlobalContext") is True:
+                    ctx_id = str(ctx.get("id", "")) or None
+                    break
+            if ctx_id is None:
+                ctx_id = str(contexts[0].get("id", "")) or None
+        self._default_context_id_cache[field_id] = ctx_id
+        return ctx_id
 
     # ── Field configurations (classic v1) / field schemes (v2) ───────
     async def create_field_configuration(

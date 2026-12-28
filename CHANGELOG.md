@@ -13,6 +13,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Project-role reflection gathers scoped `GET /project/{id}/role` and per-role actor reads with `return_exceptions=True`. A 404 on one project or one role no longer fails the whole reflect.
 - Reflection pages each scheme-mapping endpoint once and groups the rows by scheme. Issue-type schemes, issue-type screen schemes, and field-configuration schemes no longer issue one mapping call per scheme. Security-scheme reflection reads members once per scheme and groups them by level.
 - Lockout guards reuse the classic project list and permission/security scheme bindings for the rest of the run. Independent guard reads run together, and a role-actor removal fetches memberships only when the actor is the authenticated account or one of its groups.
+- Custom-field option reads and writes reuse the field's default context id for the rest of the run. Creating a select field posts missing parent options in one call, then each parent's missing children, instead of one POST per option.
 - The offline test suite skips HTTP retry sleeps, automation create-retry sleeps, and the 2s task-poll delay. Retry tests still assert the backoff schedule.
 
 ## [0.41.0] - 2026-12-27

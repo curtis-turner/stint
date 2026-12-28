@@ -42,7 +42,11 @@ async def test_create_custom_field_adopts_live_name_and_fills_options():
     engine.dialect.find_named_id = AsyncMock(return_value="cf-live")
     engine.dialect.field_option_maps = AsyncMock(return_value=({"S1": "10"}, {"S1": {"c": "11"}}))
     engine.dialect.update_custom_field = AsyncMock()
-    engine.dialect.add_custom_field_option = AsyncMock(return_value="12")
+
+    async def _add_options(field_id: str, values: list[str], *, parent_id: str | None = None) -> dict[str, str]:
+        return dict.fromkeys(values, "12")
+
+    engine.dialect.add_custom_field_options = AsyncMock(side_effect=_add_options)
     try:
         adopted = await _run(
             engine,

@@ -146,7 +146,7 @@ def _engine():
 async def test_upgrade_runs_initial_migration_and_records_revision(tmp_path):
     """The first migration creates a select field with 4 options. End-to-end:
     - POST /field is called once
-    - POST /field/{id}/option is called once per option (4 times)
+    - POST /field/{id}/option is called once for the four parent options
     - State file records the new alias mapping and the revision marker
     """
     respx.get(f"{CLOUD_ROOT}/field/search").mock(
@@ -163,11 +163,22 @@ async def test_upgrade_runs_initial_migration_and_records_revision(tmp_path):
             json={"values": [{"id": "ctx-1"}], "isLast": True, "startAt": 0, "maxResults": 1},
         )
     )
-    for opt, opt_id in [("S1", "100"), ("S2", "101"), ("S3", "102"), ("S4", "103")]:
-        respx.post(
-            f"{CLOUD_ROOT}/field/customfield_10042/context/ctx-1/option",
-            json__eq={"options": [{"value": opt}]},
-        ).mock(return_value=httpx.Response(200, json={"options": [{"id": opt_id, "value": opt}]}))
+    respx.post(
+        f"{CLOUD_ROOT}/field/customfield_10042/context/ctx-1/option",
+        json__eq={"options": [{"value": "S1"}, {"value": "S2"}, {"value": "S3"}, {"value": "S4"}]},
+    ).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "options": [
+                    {"id": "100", "value": "S1"},
+                    {"id": "101", "value": "S2"},
+                    {"id": "102", "value": "S3"},
+                    {"id": "103", "value": "S4"},
+                ]
+            },
+        )
+    )
 
     state = StateFile(env="dev", jira_url=BASE)
     state_path = tmp_path / "state.yaml"
@@ -311,11 +322,22 @@ async def test_state_file_persisted_after_each_migration(tmp_path):
             json={"values": [{"id": "ctx-1"}], "isLast": True, "startAt": 0, "maxResults": 1},
         )
     )
-    for opt, opt_id in [("S1", "100"), ("S2", "101"), ("S3", "102"), ("S4", "103")]:
-        respx.post(
-            f"{CLOUD_ROOT}/field/customfield_10042/context/ctx-1/option",
-            json__eq={"options": [{"value": opt}]},
-        ).mock(return_value=httpx.Response(200, json={"options": [{"id": opt_id, "value": opt}]}))
+    respx.post(
+        f"{CLOUD_ROOT}/field/customfield_10042/context/ctx-1/option",
+        json__eq={"options": [{"value": "S1"}, {"value": "S2"}, {"value": "S3"}, {"value": "S4"}]},
+    ).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "options": [
+                    {"id": "100", "value": "S1"},
+                    {"id": "101", "value": "S2"},
+                    {"id": "102", "value": "S3"},
+                    {"id": "103", "value": "S4"},
+                ]
+            },
+        )
+    )
 
     state = StateFile(env="dev", jira_url=BASE)
     state_path = tmp_path / "state.yaml"

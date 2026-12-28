@@ -74,7 +74,7 @@ async def test_create_custom_field_child_options_unknown_parent():
     state = StateFile(env="dev", jira_url=BASE)
     engine.dialect.find_named_id = AsyncMock(return_value=None)
     engine.dialect.create_custom_field = AsyncMock(return_value="cf-1")
-    engine.dialect.add_custom_field_option = AsyncMock(return_value="1")
+    engine.dialect.add_custom_field_options = AsyncMock(return_value={"A": "1"})
     try:
         with pytest.raises(ConfigurationError, match="child_options references parent"):
             await _run(
@@ -101,7 +101,7 @@ async def test_create_custom_field_skips_already_mapped_child_options():
         options={"A": "1"},
         child_options={"A": {"child": "2"}},
     )
-    engine.dialect.add_custom_field_option = AsyncMock(return_value="should-not")
+    engine.dialect.add_custom_field_options = AsyncMock(return_value={"should-not": "0"})
     try:
         field_id = await _run(
             engine,
@@ -117,7 +117,7 @@ async def test_create_custom_field_skips_already_mapped_child_options():
     finally:
         await engine.close()
     assert field_id == "cf-1"
-    engine.dialect.add_custom_field_option.assert_not_called()
+    engine.dialect.add_custom_field_options.assert_not_called()
 
 
 @pytest.mark.asyncio
