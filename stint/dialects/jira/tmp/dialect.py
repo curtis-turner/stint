@@ -50,6 +50,7 @@ assumes CmpDialect's op set throughout, so TMP uses ``stint apply``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -300,6 +301,11 @@ class TmpDialect(AutomationRuleClient):
         self._my_account_id_cache: str | None = None
         self._user_cache: dict[str, str] = {}
         self._user_groups_cache: dict[str, frozenset[str]] = {}
+        # Layout reads are reused for the rest of the run. Writes that
+        # change a layout drop the matching entries so a later read sees
+        # the live screen. Concurrent callers share one in-flight fetch.
+        self._layout_cache: dict[tuple[str, int], TmpLayout] = {}
+        self._layout_tasks: dict[tuple[str, int], asyncio.Task[TmpLayout]] = {}
 
     # ── Identity (the reads the automation guard + refs need) ─────────
     async def my_account_id(self) -> str:
@@ -391,6 +397,9 @@ class TmpDialect(AutomationRuleClient):
         result = data["jira"]["createCustomFieldInProjectAndAddToAllIssueTypes"]
         if not result.get("success"):
             raise TmpApiError(f"field create for {name!r} returned success != true: {result!r}")
+        # Create associates the field to every work type, so every cached
+        # layout is stale.
+        self._invalidate_layouts()
         return _parse_field(result["fieldAssociationWithIssueTypes"])
 
     async def edit_field(
@@ -430,6 +439,7 @@ class TmpDialect(AutomationRuleClient):
         result = data["jira"]["editCustomField"]
         if not result.get("success"):
             raise TmpApiError(f"field edit for {field_id!r} returned success != true: {result!r}")
+        self._invalidate_layouts()
         return _parse_field(result["fieldAssociationWithIssueTypes"])
 
     async def delete_field(self, *, cloud_id: str, project_id: str, field_id: str) -> None:
@@ -447,6 +457,7 @@ class TmpDialect(AutomationRuleClient):
         result = data["jira"]["deleteCustomField"]
         if not result.get("success"):
             raise TmpApiError(f"field delete for {field_id!r} returned success != true: {result!r}")
+        self._invalidate_layouts()
 
     # ── Reads ─────────────────────────────────────────────────────────
     async def enumerate_fields(
@@ -533,6 +544,19 @@ class TmpDialect(AutomationRuleClient):
             )
         return associations
 
+    def _layout_key(self, project_id: str, issuetype_id: int) -> tuple[str, int]:
+        return (str(project_id), int(issuetype_id))
+
+    def _invalidate_layouts(self, key: tuple[str, int] | None = None) -> None:
+        """Drop cached layout reads. A field write clears every layout;
+        a layout write or work-type delete clears that one issue type."""
+        if key is None:
+            self._layout_cache.clear()
+            self._layout_tasks.clear()
+            return
+        self._layout_cache.pop(key, None)
+        self._layout_tasks.pop(key, None)
+
     async def read_layout(self, *, project_id: str, issuetype_id: int) -> TmpLayout:
         """SwiftJswTmpInitial-equivalent read: the layoutId, work-type owner
         metadata, and per-field position + config for one issue type's layout.
@@ -543,7 +567,31 @@ class TmpDialect(AutomationRuleClient):
         system fields the user never touched — would silently vanish from
         the layout on the next apply. A container field whose
         configuration node is missing raises for the same reason.
+
+        Successful reads are memoized for the rest of the run. A failed
+        read is not cached. Concurrent callers for the same work type
+        share one in-flight fetch.
         """
+        key = self._layout_key(project_id, issuetype_id)
+        cached = self._layout_cache.get(key)
+        if cached is not None:
+            return cached
+        task = self._layout_tasks.get(key)
+        if task is None:
+            task = asyncio.create_task(self._fetch_layout(project_id=str(project_id), issuetype_id=int(issuetype_id)))
+            self._layout_tasks[key] = task
+        try:
+            layout = await task
+        except BaseException:
+            if self._layout_tasks.get(key) is task:
+                del self._layout_tasks[key]
+            raise
+        if self._layout_tasks.get(key) is task:
+            self._layout_cache[key] = layout
+            del self._layout_tasks[key]
+        return layout
+
+    async def _fetch_layout(self, *, project_id: str, issuetype_id: int) -> TmpLayout:
         data = await self._graphql.query(
             LAYOUT_READ_PATH,
             query=_LAYOUT_READ_QUERY,
@@ -714,6 +762,7 @@ class TmpDialect(AutomationRuleClient):
                 f"with {issue_count} issue(s) referencing it"
             )
         await self._internal_rest.delete(f"{base}/{worktype_id}")
+        self._invalidate_layouts(self._layout_key(project_id, int(worktype_id)))
 
     # ── Layout write ──────────────────────────────────────────────────
     async def write_layout(self, *, project_id: str, issuetype_id: int, layout: TmpLayout) -> TmpLayout:
@@ -767,7 +816,11 @@ class TmpDialect(AutomationRuleClient):
         response = await self._internal_rest.put(f"{ISSUE_LAYOUTS_PATH}/{layout.layout_id}", json=body)
         if not isinstance(response, dict):
             raise TmpApiError(f"issueLayouts PUT for {layout.layout_id} returned unexpected body: {response!r}")
-        return _parse_written_layout(layout.layout_id, response)
+        written = _parse_written_layout(layout.layout_id, response)
+        # The PUT response is a different shape from the gira read, so drop
+        # the cached read rather than storing the write-back.
+        self._invalidate_layouts(self._layout_key(project_id, issuetype_id))
+        return written
 
     # ── Reflect ─────────────────────────────────────────────────────────
     async def _server_info(self) -> ServerInfoSnapshot:
@@ -871,9 +924,10 @@ class TmpDialect(AutomationRuleClient):
             if f.scope == "PROJECT"
         }
         worktypes = await self.list_worktypes(project_id=ctx.project_id)
-        layouts = {
-            wt.id: await self.read_layout(project_id=ctx.project_id, issuetype_id=int(wt.id)) for wt in worktypes
-        }
+        layout_list = await asyncio.gather(
+            *(self.read_layout(project_id=ctx.project_id, issuetype_id=int(wt.id)) for wt in worktypes)
+        )
+        layouts = {wt.id: layout for wt, layout in zip(worktypes, layout_list, strict=True)}
         snapshot = Snapshot(
             server_info=server_info,
             custom_fields=custom_fields,

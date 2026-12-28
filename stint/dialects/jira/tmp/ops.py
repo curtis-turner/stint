@@ -20,6 +20,7 @@ paths at once.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import uuid
 from collections.abc import Callable, Mapping
@@ -334,29 +335,41 @@ async def _find_template_remote(
 
     Used when the snapshot doesn't carry the field (the field was created
     earlier in this same apply run, or the snapshot was reflected before
-    a recent layout edit). Iterates ``state.worktypes`` -- which already
-    has the new work type's id after ``tmp_upsert_worktype`` ran -- and
-    reads the first one (other than the one we're updating) that has it.
-    Most cases stop at the first sibling.
+    a recent layout edit). Reads every other work type the apply run
+    knows about together, then walks ``state.worktypes`` in order so the
+    first sibling that has the field still wins.
     """
-    for other_alias, other_id in ctx.state.worktypes.items():
-        if other_alias == skip_worktype_alias:
-            continue
-        try:
-            layout = await ctx.dialect.read_layout(project_id=ctx.project.project_id, issuetype_id=int(other_id))
-        except (TmpApiError, NotFoundError):
+    siblings = [
+        (other_alias, other_id)
+        for other_alias, other_id in ctx.state.worktypes.items()
+        if other_alias != skip_worktype_alias
+    ]
+    if not siblings:
+        return None
+    results = await asyncio.gather(
+        *(
+            ctx.dialect.read_layout(project_id=ctx.project.project_id, issuetype_id=int(other_id))
+            for _, other_id in siblings
+        ),
+        return_exceptions=True,
+    )
+    for (other_alias, _), result in zip(siblings, results, strict=True):
+        if isinstance(result, (TmpApiError, NotFoundError)):
             # This sibling simply has no readable layout (e.g. the work type
             # cannot host the field) — move on to the next candidate.
             continue
-        except StintError as exc:
+        if isinstance(result, StintError):
             # L25: re-raise anything we didn't specifically decide to skip —
             # a dead token, 5xx, or rate limit previously degraded the whole
             # run to a synthesized template item (empty operations/provider,
             # made-up externalUuid) while error after error accumulated.
             raise TmpApiError(
-                f"reading layout of sibling work type {other_alias!r} while hunting for a template item failed: {exc}"
-            ) from exc
-        for item in layout.items:
+                f"reading layout of sibling work type {other_alias!r} while hunting "
+                f"for a template item failed: {result}"
+            ) from result
+        if isinstance(result, BaseException):
+            raise result
+        for item in result.items:
             if item.field_id == field_id:
                 return item
     return None
