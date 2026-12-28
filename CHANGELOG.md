@@ -6,6 +6,8 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-27
+
 ### Added
 
 - Team-managed risk record lives in the docs. The experimental `TmpDialect` warning cites that page instead of a gitignored spike note.
@@ -1852,7 +1854,8 @@ end-to-end against Jira Data Center and Jira Cloud.
 - TMP awareness: project style tracked in state, CMP-only ops raise
   `UnsupportedTMPOpError` with a deep link to the Jira UI.
 
-[Unreleased]: https://github.com/curtis-turner/stint/compare/v0.40.2...HEAD
+[Unreleased]: https://github.com/curtis-turner/stint/compare/v0.41.0...HEAD
+[0.41.0]: https://github.com/curtis-turner/stint/compare/v0.40.2...v0.41.0
 [0.40.2]: https://github.com/curtis-turner/stint/compare/v0.40.1...v0.40.2
 [0.22.0]: https://github.com/curtis-turner/stint/compare/v0.21.0...v0.22.0
 [0.18.1]: https://github.com/curtis-turner/stint/compare/v0.18.0...v0.18.1
