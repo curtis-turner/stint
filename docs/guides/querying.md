@@ -30,6 +30,8 @@ print(bug.key)  # populated after a successful insert,
 # e.g.  PLAT-1234
 ```
 
+One pending insert still posts `POST /rest/api/3/issue`. Two or more pending inserts in the same `commit()` go to `POST /rest/api/3/issue/bulk`, 50 issues per call.
+
 !!! note "reporter and creator on create"
     Create payloads omit `reporter`: Jira derives it from the API token's identity, and sending it on create 400s. If the instance has a `reporter`, the same `commit()` PUTs it after the insert. `creator` is derived the same way and is never accepted on create or update, so the write path drops it. The ORM write path takes a raw `accountId` for `reporter`/`assignee` on Cloud.
 
@@ -110,6 +112,8 @@ await session.commit()  # PUT carries only `severity`
 session.delete(bug)
 await session.commit()
 ```
+
+Updates and deletes in one `commit()` run together, in bounded waves, instead of one request after another.
 
 ## Partial commits: the honest failure mode
 

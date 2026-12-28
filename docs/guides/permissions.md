@@ -24,7 +24,7 @@ project the issues live in. No global permissions.
 | Operation | Project permission(s) | Endpoints |
 |---|---|---|
 | Query issues (scalars, filters, audit scans) | Browse projects | `POST /rest/api/3/search/jql` |
-| Insert issues | Browse projects + Create issues | `POST /rest/api/3/issue` |
+| Insert issues | Browse projects + Create issues | `POST /rest/api/3/issue`, or `POST /rest/api/3/issue/bulk` when `commit()` has two or more pending inserts |
 | Update issues | Browse projects + Edit issues | `PUT /rest/api/3/issue/{key}` |
 | Transition issues | Browse projects + Transition issues | `POST /rest/api/3/issue/{key}/transitions` |
 | Add comments | Browse projects + Add comments | `POST /rest/api/3/issue/{key}/comment` |

@@ -1255,11 +1255,20 @@ async def test_partial_commit_error_on_mixed_results():
     """First insert succeeds, second fails 400. Exception carries both results."""
     import examples.company_managed.platform_schema as p
 
-    respx.post(f"{CLOUD_ROOT}/issue").mock(
-        side_effect=[
-            httpx.Response(201, json={"id": "i1", "key": "PLAT-1"}),
-            httpx.Response(400, json={"errorMessages": ["bad input"]}),
-        ]
+    respx.post(f"{CLOUD_ROOT}/issue/bulk").mock(
+        return_value=httpx.Response(
+            201,
+            json={
+                "issues": [{"id": "i1", "key": "PLAT-1"}],
+                "errors": [
+                    {
+                        "status": 400,
+                        "elementErrors": {"errorMessages": ["bad input"], "errors": {}},
+                        "failedElementNumber": 1,
+                    }
+                ],
+            },
+        )
     )
     respx.put(f"{CLOUD_ROOT}/issue/PLAT-1").mock(return_value=httpx.Response(204))
 
@@ -1291,12 +1300,23 @@ async def test_partial_commit_retry_inserts_only_the_failed_instance():
     """
     import examples.company_managed.platform_schema as p
 
+    bulk = respx.post(f"{CLOUD_ROOT}/issue/bulk").mock(
+        return_value=httpx.Response(
+            201,
+            json={
+                "issues": [{"id": "i1", "key": "PLAT-1"}],
+                "errors": [
+                    {
+                        "status": 400,
+                        "elementErrors": {"errorMessages": ["bad input"], "errors": {}},
+                        "failedElementNumber": 1,
+                    }
+                ],
+            },
+        )
+    )
     posts = respx.post(f"{CLOUD_ROOT}/issue").mock(
-        side_effect=[
-            httpx.Response(201, json={"id": "i1", "key": "PLAT-1"}),
-            httpx.Response(400, json={"errorMessages": ["bad input"]}),
-            httpx.Response(201, json={"id": "i2", "key": "PLAT-2"}),
-        ]
+        return_value=httpx.Response(201, json={"id": "i2", "key": "PLAT-2"}),
     )
     respx.put(f"{CLOUD_ROOT}/issue/PLAT-1").mock(return_value=httpx.Response(204))
     respx.put(f"{CLOUD_ROOT}/issue/PLAT-2").mock(return_value=httpx.Response(204))
@@ -1314,7 +1334,8 @@ async def test_partial_commit_retry_inserts_only_the_failed_instance():
         finally:
             await engine.close()
 
-    assert posts.call_count == 3
+    assert bulk.call_count == 1
+    assert posts.call_count == 1
     assert results[0].success
     assert ok.key == "PLAT-1"
     assert bad.key == "PLAT-2"

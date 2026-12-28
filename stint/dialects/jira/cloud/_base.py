@@ -103,5 +103,5 @@ class CloudDialectBase:
             *,
             jql: str,
             fields: list[str],
-            page_size: int = 50,
+            page_size: int = 100,
         ) -> AsyncIterator[dict[str, Any]]: ...

@@ -800,6 +800,32 @@ async def test_limit_page_size_clamped_to_jira_cap():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_unbounded_search_uses_jira_page_cap():
+    """An unbounded select used to ask for 50 rows per page. Jira's
+    documented search cap is 100, so a large read takes fewer round trips.
+    """
+    import json
+
+    import examples.company_managed.platform_schema as p
+
+    captured: list[dict] = []
+
+    def _capture(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={"issues": []})
+
+    respx.post(f"{CLOUD_ROOT}/search/jql").mock(side_effect=_capture)
+    engine = _cloud_engine()
+    async with AsyncSession(engine, _platform_state()) as session:
+        try:
+            await session.scalars(select(p.Bug))
+        finally:
+            await engine.close()
+    assert captured[0]["maxResults"] == 100
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_session_scalars_resolves_user_email_in_jql():
     """Cloud JQL matches users by accountId. An email in a user-field
     filter must be resolved before search, or the query never matches.

@@ -254,11 +254,20 @@ def test_session_partial_commit_raises():
     import examples.company_managed.platform_schema as p
 
     # First insert succeeds, second fails with 400.
-    respx.post(f"{CLOUD_ROOT}/issue").mock(
-        side_effect=[
-            httpx.Response(201, json={"id": "1", "key": "PLAT-1"}),
-            httpx.Response(400, json={"errors": {"summary": "required"}}),
-        ]
+    respx.post(f"{CLOUD_ROOT}/issue/bulk").mock(
+        return_value=httpx.Response(
+            201,
+            json={
+                "issues": [{"id": "1", "key": "PLAT-1"}],
+                "errors": [
+                    {
+                        "status": 400,
+                        "elementErrors": {"errorMessages": [], "errors": {"summary": "required"}},
+                        "failedElementNumber": 1,
+                    }
+                ],
+            },
+        )
     )
     respx.put(f"{CLOUD_ROOT}/issue/PLAT-1").mock(return_value=httpx.Response(204))
 

@@ -15,6 +15,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lockout guards reuse the classic project list and permission/security scheme bindings for the rest of the run. Independent guard reads run together, and a role-actor removal fetches memberships only when the actor is the authenticated account or one of its groups.
 - Custom-field option reads and writes reuse the field's default context id for the rest of the run. Creating a select field posts missing parent options in one call, then each parent's missing children, instead of one POST per option.
 - State-file saves skip the write when the serialized bytes already match the file on disk. `save()` still creates parent directories, and no longer repeats the `ensure_writable` probe on every checkpoint.
+- `commit()` creates two or more pending issues with `POST /issue/bulk` in chunks of 50. A single insert still uses `POST /issue`. Updates and deletes in the same commit run in bounded waves. Unbounded `scalars()` reads ask for 100 issues per page.
 - The offline test suite skips HTTP retry sleeps, automation create-retry sleeps, and the 2s task-poll delay. Retry tests still assert the backoff schedule.
 
 ## [0.41.0] - 2026-12-27
