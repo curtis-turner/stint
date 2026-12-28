@@ -85,11 +85,27 @@ class CheckReport:
             )
 
 
-async def check_project(engine: Engine, project_cls: type[Project], state: StateFile) -> CheckReport:
+def _reflection_skipped_info(error: PermissionError) -> str:
+    return (
+        f"tenant reflection skipped ({error}): the tenant-wide snapshot needs the "
+        f"Administer Jira global permission and this token lacks it — verified "
+        f"create-screen coverage only; run with an admin token for the full check."
+    )
+
+
+async def check_project(
+    engine: Engine,
+    project_cls: type[Project],
+    state: StateFile,
+    *,
+    snapshot: Snapshot | None = None,
+    permission_error: PermissionError | None = None,
+) -> CheckReport:
     """Reflect the tenant and compare the declared project against it.
 
     Read-only: one full reflect plus one createmeta GET. No state is
-    written, nothing is applied.
+    written, nothing is applied. Pass ``snapshot`` (or ``permission_error``
+    from a failed reflect) to reuse one tenant read across projects.
 
     Least privilege: the tenant-wide reflection needs the Administer
     Jira global permission (screens, schemes, workflows, field contexts).
@@ -101,16 +117,17 @@ async def check_project(engine: Engine, project_cls: type[Project], state: State
     """
     report = CheckReport(project=project_cls.__key__)
     dialect = engine.dialect
-    try:
-        snapshot = await dialect.reflect()
-    except PermissionError as e:
-        report.infos.append(
-            f"tenant reflection skipped ({e}): the tenant-wide snapshot needs the "
-            f"Administer Jira global permission and this token lacks it — verified "
-            f"create-screen coverage only; run with an admin token for the full check."
-        )
+    if permission_error is not None:
+        report.infos.append(_reflection_skipped_info(permission_error))
         await _check_createmeta_only(dialect, project_cls, state, report)
         return report
+    if snapshot is None:
+        try:
+            snapshot = await dialect.reflect()
+        except PermissionError as e:
+            report.infos.append(_reflection_skipped_info(e))
+            await _check_createmeta_only(dialect, project_cls, state, report)
+            return report
 
     project_key = project_cls.__key__
     proj_snap = snapshot.projects.get(project_key)

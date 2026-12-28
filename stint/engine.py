@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from stint.check import CheckReport
     from stint.dialects.jira.tmp.dialect import TmpDialect
     from stint.dialects.jira.tmp.models import TmpSnapshot
+    from stint.exceptions import PermissionError
     from stint.schema.automation import ControlFieldGuard
     from stint.schema.project import Project
     from stint.state.file import StateFile
@@ -73,16 +74,31 @@ class Engine:
         """Confirm the configured dialect matches the live server."""
         return await self.dialect.detect()
 
-    async def check(self, project: type[Project], state: StateFile) -> CheckReport:
+    async def check(
+        self,
+        project: type[Project],
+        state: StateFile,
+        *,
+        snapshot: Snapshot | None = None,
+        permission_error: PermissionError | None = None,
+    ) -> CheckReport:
         """Read-only runtime schema check (see ``stint.check``).
 
         Reflects the tenant plus the create-metadata endpoint and compares
         the declared project against what Jira actually has. Nothing is
-        written; safe to call at service startup.
+        written; safe to call at service startup. Pass ``snapshot`` (or
+        ``permission_error`` from a failed reflect) to reuse one tenant
+        read across projects.
         """
         from stint.check import check_project
 
-        return await check_project(self, project, state)
+        return await check_project(
+            self,
+            project,
+            state,
+            snapshot=snapshot,
+            permission_error=permission_error,
+        )
 
     async def audit_control_fields(
         self,
