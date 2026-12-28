@@ -103,13 +103,15 @@ def _perm_check_response(granted: list[str]) -> dict:
 def _stub_guard_reads(mock: respx.MockRouter, *, granted: list[str]) -> None:
     """The reads the guard plan + precheck need on top of _stub_reflect_only."""
     mock.get(f"{API_ROOT}/myself").mock(return_value=httpx.Response(200, json={"accountId": "acct-you"}))
-    mock.get(f"{API_ROOT}/users/search").mock(
-        return_value=httpx.Response(
-            200, json=[{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
-        )
-    )
     mock.get(f"{API_ROOT}/user/search").mock(
-        return_value=httpx.Response(200, json=[{"accountId": "acct-you", "emailAddress": "you@example.com"}])
+        side_effect=lambda request: httpx.Response(
+            200,
+            json=(
+                [{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
+                if "Automation" in str(request.url)
+                else [{"accountId": "acct-you", "emailAddress": "you@example.com"}]
+            ),
+        )
     )
     mock.get(f"{AUTOMATION_ROOT}/rule/summary").mock(return_value=httpx.Response(200, json={"links": {}, "data": []}))
     mock.post(f"{API_ROOT}/permissions/check").mock(

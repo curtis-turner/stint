@@ -588,9 +588,9 @@ async def test_find_automation_actor_pages_and_raises(monkeypatch: pytest.Monkey
         {"accountType": "atlassian", "displayName": "Human"},
         {"accountType": "app", "displayName": "Other", "accountId": "x"},
     ]
-    # pad to page_size 200 so the pager continues
-    page1 = page1 + [{"accountType": "atlassian"}] * (200 - len(page1))
-    respx.get(f"{ROOT}/users/search").mock(
+    # pad to page_size 50 so the scoped search pager continues
+    page1 = page1 + [{"accountType": "atlassian"}] * (50 - len(page1))
+    route = respx.get(f"{ROOT}/user/search").mock(
         side_effect=[
             httpx.Response(200, json=page1),
             httpx.Response(
@@ -604,16 +604,18 @@ async def test_find_automation_actor_pages_and_raises(monkeypatch: pytest.Monkey
         ]
     )
     assert await dialect.find_automation_actor_id() == "app-1"
+    assert "query=Automation" in str(route.calls.last.request.url)
+    assert "/users/search" not in str(route.calls.last.request.url)
 
     dialect._automation_actor_cache = None
-    respx.get(f"{ROOT}/users/search").mock(return_value=httpx.Response(200, json={"not": "a-list"}))
+    respx.get(f"{ROOT}/user/search").mock(return_value=httpx.Response(200, json={"not": "a-list"}))
     with pytest.raises(ReflectionError, match="Automation for Jira"):
         await dialect.find_automation_actor_id()
 
     monkeypatch.setattr("stint.dialects.jira.automation._MAX_AUTOMATION_PAGES", 1)
     dialect._automation_actor_cache = None
-    full = [{"accountType": "atlassian"}] * 200
-    respx.get(f"{ROOT}/users/search").mock(return_value=httpx.Response(200, json=full))
+    full = [{"accountType": "atlassian"}] * 50
+    respx.get(f"{ROOT}/user/search").mock(return_value=httpx.Response(200, json=full))
     with pytest.raises(ReflectionError):
         await dialect.find_automation_actor_id()
 

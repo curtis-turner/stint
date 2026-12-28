@@ -27,7 +27,11 @@ class DataPlaneMixin(CloudDialectBase):
         fields: list[str],
         page_size: int = 100,
     ):
-        """Cloud's newer search uses POST /search/jql with nextPageToken pagination."""
+        """Cloud's newer search uses POST /search/jql with nextPageToken pagination.
+
+        The POST is a read, so it is marked idempotent and retries 503s
+        and dropped connections the same way a GET does.
+        """
         next_token: str | None = None
         while True:
             body_in: dict[str, Any] = {
@@ -40,6 +44,7 @@ class DataPlaneMixin(CloudDialectBase):
             body = await self.client.post_json(
                 f"{self.api_root}/search/jql",
                 json=body_in,
+                idempotent=True,
             )
             issues = body.get("issues", []) if isinstance(body, dict) else []
             for issue in issues:

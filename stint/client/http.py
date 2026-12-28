@@ -6,16 +6,17 @@ Retry policy:
 - 429: retried for every method, up to ``max_retries`` times with
   exponential backoff (0.5s base, doubling). Honors the ``Retry-After``
   header when present, capped at ``RETRY_AFTER_CAP_SECONDS``.
-- 503: retried only for idempotent methods (GET/PUT/DELETE). A 503 can
-  arrive *after* the server committed a non-idempotent POST write, so
-  retrying POSTs risks duplicating the created object.
+- 503: retried only for idempotent methods (GET/PUT/DELETE) and for a POST
+  the caller marked ``idempotent=True`` (JQL search). A 503 can arrive
+  *after* the server committed a non-idempotent POST write, so retrying
+  those POSTs risks duplicating the created object.
 - Transport-level failures (``httpx2.RequestError``): retried with the same
-  backoff for idempotent methods. POST is retried only on pre-send failures
-  (connect error/timeout, pool timeout); a read timeout or dropped
-  connection after the body was sent may follow a committed write. Either
-  way the failure is re-raised as ``TransportError`` with
-  ``status_code=None`` so callers can ``except StintError`` for every
-  network failure path.
+  backoff for idempotent methods and idempotent POSTs. Other POSTs are
+  retried only on pre-send failures (connect error/timeout, pool timeout);
+  a read timeout or dropped connection after the body was sent may follow
+  a committed write. Either way the failure is re-raised as
+  ``TransportError`` with ``status_code=None`` so callers can
+  ``except StintError`` for every network failure path.
 Non-retryable HTTP errors (401/403/404/400/409/other 4xx) propagate immediately.
 
 Concurrency: at most ``max_concurrency`` requests are in flight at once
@@ -53,8 +54,10 @@ _sleep = asyncio.sleep
 RETRYABLE_STATUSES = (429, 503)
 # A Retry-After of hours would stall the process. Cap the wait and retry.
 RETRY_AFTER_CAP_SECONDS = 60.0
-# POST is excluded: a 503 may follow a committed write, and re-sending a
-# non-idempotent body can create duplicates the state file never learns about.
+# POST is excluded by default: a 503 may follow a committed write, and
+# re-sending a non-idempotent body can create duplicates the state file
+# never learns about. ``post_json(..., idempotent=True)`` opts a read-only
+# POST (JQL search) into the same retry policy as GET.
 IDEMPOTENT_METHODS = ("GET", "PUT", "DELETE", "HEAD")
 # Transport failures raised before any request bytes reach the server. Every
 # other RequestError (ReadTimeout, ReadError, WriteError, RemoteProtocolError,
@@ -180,8 +183,8 @@ class JiraHTTPClient:
     async def get_json(self, path: str, **kwargs: Any) -> Any:
         return self._unwrap(await self._send_with_retry("GET", path, **kwargs))
 
-    async def post_json(self, path: str, *, json: Any, **kwargs: Any) -> Any:
-        return self._unwrap(await self._send_with_retry("POST", path, json=json, **kwargs))
+    async def post_json(self, path: str, *, json: Any, idempotent: bool = False, **kwargs: Any) -> Any:
+        return self._unwrap(await self._send_with_retry("POST", path, json=json, idempotent=idempotent, **kwargs))
 
     async def post_for_task(self, path: str, *, json: Any, **kwargs: Any) -> Any:
         """POST an endpoint that may signal an async task with 303 See Other.
@@ -302,12 +305,15 @@ class JiraHTTPClient:
     ) -> httpx2.Response:
         """Issue the request, applying the documented retry policy.
 
-        Retries: 429 always; 503 only for idempotent methods; transport-level
-        ``httpx2.RequestError`` for idempotent methods, and for POST only when
-        the failure is pre-send (see ``_PRE_SEND_ERRORS``). Exhausted or
-        non-retryable transport failures raise
-        ``TransportError(status_code=None)`` — never a raw httpx2 exception.
+        Retries: 429 always; 503 only for idempotent methods and POSTs
+        marked ``idempotent=True``; transport-level ``httpx2.RequestError``
+        for those same calls, and for other POSTs only when the failure is
+        pre-send (see ``_PRE_SEND_ERRORS``). Exhausted or non-retryable
+        transport failures raise ``TransportError(status_code=None)`` —
+        never a raw httpx2 exception.
         """
+        idempotent_override = kwargs.pop("idempotent", None)
+        idempotent = method in IDEMPOTENT_METHODS if idempotent_override is None else bool(idempotent_override)
         attempt = 0
         while True:
             try:
@@ -318,7 +324,7 @@ class JiraHTTPClient:
                     response = await self._client.request(method, path, **kwargs)
             except httpx2.RequestError as exc:
                 pre_send = isinstance(exc, _PRE_SEND_ERRORS)
-                if attempt >= self._max_retries or (method not in IDEMPOTENT_METHODS and not pre_send):
+                if attempt >= self._max_retries or (not idempotent and not pre_send):
                     raise TransportError(
                         f"{method} {path} failed at the transport layer: {exc}",
                         status_code=None,
@@ -328,7 +334,7 @@ class JiraHTTPClient:
                 continue
             if response.status_code not in RETRYABLE_STATUSES:
                 return response
-            if response.status_code == 503 and method not in IDEMPOTENT_METHODS:
+            if response.status_code == 503 and not idempotent:
                 return response  # let _unwrap raise; a POST retry could duplicate a committed write
             if attempt >= self._max_retries:
                 return response  # let _unwrap raise TransportError

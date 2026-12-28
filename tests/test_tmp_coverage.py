@@ -782,7 +782,7 @@ async def test_set_layout_remote_hunt_skips_unrelated_items():
 def _stub_rule_identity(mock: Any) -> None:
     mock.get(TENANT_INFO_URL).mock(return_value=httpx.Response(200, json={"cloudId": CLOUD_ID}))
     mock.get(f"{API_ROOT}/myself").mock(return_value=httpx.Response(200, json={"accountId": "acct-me"}))
-    mock.get(f"{API_ROOT}/users/search").mock(
+    mock.get(f"{API_ROOT}/user/search").mock(
         return_value=httpx.Response(
             200, json=[{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
         )

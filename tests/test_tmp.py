@@ -685,13 +685,15 @@ async def test_apply_tmp_automation_creates_guard_rule():
     mock = respx.mock
     mock.get(f"{BASE}/_edge/tenant_info").mock(return_value=httpx.Response(200, json={"cloudId": CLOUD_ID_TMP}))
     mock.get(f"{CLOUD_ROOT}/myself").mock(return_value=httpx.Response(200, json={"accountId": "acct-me"}))
-    mock.get(f"{CLOUD_ROOT}/users/search").mock(
-        return_value=httpx.Response(
-            200, json=[{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
-        )
-    )
     mock.get(f"{CLOUD_ROOT}/user/search").mock(
-        return_value=httpx.Response(200, json=[{"accountId": "acct-me", "emailAddress": "me@example.com"}])
+        side_effect=lambda request: httpx.Response(
+            200,
+            json=(
+                [{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
+                if "Automation" in str(request.url)
+                else [{"accountId": "acct-me", "emailAddress": "me@example.com"}]
+            ),
+        )
     )
     mock.get(f"{CLOUD_ROOT}/user", params={"accountId": "acct-me", "expand": "groups"}).mock(
         return_value=httpx.Response(200, json={"groups": {"items": []}})
@@ -747,13 +749,15 @@ async def test_apply_tmp_automation_guard_lockout_refused():
     mock = respx.mock
     mock.get(f"{BASE}/_edge/tenant_info").mock(return_value=httpx.Response(200, json={"cloudId": CLOUD_ID_TMP}))
     mock.get(f"{CLOUD_ROOT}/myself").mock(return_value=httpx.Response(200, json={"accountId": "acct-me"}))
-    mock.get(f"{CLOUD_ROOT}/users/search").mock(
-        return_value=httpx.Response(
-            200, json=[{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
-        )
-    )
     mock.get(f"{CLOUD_ROOT}/user/search").mock(
-        return_value=httpx.Response(200, json=[{"accountId": "acct-other", "emailAddress": "other@example.com"}])
+        side_effect=lambda request: httpx.Response(
+            200,
+            json=(
+                [{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
+                if "Automation" in str(request.url)
+                else [{"accountId": "acct-other", "emailAddress": "other@example.com"}]
+            ),
+        )
     )
     mock.get(f"{CLOUD_ROOT}/user", params={"accountId": "acct-me", "expand": "groups"}).mock(
         return_value=httpx.Response(200, json={"groups": {"items": []}})
@@ -799,13 +803,15 @@ async def test_apply_tmp_automation_guard_lockout_escape_hatch():
     mock = respx.mock
     mock.get(f"{BASE}/_edge/tenant_info").mock(return_value=httpx.Response(200, json={"cloudId": CLOUD_ID_TMP}))
     mock.get(f"{CLOUD_ROOT}/myself").mock(return_value=httpx.Response(200, json={"accountId": "acct-me"}))
-    mock.get(f"{CLOUD_ROOT}/users/search").mock(
-        return_value=httpx.Response(
-            200, json=[{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
-        )
-    )
     mock.get(f"{CLOUD_ROOT}/user/search").mock(
-        return_value=httpx.Response(200, json=[{"accountId": "acct-other", "emailAddress": "other@example.com"}])
+        side_effect=lambda request: httpx.Response(
+            200,
+            json=(
+                [{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
+                if "Automation" in str(request.url)
+                else [{"accountId": "acct-other", "emailAddress": "other@example.com"}]
+            ),
+        )
     )
     mock.get(f"{CLOUD_ROOT}/user", params={"accountId": "acct-me", "expand": "groups"}).mock(
         return_value=httpx.Response(200, json={"groups": {"items": []}})
@@ -868,13 +874,15 @@ def _stub_precheck(mock: respx.MockRouter, granted: dict[str, list[str]]) -> res
 
 
 def _stub_actors(mock: respx.MockRouter, *, actor: str = "557058:app") -> None:
-    mock.get(f"{CLOUD_ROOT}/users/search").mock(
-        return_value=httpx.Response(
-            200, json=[{"accountType": "app", "displayName": "Automation for Jira", "accountId": actor}]
-        )
-    )
     mock.get(f"{CLOUD_ROOT}/user/search").mock(
-        return_value=httpx.Response(200, json=[{"accountId": "acct-me", "emailAddress": "me@example.com"}])
+        side_effect=lambda request: httpx.Response(
+            200,
+            json=(
+                [{"accountType": "app", "displayName": "Automation for Jira", "accountId": actor}]
+                if "Automation" in str(request.url)
+                else [{"accountId": "acct-me", "emailAddress": "me@example.com"}]
+            ),
+        )
     )
 
 
@@ -968,7 +976,7 @@ async def test_precheck_guard_actors_endpoint_unusable_degrades():
 @respx.mock
 async def test_precheck_guard_actors_unresolvable_actor_degrades():
     mock = respx.mock
-    mock.get(f"{CLOUD_ROOT}/users/search").mock(return_value=httpx.Response(200, json=[]))
+    mock.get(f"{CLOUD_ROOT}/user/search").mock(return_value=httpx.Response(200, json=[]))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         dialect = TmpDialect(_tmp_client_of(mock))
@@ -982,13 +990,15 @@ async def test_precheck_guard_actors_unresolvable_actor_degrades():
 @respx.mock
 async def test_precheck_guard_actors_distinct_actors_read_separately():
     mock = respx.mock
-    mock.get(f"{CLOUD_ROOT}/users/search").mock(
-        return_value=httpx.Response(
-            200, json=[{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
-        )
-    )
     mock.get(f"{CLOUD_ROOT}/user/search").mock(
-        return_value=httpx.Response(200, json=[{"accountId": "acct-bot", "emailAddress": "bot@example.com"}])
+        side_effect=lambda request: httpx.Response(
+            200,
+            json=(
+                [{"accountType": "app", "displayName": "Automation for Jira", "accountId": "557058:app"}]
+                if "Automation" in str(request.url)
+                else [{"accountId": "acct-bot", "emailAddress": "bot@example.com"}]
+            ),
+        )
     )
     _stub_precheck(
         mock,

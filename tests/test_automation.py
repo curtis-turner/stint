@@ -1088,20 +1088,19 @@ def _stub_automation(mock: respx.MockRouter, *, summaries: list[dict[str, Any]] 
         side_effect=lambda request: httpx.Response(
             200,
             json=(
-                [{"accountId": "acct-svc", "emailAddress": "svc-automation@example.com"}]
+                [
+                    {
+                        "accountId": "557058:a4j",
+                        "accountType": "app",
+                        "displayName": "Automation for Jira",
+                        "active": True,
+                    }
+                ]
+                if "Automation" in str(request.url)
+                else [{"accountId": "acct-svc", "emailAddress": "svc-automation@example.com"}]
                 if "svc-automation" in str(request.url)
                 else [{"accountId": "acct-stranger", "emailAddress": "someone-else@example.com"}]
             ),
-        )
-    )
-    # The "Automation for Jira" app account (create's default actor), via
-    # the offset-paginated users/search.
-    mock.get(f"{CLOUD_ROOT}/users/search").mock(
-        return_value=httpx.Response(
-            200,
-            json=[
-                {"accountId": "557058:a4j", "accountType": "app", "displayName": "Automation for Jira", "active": True}
-            ],
         )
     )
 
