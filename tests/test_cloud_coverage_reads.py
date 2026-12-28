@@ -223,13 +223,14 @@ async def test_list_company_managed_and_scheme_usage():
         )
         assert await dialect.list_company_managed_projects() == [("3", "CLS")]
 
-        respx.get(f"{ROOT}/project/search").mock(return_value=httpx.Response(200, json=_paginated([])))
-        assert await dialect.projects_using_permission_scheme("100") == []
-        assert await dialect.projects_using_security_scheme("100") == []
+        empty = _dialect()
+        try:
+            respx.get(f"{ROOT}/project/search").mock(return_value=httpx.Response(200, json=_paginated([])))
+            assert await empty.projects_using_permission_scheme("100") == []
+            assert await empty.projects_using_security_scheme("100") == []
+        finally:
+            await _close(empty)
 
-        respx.get(f"{ROOT}/project/search").mock(
-            return_value=httpx.Response(200, json=_paginated([{"id": "3", "key": "CLS"}]))
-        )
         respx.get(f"{ROOT}/project/3/permissionscheme").mock(return_value=httpx.Response(200, json={"id": 100}))
         assert await dialect.projects_using_permission_scheme("100") == [("3", "CLS")]
 
@@ -708,8 +709,8 @@ async def test_permission_workflow_named_and_search_reads(monkeypatch: pytest.Mo
 
         respx.get(f"{ROOT}/project/1/permissionscheme").mock(return_value=httpx.Response(200, json={"name": "x"}))
         assert await dialect.get_project_permission_scheme_id("1") is None
-        respx.get(f"{ROOT}/project/1/permissionscheme").mock(return_value=httpx.Response(200, json={"id": 8}))
-        assert await dialect.get_project_permission_scheme_id("1") == "8"
+        respx.get(f"{ROOT}/project/2/permissionscheme").mock(return_value=httpx.Response(200, json={"id": 8}))
+        assert await dialect.get_project_permission_scheme_id("2") == "8"
 
         respx.get(f"{ROOT}/task/9").mock(return_value=httpx.Response(200, json=["nope"]))
         assert await dialect.get_task("9") == {}

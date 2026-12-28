@@ -210,8 +210,11 @@ class ProjectsMixin(CloudDialectBase):
 
         Team-managed projects are skipped. Classic permission schemes and
         issue-security schemes are not their access model, and a lockout
-        check against them would compare the wrong objects.
+        check against them would compare the wrong objects. Cached for the
+        life of the dialect instance so lockout guards reuse one listing.
         """
+        if self._company_managed_projects_cache is not None:
+            return list(self._company_managed_projects_cache)
         found: list[tuple[str, str]] = []
         async for entry in common.paginate(self.client, f"{self.api_root}/project/search"):
             if not isinstance(entry, dict):
@@ -222,7 +225,14 @@ class ProjectsMixin(CloudDialectBase):
             key = str(entry.get("key", ""))
             if project_id and key:
                 found.append((project_id, key))
+        self._company_managed_projects_cache = tuple(found)
         return found
+
+    def _invalidate_project_list_cache(self) -> None:
+        """Drop the classic-project listing after a create or delete."""
+        self._company_managed_projects_cache = None
+        self._permission_scheme_bindings_cache.clear()
+        self._security_scheme_bindings_cache.clear()
 
     async def _reflect_project_roles(self, project_id: str) -> dict[str, tuple[RoleActorSnapshot, ...]]:
         """role name → actors for one project.
@@ -646,11 +656,13 @@ class ProjectsMixin(CloudDialectBase):
         if project_template_key:
             body["projectTemplateKey"] = project_template_key
         result = await self.client.post_json(f"{self.api_root}/project", json=body)
+        self._invalidate_project_list_cache()
         return _expect_id(result, f"POST {self.api_root}/project")
 
     async def delete_project(self, *, project_id: str, project_key: str) -> None:
         """Cloud's delete-by-id is the safer call."""
         await self.client.delete(f"{self.api_root}/project/{project_id}")
+        self._invalidate_project_list_cache()
 
     async def add_project_role_actor(
         self,
@@ -868,8 +880,11 @@ class ProjectsMixin(CloudDialectBase):
             return cached
         groups = {name.casefold() for name in await self.user_groups(account_id)}
         memberships: set[str] = set()
-        for role_name, role_id in (await self.get_project_roles(project_id)).items():
-            actors = await self.get_project_role_actors(project_id, role_id)
+        role_items = list((await self.get_project_roles(project_id)).items())
+        actors_list = await asyncio.gather(
+            *(self.get_project_role_actors(project_id, role_id) for _role_name, role_id in role_items)
+        )
+        for (role_name, _role_id), actors in zip(role_items, actors_list, strict=True):
             held = any(a.type == "user" and a.parameter == account_id for a in actors) or any(
                 a.type == "group" and a.parameter.casefold() in groups for a in actors
             )

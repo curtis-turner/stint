@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -19,6 +20,35 @@ from stint.roles import held_role_ids
 from stint.state.file import (
     PermissionSchemeMapping,
 )
+
+
+async def _resolved_group_ids(dialect: CmpDialect, account_groups: Iterable[str]) -> dict[str, str]:
+    """Group name → id, or empty when the account has no groups."""
+    names = sorted(account_groups)
+    if not names:
+        return {}
+    return await dialect.resolve_group_ids(names)
+
+
+async def _bound_project_facts(
+    dialect: CmpDialect,
+    bound: list[tuple[str, str, str | None]],
+    account_id: str,
+) -> dict[str, tuple[set[str], dict[str, str], str | None]]:
+    """Memberships, roles, and lead for each bound project, fetched together."""
+    unique_ids = list(dict.fromkeys(project_id for project_id, _label, _alias in bound))
+    if not unique_ids:
+        return {}
+
+    async def _one(project_id: str) -> tuple[str, tuple[set[str], dict[str, str], str | None]]:
+        memberships, roles, lead_id = await asyncio.gather(
+            dialect.project_role_memberships(project_id, account_id),
+            dialect.get_project_roles(project_id),
+            dialect.get_project_lead_account_id(project_id),
+        )
+        return project_id, (memberships, roles, lead_id)
+
+    return dict(await asyncio.gather(*(_one(project_id) for project_id in unique_ids)))
 
 
 async def _guard_role_removal(
@@ -39,22 +69,24 @@ async def _guard_role_removal(
     facts = await AccountFacts.load(dialect)
     account_id = facts.account_id
     groups = facts.groups
-    memberships = await dialect.project_role_memberships(project_id, account_id)
     touches_account = (is_holder_kind(actor_type, HolderKind.USER) and actor_parameter == account_id) or (
         is_holder_kind(actor_type, HolderKind.GROUP)
         and actor_parameter.casefold() in {name.casefold() for name in groups}
     )
     if not touches_account:
         return  # removing someone else's membership cannot lock us out
-    # The removal resolves role_name case-insensitively, so simulate it the same way.
-    surviving_roles = {name for name in memberships if name.casefold() != role_name.casefold()}
     scheme_id = await dialect.get_project_permission_scheme_id(project_id)
     if scheme_id is None:
         return
-    scheme = await dialect.get_permission_scheme(scheme_id)
+    memberships, scheme, roles_map, lead_id = await asyncio.gather(
+        dialect.project_role_memberships(project_id, account_id),
+        dialect.get_permission_scheme(scheme_id),
+        dialect.get_project_roles(project_id),
+        dialect.get_project_lead_account_id(project_id),
+    )
+    # The removal resolves role_name case-insensitively, so simulate it the same way.
+    surviving_roles = {name for name in memberships if name.casefold() != role_name.casefold()}
     grants = {(g.permission, g.holder_type, g.holder_parameter) for g in scheme.grants}
-    roles_map = await dialect.get_project_roles(project_id)
-    lead_id = await dialect.get_project_lead_account_id(project_id)
     missing = missing_permissions(
         required,
         {
@@ -113,15 +145,19 @@ async def _bound_projects(
             out.append((project_id, alias, alias))
         else:
             out.append((project_id, f"{key} (not in this schema)", None))
-    for project_id, alias in state_by_id.items():
-        if project_id in seen:
-            continue
+    missed = [(project_id, alias) for project_id, alias in state_by_id.items() if project_id not in seen]
+    if missed:
+        missed_ids = [project_id for project_id, _alias in missed]
         if list_bound is dialect.projects_using_permission_scheme:
-            live = await dialect.get_project_permission_scheme_id(project_id)
+            lives = await asyncio.gather(
+                *(dialect.get_project_permission_scheme_id(project_id) for project_id in missed_ids)
+            )
         else:
-            live = (await dialect.project_security_scheme_bindings([project_id])).get(project_id)
-        if live == scheme_id:
-            out.append((project_id, alias, alias))
+            bindings = await dialect.project_security_scheme_bindings(missed_ids)
+            lives = [bindings.get(project_id) for project_id in missed_ids]
+        for (project_id, alias), live in zip(missed, lives, strict=True):
+            if live == scheme_id:
+                out.append((project_id, alias, alias))
     return out
 
 
@@ -143,17 +179,19 @@ async def _guard_security_member_removal(
     is not skipped.
     """
     dialect = ctx.engine.dialect
-    facts = await AccountFacts.load(dialect)
+    facts, live_members, bound = await asyncio.gather(
+        AccountFacts.load(dialect),
+        dialect.get_issue_security_level_members(mapping.id, level_id),
+        _bound_projects(ctx, dialect.projects_using_security_scheme, mapping.id),
+    )
     account_id = facts.account_id
     groups = facts.groups
-    live_members = await dialect.get_issue_security_level_members(mapping.id, level_id)
     current = [(member.type, member.parameter) for member in live_members]
     surviving = [
         (member_type_, parameter)
         for member_type_, parameter in current
         if not (member_type_.lower() == member_type.lower() and (parameter or "") == (member_value or ""))
     ]
-    bound = await _bound_projects(ctx, dialect.projects_using_security_scheme, mapping.id)
     role_map: dict[str, str] = {}
     problems: list[str] = []
 
@@ -180,10 +218,10 @@ async def _guard_security_member_removal(
         before, after = await _sees(set(), None)
         if before and not after:
             problems.append("no project is bound; the account would lose this level")
+    project_facts = await _bound_project_facts(dialect, bound, account_id)
     for project_id, label, _alias in bound:
-        memberships = await dialect.project_role_memberships(project_id, account_id)
-        role_map.update(await dialect.get_project_roles(project_id))
-        lead_id = await dialect.get_project_lead_account_id(project_id)
+        memberships, roles, lead_id = project_facts[project_id]
+        role_map.update(roles)
         before, after = await _sees(memberships, lead_id)
         if before and not after:
             problems.append(f"project {label!r}")
@@ -210,7 +248,11 @@ async def _guard_grant_change(
     the account out of a project the repo never mentions.
     """
     dialect = ctx.engine.dialect
-    scheme = await dialect.get_permission_scheme(mapping.id)
+    scheme, facts, bound = await asyncio.gather(
+        dialect.get_permission_scheme(mapping.id),
+        AccountFacts.load(dialect),
+        _bound_projects(ctx, dialect.projects_using_permission_scheme, mapping.id),
+    )
     surviving = [
         (g.permission, g.holder_type, g.holder_parameter)
         for g in scheme.grants
@@ -219,25 +261,21 @@ async def _guard_grant_change(
     grant_map: dict[str, list[tuple[str, str]]] = {}
     for perm, htype, hparam in surviving:
         grant_map.setdefault(perm, []).append((htype, hparam))
-    facts = await AccountFacts.load(dialect)
     account_id = facts.account_id
     groups = facts.groups
     roles_map: dict[str, str] = {}
-    lead_cache: dict[str, str | None] = {}
     problems: list[str] = []
-    for project_id, label, _alias in await _bound_projects(ctx, dialect.projects_using_permission_scheme, mapping.id):
-        memberships = await dialect.project_role_memberships(project_id, account_id)
-        if project_id not in roles_map:
-            roles_map.update(await dialect.get_project_roles(project_id))
-        if project_id not in lead_cache:
-            lead_cache[project_id] = await dialect.get_project_lead_account_id(project_id)
+    project_facts = await _bound_project_facts(dialect, bound, account_id)
+    for project_id, label, _alias in bound:
+        memberships, roles, lead_id = project_facts[project_id]
+        roles_map.update(roles)
         missing = missing_permissions(
             required,
             grant_map,
             account_id=account_id,
             account_role_names=memberships,
             account_groups=groups,
-            project_lead_id=lead_cache[project_id],
+            project_lead_id=lead_id,
             role_name_to_id=roles_map,
         )
         if missing:
@@ -273,12 +311,14 @@ async def _guard_transition_changes(
     facts = await AccountFacts.load(dialect)
     account_id = facts.account_id
     account_groups = facts.groups
-    group_ids = await dialect.resolve_group_ids(sorted(account_groups)) if account_groups else {}
+    group_ids = await _resolved_group_ids(dialect, account_groups)
     role_ids: set[str] = set()
     held_permissions: set[str] = set()
     if project_id is not None:
-        memberships = await dialect.project_role_memberships(project_id, account_id)
-        global_roles = await dialect.global_project_role_ids()
+        memberships, global_roles = await asyncio.gather(
+            dialect.project_role_memberships(project_id, account_id),
+            dialect.global_project_role_ids(),
+        )
         role_ids = held_role_ids(memberships, global_roles)
         permission_keys = sorted(
             {
@@ -339,12 +379,16 @@ async def _guard_project_scheme_switch(
     facts = await AccountFacts.load(dialect)
     account_id = facts.account_id
     account_groups = facts.groups
-    group_ids = await dialect.resolve_group_ids(sorted(account_groups)) if account_groups else {}
-    memberships = await dialect.project_role_memberships(project_id, account_id)
-    global_roles = await dialect.global_project_role_ids()
+    group_ids, memberships, global_roles, before, after = await asyncio.gather(
+        _resolved_group_ids(dialect, account_groups),
+        dialect.project_role_memberships(project_id, account_id),
+        dialect.global_project_role_ids(),
+        _scheme_transition_parameters(dialect, current_scheme_id),
+        _scheme_transition_parameters(dialect, target_scheme_id),
+    )
     role_ids = held_role_ids(memberships, global_roles)
-    before_params, before_keys = await _scheme_transition_parameters(dialect, current_scheme_id)
-    after_params, after_keys = await _scheme_transition_parameters(dialect, target_scheme_id)
+    before_params, before_keys = before
+    after_params, after_keys = after
     permission_keys = sorted(before_keys | after_keys)
     held: set[str] = set()
     if permission_keys:
@@ -381,8 +425,9 @@ async def _scheme_transition_parameters(
     scheme = await dialect.get_workflow_scheme(scheme_id)
     workflow_names = {scheme.default_workflow} | set(scheme.mappings.values())
     workflow_names.discard("")
-    for wf_name in sorted(workflow_names):
-        workflow = await dialect.read_workflow_by_name(wf_name)
+    ordered_names = sorted(workflow_names)
+    workflows = await asyncio.gather(*(dialect.read_workflow_by_name(wf_name) for wf_name in ordered_names))
+    for wf_name, workflow in zip(ordered_names, workflows, strict=True):
         if workflow is None:
             continue
         for t in workflow.transitions:
