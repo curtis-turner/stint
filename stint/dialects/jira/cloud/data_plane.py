@@ -8,8 +8,12 @@ from typing import Any
 from stint.dialects.jira import common
 from stint.dialects.jira.cloud._base import CloudDialectBase
 from stint.exceptions import (
+    ConfigurationError,
     ReflectionError,
 )
+
+# Jira Cloud accepts at most 50 issues in one POST /issue/bulk call.
+ISSUE_BULK_LIMIT = 50
 
 
 class DataPlaneMixin(CloudDialectBase):
@@ -21,7 +25,7 @@ class DataPlaneMixin(CloudDialectBase):
         *,
         jql: str,
         fields: list[str],
-        page_size: int = 50,
+        page_size: int = 100,
     ):
         """Cloud's newer search uses POST /search/jql with nextPageToken pagination."""
         next_token: str | None = None
@@ -56,6 +60,31 @@ class DataPlaneMixin(CloudDialectBase):
     async def create_issue(self, body: dict[str, Any]) -> dict[str, Any]:
         """POST /issue with ``{"fields": ...}``. Returns ``{"id":..., "key":..., "self":...}``."""
         return await self.client.post_json(f"{self.api_root}/issue", json=body)
+
+    async def create_issues_bulk(self, bodies: list[dict[str, Any]]) -> dict[str, Any]:
+        """POST /issue/bulk with ``{"issueUpdates": [...]}``.
+
+        Jira accepts at most 50 creates per call and answers 201 when any
+        element succeeds. The body then carries ``issues`` for the created
+        rows and ``errors`` with ``failedElementNumber`` for the rest. A
+        call where every element fails is a 400 and raises like any other
+        write. An empty list is a no-op.
+        """
+        if not bodies:
+            return {"issues": [], "errors": []}
+        if len(bodies) > ISSUE_BULK_LIMIT:
+            raise ConfigurationError(
+                f"create_issues_bulk: Jira accepts at most {ISSUE_BULK_LIMIT} issues per call, got {len(bodies)}."
+            )
+        payload = await self.client.post_json(
+            f"{self.api_root}/issue/bulk",
+            json={"issueUpdates": bodies},
+        )
+        if not isinstance(payload, dict):
+            raise ReflectionError(
+                f"POST {self.api_root}/issue/bulk returned {type(payload).__name__} instead of a CreatedIssues envelope"
+            )
+        return payload
 
     async def update_issue(self, key: str, body: dict[str, Any]) -> None:
         """PUT /issue/{key}. Body is ``{"fields": ...}`` with dirty fields only."""

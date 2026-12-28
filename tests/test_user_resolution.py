@@ -130,7 +130,12 @@ async def test_insert_resolves_multiuser_items_individually():
 async def test_email_lookup_is_cached_across_issues():
     """One lookup per email per session/engine, not per issue."""
     search = _mock_user_search()
-    respx.post(f"{CLOUD_ROOT}/issue").mock(return_value=httpx.Response(201, json={"key": "PLAT-1", "id": "1"}))
+    respx.post(f"{CLOUD_ROOT}/issue/bulk").mock(
+        return_value=httpx.Response(
+            201,
+            json={"issues": [{"key": "PLAT-1", "id": "1"}, {"key": "PLAT-2", "id": "2"}], "errors": []},
+        )
+    )
     async with AsyncSession(_cloud_engine(), _state()) as session:
         session.add(AssigneeTicket(summary="a", assignee="alice@example.com"), project="PLAT")
         session.add(AssigneeTicket(summary="b", assignee="alice@example.com"), project="PLAT")

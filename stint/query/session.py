@@ -34,17 +34,24 @@ Moving to the current status is a no-op, so sync loops stay idempotent.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+import json
+from collections.abc import AsyncIterator, Awaitable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar, cast
 
 from stint.exceptions import (
+    AuthenticationError,
     BadRequestError,
     ConfigurationError,
+    ConflictError,
     NotFoundError,
     PartialCommitError,
+    PermissionError,
+    StintError,
     TransitionError,
+    TransportError,
 )
 from stint.fields import MultiUserField, UserField
 from stint.query import adf
@@ -69,6 +76,12 @@ if TYPE_CHECKING:
     from stint.state.file import StateFile
 
 M = TypeVar("M", bound="IssueType")
+
+# Jira Cloud accepts at most 50 creates in one POST /issue/bulk call.
+_ISSUE_BULK_LIMIT = 50
+# Match the HTTP client's default in-flight cap so a large commit does not
+# open more write tasks than the transport will run at once.
+_WRITE_FANOUT = 8
 
 
 @dataclass
@@ -177,12 +190,13 @@ class AsyncSession:
         exact_text = needs_exact_text_match_filters(resolved.filters)
         # Jira's documented maxResults cap for issue search is 100; a higher
         # limit would rely on undocumented server clamping, so cap the page.
-        # Exact text post-filter can drop fuzzy hits, so a small limit still
-        # asks for a normal page and keeps reading until enough rows match.
+        # Unbounded reads use that full page. Exact text post-filter can drop
+        # fuzzy hits, so a small limit still asks for a normal page and keeps
+        # reading until enough rows match.
         if exact_text:
             page_size = 100 if stmt.limit_n is None else min(max(stmt.limit_n, 50), 100)
         else:
-            page_size = min(stmt.limit_n or 50, 100)
+            page_size = min(stmt.limit_n or 100, 100)
         async for issue in self.engine.dialect.search(
             jql=jql,
             fields=fields,
@@ -275,8 +289,10 @@ class AsyncSession:
         results: list[CommitResult] = []
 
         # 1. Inserts (in add() order). Failed inserts stay pending.
-        remaining_inserts: list[tuple[IssueType, str]] = []
-        for instance, project_key in self._pending_inserts:
+        pending_inserts = list(self._pending_inserts)
+        insert_results: list[CommitResult | None] = [None] * len(pending_inserts)
+        prepared: list[tuple[int, IssueType, dict[str, Any]]] = []
+        for index, (instance, project_key) in enumerate(pending_inserts):
             try:
                 # Emails in user-typed fields resolve first (reporter is
                 # stripped from inserts, so it never needs resolving).
@@ -287,105 +303,180 @@ class AsyncSession:
                     self.state,
                     project_key=project_key,
                 )
-                response = await self.engine.dialect.create_issue(body)
-                new_key = response.get("key")
-                if new_key:
-                    instance.key = new_key
-                    self._identity[(type(instance), new_key)] = instance
-                    baseline = instance.model_dump()
-                    # Create strips reporter; Jira derives it from the caller.
-                    # Record it unset so this commit's update pass can PUT
-                    # the value the caller set on the instance.
-                    if "reporter" in baseline:
-                        baseline["reporter"] = None
-                    self._originals[(type(instance), new_key)] = baseline
-                results.append(
-                    CommitResult(
-                        instance=instance,
-                        operation="insert",
-                        success=True,
-                    )
-                )
+                prepared.append((index, instance, body))
             except Exception as e:
-                remaining_inserts.append((instance, project_key))
-                results.append(
-                    CommitResult(
-                        instance=instance,
-                        operation="insert",
-                        success=False,
-                        error=e,
-                    )
+                insert_results[index] = CommitResult(
+                    instance=instance,
+                    operation="insert",
+                    success=False,
+                    error=e,
                 )
+        await self._flush_prepared_inserts(prepared, insert_results)
+        remaining_inserts = [
+            pending_inserts[index]
+            for index, result in enumerate(insert_results)
+            if result is not None and not result.success
+        ]
+        results.extend(result for result in insert_results if result is not None)
         self._pending_inserts = remaining_inserts
 
         pending_delete_keys = {(type(instance), instance.key) for instance in self._pending_deletes if instance.key}
 
         # 2. Updates (dirty-tracked instances). Skip instances staged for delete.
+        update_jobs: list[tuple[tuple[type, str], IssueType, set[str]]] = []
         for key_tuple, instance in list(self._identity.items()):
             if key_tuple in pending_delete_keys:
                 continue
             dirty = self._dirty_fields(instance, key_tuple)
             if not dirty:
                 continue
-            try:
-                await self._resolve_user_typed_values(instance, only=dirty)
-                body = build_update_payload(
-                    instance,
-                    self.state,
-                    dirty=dirty,
-                )
-                await self.engine.dialect.update_issue(key_tuple[1], body)
-                self._originals[key_tuple] = instance.model_dump()
-                results.append(
-                    CommitResult(
-                        instance=instance,
-                        operation="update",
-                        success=True,
-                    )
-                )
-            except Exception as e:
-                results.append(
-                    CommitResult(
-                        instance=instance,
-                        operation="update",
-                        success=False,
-                        error=e,
-                    )
-                )
+            update_jobs.append((key_tuple, instance, dirty))
+        update_outcomes = await _gather_bounded(
+            self._commit_update(key_tuple, instance, dirty) for key_tuple, instance, dirty in update_jobs
+        )
+        results.extend(update_outcomes)
 
         # 3. Deletes. Failed deletes stay pending.
-        remaining_deletes: list[IssueType] = []
-        for instance in self._pending_deletes:
-            key = instance.key
-            if key is None:  # guarded at delete(); defensive
-                continue
-            try:
-                await self.engine.dialect.delete_issue(key)
-                key_tuple = (type(instance), key)
-                self._identity.pop(key_tuple, None)
-                self._originals.pop(key_tuple, None)
-                results.append(
-                    CommitResult(
-                        instance=instance,
-                        operation="delete",
-                        success=True,
-                    )
-                )
-            except Exception as e:
-                remaining_deletes.append(instance)
-                results.append(
-                    CommitResult(
-                        instance=instance,
-                        operation="delete",
-                        success=False,
-                        error=e,
-                    )
-                )
+        delete_jobs = [instance for instance in self._pending_deletes if instance.key]
+        delete_outcomes = await _gather_bounded(self._commit_delete(instance) for instance in delete_jobs)
+        remaining_deletes = [
+            instance for instance, result in zip(delete_jobs, delete_outcomes, strict=True) if not result.success
+        ]
+        results.extend(delete_outcomes)
         self._pending_deletes = remaining_deletes
 
         if any(not r.success for r in results):
             raise PartialCommitError(results)
         return results
+
+    async def _flush_prepared_inserts(
+        self,
+        prepared: list[tuple[int, IssueType, dict[str, Any]]],
+        insert_results: list[CommitResult | None],
+    ) -> None:
+        """Create prepared inserts: one POST /issue, or /issue/bulk in chunks of 50."""
+        if not prepared:
+            return
+        if len(prepared) == 1:
+            await self._flush_single_insert(prepared[0], insert_results)
+            return
+        for start in range(0, len(prepared), _ISSUE_BULK_LIMIT):
+            chunk = prepared[start : start + _ISSUE_BULK_LIMIT]
+            if len(chunk) == 1:
+                await self._flush_single_insert(chunk[0], insert_results)
+                continue
+            try:
+                payload = await self.engine.dialect.create_issues_bulk([body for _, _, body in chunk])
+                outcomes = _bulk_create_outcomes(payload, len(chunk))
+            except Exception as e:
+                for index, instance, _body in chunk:
+                    insert_results[index] = CommitResult(
+                        instance=instance,
+                        operation="insert",
+                        success=False,
+                        error=e,
+                    )
+                continue
+            for (index, instance, _body), outcome in zip(chunk, outcomes, strict=True):
+                if isinstance(outcome, Exception):
+                    insert_results[index] = CommitResult(
+                        instance=instance,
+                        operation="insert",
+                        success=False,
+                        error=outcome,
+                    )
+                    continue
+                self._record_inserted(instance, outcome)
+                insert_results[index] = CommitResult(
+                    instance=instance,
+                    operation="insert",
+                    success=True,
+                )
+
+    async def _flush_single_insert(
+        self,
+        prepared: tuple[int, IssueType, dict[str, Any]],
+        insert_results: list[CommitResult | None],
+    ) -> None:
+        index, instance, body = prepared
+        try:
+            response = await self.engine.dialect.create_issue(body)
+            self._record_inserted(instance, response)
+            insert_results[index] = CommitResult(
+                instance=instance,
+                operation="insert",
+                success=True,
+            )
+        except Exception as e:
+            insert_results[index] = CommitResult(
+                instance=instance,
+                operation="insert",
+                success=False,
+                error=e,
+            )
+
+    def _record_inserted(self, instance: IssueType, response: dict[str, Any]) -> None:
+        new_key = response.get("key")
+        if not new_key:
+            return
+        instance.key = new_key
+        self._identity[(type(instance), new_key)] = instance
+        baseline = instance.model_dump()
+        # Create strips reporter; Jira derives it from the caller.
+        # Record it unset so this commit's update pass can PUT
+        # the value the caller set on the instance.
+        if "reporter" in baseline:
+            baseline["reporter"] = None
+        self._originals[(type(instance), new_key)] = baseline
+
+    async def _commit_update(
+        self,
+        key_tuple: tuple[type, str],
+        instance: IssueType,
+        dirty: set[str],
+    ) -> CommitResult:
+        try:
+            await self._resolve_user_typed_values(instance, only=dirty)
+            body = build_update_payload(
+                instance,
+                self.state,
+                dirty=dirty,
+            )
+            await self.engine.dialect.update_issue(key_tuple[1], body)
+            self._originals[key_tuple] = instance.model_dump()
+            return CommitResult(
+                instance=instance,
+                operation="update",
+                success=True,
+            )
+        except Exception as e:
+            return CommitResult(
+                instance=instance,
+                operation="update",
+                success=False,
+                error=e,
+            )
+
+    async def _commit_delete(self, instance: IssueType) -> CommitResult:
+        key = instance.key
+        assert key is not None  # delete_jobs keeps only keyed instances
+        try:
+            await self.engine.dialect.delete_issue(key)
+            key_tuple = (type(instance), key)
+            self._identity.pop(key_tuple, None)
+            self._originals.pop(key_tuple, None)
+            return CommitResult(
+                instance=instance,
+                operation="delete",
+                success=True,
+            )
+        except Exception as e:
+            return CommitResult(
+                instance=instance,
+                operation="delete",
+                success=False,
+                error=e,
+            )
 
     # ── Workflow transitions ─────────────────────────────────────────
     @staticmethod
@@ -852,6 +943,97 @@ def _describe_transitions(transitions: list[dict[str, Any]]) -> str:
         f"{(t.get('to') or {}).get('name', '?')!r} (via {t.get('name', '?')!r}, id {t.get('id', '?')})"
         for t in transitions
     )
+
+
+async def _gather_bounded(aws: Iterable[Awaitable[CommitResult]]) -> list[CommitResult]:
+    """Run write coroutines in waves of ``_WRITE_FANOUT``.
+
+    The HTTP client already caps in-flight requests. Bounding the gather
+    keeps a commit of hundreds of updates or deletes from creating that
+    many tasks at once. Each coroutine records its own success or failure,
+    so one failed write does not cancel the rest of the wave.
+    """
+    pending = list(aws)
+    if not pending:
+        return []
+    results: list[CommitResult] = []
+    for start in range(0, len(pending), _WRITE_FANOUT):
+        wave = pending[start : start + _WRITE_FANOUT]
+        results.extend(await asyncio.gather(*wave))
+    return results
+
+
+def _bulk_create_outcomes(payload: dict[str, Any], count: int) -> list[dict[str, Any] | Exception]:
+    """Map a CreatedIssues body onto the request order.
+
+    Successful creates land in ``issues`` in submission order, skipping
+    failed elements. Failures name their slot with ``failedElementNumber``.
+    """
+    raw_errors = payload.get("errors") or []
+    raw_issues = payload.get("issues") or []
+    if not isinstance(raw_errors, list) or not isinstance(raw_issues, list):
+        mismatch = TransportError("bulk create response omitted issues or errors")
+        return [mismatch] * count
+    failed: dict[int, Exception] = {}
+    for err in raw_errors:
+        if not isinstance(err, dict):
+            mismatch = TransportError("bulk create error entry was not an object")
+            return [mismatch] * count
+        index = err.get("failedElementNumber")
+        if not isinstance(index, int) or not 0 <= index < count:
+            mismatch = TransportError("bulk create error missing failedElementNumber")
+            return [mismatch] * count
+        failed[index] = _bulk_element_error(err)
+    created = [issue for issue in raw_issues if isinstance(issue, dict)]
+    created_iter = iter(created)
+    outcomes: list[dict[str, Any] | Exception] = []
+    for index in range(count):
+        if index in failed:
+            outcomes.append(failed[index])
+            continue
+        issue = next(created_iter, None)
+        if issue is None:
+            outcomes.append(TransportError("bulk create response omitted a created issue"))
+        else:
+            outcomes.append(issue)
+    return outcomes
+
+
+def _bulk_element_error(err: dict[str, Any]) -> Exception:
+    """Turn one bulk-create element error into the same class a single POST would raise."""
+    status = err.get("status")
+    if not isinstance(status, int):
+        status = 400
+    element = err.get("elementErrors")
+    body = json.dumps(element if element is not None else err)
+    described = _describe_bulk_element(element) or body
+    message = f"{status} from bulk create: {described}"
+    if status == 401:
+        return AuthenticationError(message)
+    if status == 403:
+        return PermissionError(message)
+    if status == 404:
+        return NotFoundError(message)
+    if status == 400:
+        return BadRequestError(message, status_code=400, body=body)
+    if status == 409:
+        return ConflictError(message, status_code=409, body=body)
+    if status >= 400:
+        return TransportError(message, status_code=status, body=body)
+    return StintError(message)
+
+
+def _describe_bulk_element(element: Any) -> str:
+    if not isinstance(element, dict):
+        return ""
+    parts: list[str] = []
+    for item in element.get("errorMessages") or []:
+        if item:
+            parts.append(str(item))
+    errors = element.get("errors") or {}
+    if isinstance(errors, dict):
+        parts.extend(f"{key}: {value}" for key, value in errors.items())
+    return "; ".join(parts)
 
 
 def _infer_project(instance: IssueType) -> str:
