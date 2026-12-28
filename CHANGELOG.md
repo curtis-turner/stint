@@ -6,6 +6,8 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.41.1] - 2026-12-28
+
 ### Changed
 
 - Group-name lookups send every requested name on one `GET /group/bulk` (`groupName` repeated) instead of one call per name.
@@ -1871,7 +1873,8 @@ end-to-end against Jira Data Center and Jira Cloud.
 - TMP awareness: project style tracked in state, CMP-only ops raise
   `UnsupportedTMPOpError` with a deep link to the Jira UI.
 
-[Unreleased]: https://github.com/curtis-turner/stint/compare/v0.41.0...HEAD
+[Unreleased]: https://github.com/curtis-turner/stint/compare/v0.41.1...HEAD
+[0.41.1]: https://github.com/curtis-turner/stint/compare/v0.41.0...v0.41.1
 [0.41.0]: https://github.com/curtis-turner/stint/compare/v0.40.2...v0.41.0
 [0.40.2]: https://github.com/curtis-turner/stint/compare/v0.40.1...v0.40.2
 [0.22.0]: https://github.com/curtis-turner/stint/compare/v0.21.0...v0.22.0
