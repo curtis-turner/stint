@@ -21,8 +21,20 @@ import pytest_httpx2  # noqa: F401  (registers the httpcore2 mocker)
 from respx import mocks as respx_mocks
 
 from stint.registry import registry
+from tests.integration.credentials import credentials_configured, missing_required_env
 
 respx_mocks.DEFAULT_MOCKER = "httpcore2"
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Skip live Jira tests unless the service-account variables are set."""
+    if credentials_configured():
+        return
+    missing = ", ".join(missing_required_env())
+    skip = pytest.mark.skip(reason=f"Jira integration credentials not set ({missing})")
+    for item in items:
+        if item.get_closest_marker("integration"):
+            item.add_marker(skip)
 
 
 @pytest.fixture(autouse=True)

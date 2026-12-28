@@ -66,6 +66,9 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = ["--strict-config", "--strict-markers"]
+markers = [
+  "integration: live Jira Cloud tests; skipped unless STINT_JIRA_URL, STINT_JIRA_EMAIL, and STINT_JIRA_TOKEN are set",
+]
 
 [tool.coverage.run]
 branch = true

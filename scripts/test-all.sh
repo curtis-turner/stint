@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 failed=()
 for v in "${VERSIONS[@]}"; do
   echo "── Python ${v} ──────────────────────────────────────────────"
-  if uv run --python "${v}" --all-extras --group dev pytest -q "$@"; then
+  if uv run --python "${v}" --all-extras --group dev pytest -q -m "not integration" "$@"; then
     echo "✓ ${v} passed"
   else
     echo "✗ ${v} FAILED"
