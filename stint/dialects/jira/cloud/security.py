@@ -13,6 +13,7 @@ from stint.dialects.jira.cloud._helpers import (
     _expect_id,
     _is_duplicate_member_400,
 )
+from stint.dialects.jira.cloud.reflect_scope import ReflectionScope
 from stint.exceptions import (
     BadRequestError,
     NotFoundError,
@@ -66,7 +67,9 @@ class SecurityMixin(CloudDialectBase):
 
     # ── Issue security schemes ────────────────────────────────────────────
 
-    async def _reflect_issue_security_schemes(self) -> dict[str, SecuritySchemeSnapshot]:
+    async def _reflect_issue_security_schemes(
+        self, scope: ReflectionScope | None = None
+    ) -> dict[str, SecuritySchemeSnapshot]:
         """Reflect all issue security schemes from the Jira instance.
 
         Returns a dict mapping scheme ID -> SecuritySchemeSnapshot.
@@ -101,12 +104,21 @@ class SecurityMixin(CloudDialectBase):
         # still fetched individually with the single-scheme GET which
         # embeds them; without this every reflect produced ``levels=[]``
         # and any declared levels diffed as phantom drift forever. The
-        # per-scheme fetches are independent, so they fan out.
-        levels_list = await asyncio.gather(*(self._reflect_issue_security_levels(scheme.id) for scheme in schemes))
-        for scheme, levels in zip(schemes, levels_list, strict=True):
+        # per-scheme fetches are independent, so they fan out. A scoped
+        # run keeps unmanaged scheme headers and skips their levels and
+        # members.
+        scoped_schemes = [
+            scheme for scheme in schemes if scope is None or scope.includes_security(scheme.id, scheme.name)
+        ]
+        levels_list = await asyncio.gather(
+            *(self._reflect_issue_security_levels(scheme.id) for scheme in scoped_schemes)
+        )
+        levels_by_id = {scheme.id: levels for scheme, levels in zip(scoped_schemes, levels_list, strict=True)}
+        for scheme in schemes:
+            levels = levels_by_id.get(scheme.id)
             result[scheme.id] = dataclasses.replace(
                 scheme,
-                levels=list(levels.values()),
+                levels=list(levels.values()) if levels is not None else [],
             )
         return result
 

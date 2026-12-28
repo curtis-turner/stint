@@ -22,6 +22,7 @@ from stint.dialects.jira.cloud._helpers import (
     _transport_body,
     _unassociated_fields_as_hidden,
 )
+from stint.dialects.jira.cloud.reflect_scope import ReflectionScope
 from stint.exceptions import (
     BadRequestError,
     ConfigurationError,
@@ -164,18 +165,23 @@ class FieldsV2Mixin(CloudDialectBase):
         ):
             yield entry
 
-    async def _reflect_custom_fields(self) -> dict[str, CustomFieldSnapshot]:
+    async def _reflect_custom_fields(self, scope: ReflectionScope | None = None) -> dict[str, CustomFieldSnapshot]:
         # Pagination completes first, then the per-field option fetches
         # (context listing + option pagination, two-plus GETs each) fan
         # out: the serial form dominated whole-tenant reflect (64.6 s of
-        # a 96 s total on a 49-field tenant, 2026-12-04).
+        # a 96 s total on a 49-field tenant, 2026-12-04). A scoped run
+        # fetches options only for state ids and declared names.
         payloads: list[dict[str, Any]] = []
         async for entry in self._iter_custom_field_payloads():
             if not common.is_custom_field(entry):
                 continue
             payloads.append(entry)
         parsed = [common.parse_custom_field(entry) for entry in payloads]
-        select_style = [cf for cf in parsed if common.is_select_style(cf.type_id)]
+        select_style = [
+            cf
+            for cf in parsed
+            if common.is_select_style(cf.type_id) and (scope is None or scope.includes_field(cf.id, cf.name))
+        ]
         options_list = await asyncio.gather(*(self._reflect_field_options(cf.id) for cf in select_style))
         options_by_id = {cf.id: options for cf, options in zip(select_style, options_list, strict=True)}
         result: dict[str, CustomFieldSnapshot] = {}

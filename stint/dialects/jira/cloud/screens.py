@@ -13,6 +13,7 @@ from stint.dialects.jira.cloud._helpers import (
     _expect_id,
     _transport_body,
 )
+from stint.dialects.jira.cloud.reflect_scope import ReflectionScope
 from stint.exceptions import (
     BadRequestError,
     ReflectionError,
@@ -28,20 +29,34 @@ from stint.state.snapshot import (
 class ScreensMixin(CloudDialectBase):
     """Mixin: Screens, screen schemes, and issue-type screen schemes."""
 
-    async def _reflect_screens(self) -> dict[str, ScreenSnapshot]:
+    async def _reflect_screens(self, scope: ReflectionScope | None = None) -> dict[str, ScreenSnapshot]:
         headers: list[Any] = []
         async for entry in common.paginate(self.client, f"{self.api_root}/screens"):
             headers.append(common.parse_screen_header(entry))
         # Tabs fan out per screen (and per-tab fields inside), then
         # results are processed in screen order so the skipped-screen
-        # summary stays deterministic.
+        # summary stays deterministic. A scoped run keeps unmanaged
+        # screen headers (stamp matches by name) and skips their tabs.
+        scoped_headers = [
+            header for header in headers if scope is None or scope.includes_screen(header.id, header.name)
+        ]
         tab_lists = await asyncio.gather(
-            *(self._reflect_screen_tabs(header.id) for header in headers),
+            *(self._reflect_screen_tabs(header.id) for header in scoped_headers),
             return_exceptions=True,
         )
+        tabs_by_id = {header.id: result for header, result in zip(scoped_headers, tab_lists, strict=True)}
         screens: dict[str, ScreenSnapshot] = {}
         skipped: list[str] = []
-        for header, result in zip(headers, tab_lists, strict=True):
+        for header in headers:
+            result = tabs_by_id.get(header.id)
+            if result is None:
+                screens[header.id] = ScreenSnapshot(
+                    id=header.id,
+                    name=header.name,
+                    description=header.description,
+                    tabs=(),
+                )
+                continue
             if isinstance(result, BaseException):
                 # Cloud tenants with team-managed projects expose synthetic
                 # screens in /screens whose /tabs endpoint returns 400

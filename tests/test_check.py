@@ -95,7 +95,7 @@ class _StubDialect:
         self._createmeta = createmeta
         self.reflect_calls = 0
 
-    async def reflect(self) -> Any:
+    async def reflect(self, **_kwargs: Any) -> Any:
         self.reflect_calls += 1
         return self._snapshot
 
@@ -139,7 +139,7 @@ def _engine_reflect_403(createmeta: dict[str, set[str]]) -> tuple[Engine, _StubD
     Jira missing); createmeta still answers."""
     stub = _StubDialect(None, createmeta)
 
-    async def _refused() -> Any:
+    async def _refused(**_kwargs: Any) -> Any:
         from stint.exceptions import PermissionError
 
         raise PermissionError(
@@ -234,7 +234,7 @@ async def test_check_reuses_a_permission_error_without_reflecting():
     engine, stub = _engine_reflect_403(_CREATE_FIELDS)
     from stint.exceptions import PermissionError
 
-    async def _should_not_reflect() -> Any:
+    async def _should_not_reflect(**_kwargs: Any) -> Any:
         raise AssertionError("reflect should not run when permission_error is provided")
 
     stub.reflect = _should_not_reflect  # type: ignore[method-assign]

@@ -19,7 +19,7 @@ Concrete dialects (see ``stint.dialects.jira``) satisfy these structurally.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from typing import Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 from stint.state.snapshot import (
     PermissionSchemeSnapshot,
@@ -30,6 +30,9 @@ from stint.state.snapshot import (
     WorkflowSchemeSnapshot,
     WorkflowSnapshot,
 )
+
+if TYPE_CHECKING:
+    from stint.state.file import StateFile
 
 
 class JsonClient(Protocol):
@@ -58,11 +61,12 @@ class BaseDialect(Protocol):
         (e.g. `GET /serverInfo`) and inspect the response.
         """
 
-    async def reflect(self) -> Snapshot:
+    async def reflect(self, *, state: StateFile | None = None) -> Snapshot:
         """Read the current admin state from the backend into a Snapshot.
 
         The Snapshot is dialect-agnostic. The planner consumes it without
-        needing to know which backend produced it.
+        needing to know which backend produced it. Pass ``state`` so nested
+        reads stay limited to recorded ids and declared names.
         """
 
     # ── Projects ─────────────────────────────────────────────────────

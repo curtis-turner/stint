@@ -103,9 +103,10 @@ async def check_project(
 ) -> CheckReport:
     """Reflect the tenant and compare the declared project against it.
 
-    Read-only: one full reflect plus one createmeta GET. No state is
-    written, nothing is applied. Pass ``snapshot`` (or ``permission_error``
-    from a failed reflect) to reuse one tenant read across projects.
+    Read-only: one reflect plus one createmeta GET. Nested reads stay
+    limited to state ids and declared names. No state is written, nothing
+    is applied. Pass ``snapshot`` (or ``permission_error`` from a failed
+    reflect) to reuse one tenant read across projects.
 
     Least privilege: the tenant-wide reflection needs the Administer
     Jira global permission (screens, schemes, workflows, field contexts).
@@ -123,7 +124,7 @@ async def check_project(
         return report
     if snapshot is None:
         try:
-            snapshot = await dialect.reflect()
+            snapshot = await dialect.reflect(state=state)
         except PermissionError as e:
             report.infos.append(_reflection_skipped_info(e))
             await _check_createmeta_only(dialect, project_cls, state, report)

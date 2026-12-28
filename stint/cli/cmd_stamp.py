@@ -143,7 +143,7 @@ async def stamp(
         else:
             engine = create_engine(base_url, auth=auth_obj, dialect=chosen_dialect, verify_ssl=not no_verify_ssl)
             try:
-                snapshot = await engine.reflect()
+                snapshot = await engine.reflect(state=state_file)
             finally:
                 await engine.close()
             report = run_stamp_alg(state_file, snapshot)
