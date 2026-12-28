@@ -149,18 +149,27 @@ def test_lock_oserror_paths(tmp_path, monkeypatch):
         held.release()
 
 
+def _frame_chain(*names: str) -> SimpleNamespace | None:
+    frame: SimpleNamespace | None = None
+    for name in reversed(names):
+        frame = SimpleNamespace(f_globals={"__name__": name}, f_back=frame)
+    return frame
+
+
 def test_declaring_module_skips_internal_frames(monkeypatch):
-    frames = [
-        SimpleNamespace(frame=SimpleNamespace(f_globals={"__name__": ""})),
-        SimpleNamespace(frame=SimpleNamespace(f_globals={"__name__": "stint.registry"})),
-        SimpleNamespace(frame=SimpleNamespace(f_globals={"__name__": "dataclasses"})),
-        SimpleNamespace(frame=SimpleNamespace(f_globals={"__name__": ""})),
-    ]
-    monkeypatch.setattr(sys.modules["stint.registry"].inspect, "stack", lambda: frames)
+    chain = _frame_chain("", "stint", "stint.registry", "dataclasses", "")
+    monkeypatch.setattr(sys.modules["stint.registry"].sys, "_getframe", lambda _depth=0: chain)
     assert _declaring_module() == ""
 
-    frames.append(SimpleNamespace(frame=SimpleNamespace(f_globals={"__name__": "user_schema"})))
+    chain = _frame_chain("", "stint", "stint.registry", "dataclasses", "", "user_schema")
+    monkeypatch.setattr(sys.modules["stint.registry"].sys, "_getframe", lambda _depth=0: chain)
     assert _declaring_module() == "user_schema"
+
+
+def test_declaring_module_returns_caller_module():
+    assert _declaring_module() == __name__
+    field = CustomField(alias="walk_cf", name="Walk", type=TextField)
+    assert field._declared_module == __name__
 
 
 def _empty(**kwargs):

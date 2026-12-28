@@ -8,6 +8,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Schema declarations record the declaring module by walking frames with `sys._getframe` instead of `inspect.stack()`. Importing a schema no longer builds a full stack listing for every registered object.
 - `stint check` reflects the tenant once per run and reuses that snapshot for every declared project.
 - Reflection fetches field contexts and options, screen tabs, project roles, permission bindings, and security-scheme members only for state ids and declared names. Catalog listings stay tenant-wide. `stint reflect` still dumps the whole tenant.
 - Project-role reflection gathers scoped `GET /project/{id}/role` and per-role actor reads with `return_exceptions=True`. A 404 on one project or one role no longer fails the whole reflect.
