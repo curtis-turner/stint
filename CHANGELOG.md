@@ -12,6 +12,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Workflow create and update now send the `properties` map OpenAPI requires on every status node, including an empty map when the schema declares none, and a unique transition `id` on every transition. Jira Cloud rejected company-managed workflow creates that omitted those fields.
 - Team-managed field enumeration no longer requires `fieldOptions.pageInfo` on field types that have no options. Atlassian-managed fields such as Agent Sessions return an empty `fieldOptions` object, and `stint apply` can reflect a new team-managed project that includes them.
 - Team-managed layout writes now send the operations and provider maps Jira Cloud requires when `stint apply` adds a newly created field. Empty maps were rejected with 400 Invalid request payload, so a new field never appeared on the work type.
 

@@ -27,7 +27,8 @@ from stint import (
 from stint.engine import Engine
 from tests.integration.capabilities import (
     CmpFeatures,
-    feature_ladder,
+    cli_error_excerpt,
+    next_features,
     note_limit,
     probe_cmp_features,
     probe_tmp_automation,
@@ -202,7 +203,20 @@ async def _apply_cmp_schema(
     start = await probe_cmp_features(engine)
     connection = cli_connection_args(credentials)
     last_error = "no company-managed schema applied"
-    for features in feature_ladder(start):
+    features = start
+    seen: set[tuple[bool, ...]] = set()
+    while True:
+        fingerprint = (
+            features.extra_fields,
+            features.workflow,
+            features.permissions,
+            features.security,
+            features.roles,
+            features.automation,
+        )
+        if fingerprint in seen:
+            break
+        seen.add(fingerprint)
         await asyncio.to_thread(wipe_run_files, schema, state, migrations)
         await asyncio.to_thread(migrations.mkdir, exist_ok=True)
         await asyncio.to_thread(write_cmp_schema, schema, ids, lead=credentials.email, features=features)
@@ -220,10 +234,14 @@ async def _apply_cmp_schema(
             check=False,
         )
         if autogen.returncode != 0:
-            last_error = autogen.stderr or autogen.stdout
-            note_limit(f"autogenerate failed for features {features.enabled()}: {last_error.strip()[:300]}")
+            last_error = cli_error_excerpt(autogen.stderr or autogen.stdout)
+            note_limit(f"autogenerate failed for features {features.enabled()}: {last_error}")
             await cleanup_project(engine, project_key=ids.key)
             await cleanup_cmp_objects(engine, ids, state_path=state)
+            nxt = next_features(features, last_error)
+            if nxt is None:
+                break
+            features = nxt
             continue
         upgrade = run_stint(
             [
@@ -240,10 +258,14 @@ async def _apply_cmp_schema(
             check=False,
         )
         if upgrade.returncode != 0:
-            last_error = upgrade.stderr or upgrade.stdout
-            note_limit(f"upgrade failed for features {features.enabled()}: {last_error.strip()[:300]}")
+            last_error = cli_error_excerpt(upgrade.stderr or upgrade.stdout)
+            note_limit(f"upgrade failed for features {features.enabled()}: {last_error}")
             await cleanup_project(engine, project_key=ids.key)
             await cleanup_cmp_objects(engine, ids, state_path=state)
+            nxt = next_features(features, last_error)
+            if nxt is None:
+                break
+            features = nxt
             continue
         if features != start:
             note_limit(f"company-managed live schema applied with features {features.enabled()}")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import UTC, date, datetime
 from pathlib import Path
 from types import ModuleType
@@ -32,6 +33,30 @@ def load_throwaway_schema(schema: Path) -> ModuleType:
     """Import a generated schema file into a fresh process registry."""
     registry.reset()
     return load_schema_module(str(schema))
+
+
+async def _await_async_keys(session: AsyncSession, stmt: Any, keys: set[str]) -> list[Any]:
+    """Retry select until Jira search indexes the new issues."""
+    rows: list[Any] = []
+    for _ in range(20):
+        rows = list(await session.scalars(stmt))
+        if keys <= {row.key for row in rows}:
+            return rows
+        await asyncio.sleep(1)
+    found = [getattr(row, "key", None) for row in rows]
+    raise AssertionError(f"select did not return {sorted(keys)}; got {found}")
+
+
+def _await_sync_keys(session: Session, stmt: Any, keys: set[str]) -> list[Any]:
+    """Retry a sync select until Jira search indexes the new issues."""
+    rows: list[Any] = []
+    for _ in range(20):
+        rows = list(session.scalars(stmt))
+        if keys <= {row.key for row in rows}:
+            return rows
+        time.sleep(1)
+    found = [getattr(row, "key", None) for row in rows]
+    raise AssertionError(f"select did not return {sorted(keys)}; got {found}")
 
 
 async def exercise_cmp_orm(
@@ -75,18 +100,22 @@ async def exercise_cmp_orm(
             raw = await session.get_raw(first.key)
             assert raw.get("key") == first.key
 
-            matched = await session.scalars(
-                select(model).where(model.c.summary == first.summary).order_by(model.c.created, "DESC").limit(5)
+            matched = await _await_async_keys(
+                session,
+                select(model).where(model.c.summary == first.summary).order_by(model.c.created, "DESC").limit(5),
+                {first.key},
             )
             assert any(row.key == first.key for row in matched)
 
-            combined = await session.scalars(
+            combined = await _await_async_keys(
+                session,
                 select(model).where(
                     or_(
                         model.c.summary == first.summary,
                         and_(model.c.summary == second.summary, not_(model.c.summary == "missing")),
                     )
-                )
+                ),
+                {first.key, second.key},
             )
             keys = {row.key for row in combined}
             assert first.key in keys
@@ -174,7 +203,11 @@ async def exercise_tmp_orm(
             fetched = await session.get(model, issue.key, fresh=True)
             assert fetched is not None
             assert fetched.summary == marker
-            rows = await session.scalars(select(model).where(model.c.summary == marker).limit(5))
+            rows = await _await_async_keys(
+                session,
+                select(model).where(model.c.summary == marker).limit(5),
+                {issue.key},
+            )
             assert any(row.key == issue.key for row in rows)
             fetched.note = f"{marker} updated"
             await session.commit()
@@ -250,7 +283,11 @@ def _sync_session_roundtrip(
             fetched = session.get(model, issue.key, fresh=True)
             assert fetched is not None
             assert fetched.summary == marker
-            rows = session.scalars(select(model).where(model.c.summary == marker).limit(5))
+            rows = _await_sync_keys(
+                session,
+                select(model).where(model.c.summary == marker).limit(5),
+                {issue.key},
+            )
             assert any(row.key == issue.key for row in rows)
             comment = session.add_comment(fetched, f"{marker} comment")
             session.delete_comment(fetched, comment.id)

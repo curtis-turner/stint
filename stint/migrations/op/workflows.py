@@ -131,13 +131,19 @@ def _workflow_payload_transitions(
     *,
     initial: str,
     op_name: str,
+    reserved_ids: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
     """Build the workflow's transitions array.
 
     Jira's INITIAL ``Create`` transition into ``initial`` is always sent
     explicitly (the API does not auto-add one — the official example sends
-    it). Declared transitions become DIRECTED (or GLOBAL when no source
-    statuses are declared) with their restrict rule, if any."""
+    it). Every transition needs a unique positive-integer ``id``; Jira
+    rejects a create or update that omits one. Declared transitions become
+    DIRECTED (or GLOBAL when no source statuses are declared) with their
+    restrict rule, if any. ``reserved_ids`` keeps declared ids from
+    colliding with preserved live transitions on update."""
+    used_ids = {str(item) for item in reserved_ids}
+    used_ids.add("1")
     payload_transitions: list[dict[str, Any]] = [
         {
             "id": "1",
@@ -162,6 +168,7 @@ def _workflow_payload_transitions(
                     f"which is not among the workflow's statuses"
                 )
         entry: dict[str, Any] = {
+            "id": _allocate_transition_id(used_ids),
             "name": str(t["name"]),
             "type": "GLOBAL" if not from_names else "DIRECTED",
             "toStatusReference": reference_by_name[to_name],
@@ -177,6 +184,22 @@ def _workflow_payload_transitions(
             entry["conditions"] = conditions
         payload_transitions.append(entry)
     return payload_transitions
+
+
+def _allocate_transition_id(used: set[str]) -> str:
+    """Next unused transition id. Official examples use 1, then 11, 21, …"""
+    candidate = 11
+    while str(candidate) in used:
+        candidate += 10
+    allocated = str(candidate)
+    used.add(allocated)
+    return allocated
+
+
+def _status_layout(status_reference: str, properties: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """One StatusLayoutUpdate. OpenAPI marks ``properties`` required; an
+    empty map is the declarative clear."""
+    return {"statusReference": status_reference, "properties": dict(properties or {})}
 
 
 async def _resolve_workflow_statuses(
@@ -378,13 +401,7 @@ async def create_workflow(
     workflow_payload = {
         "name": name,
         "description": description,
-        "statuses": [
-            {
-                "statusReference": status_ids[str(s["name"])],
-                **({"properties": _status_node_properties(s)} if s.get("properties") else {}),
-            }
-            for s in statuses
-        ],
+        "statuses": [_status_layout(status_ids[str(s["name"])], _status_node_properties(s)) for s in statuses],
         "transitions": _workflow_payload_transitions(
             transitions, status_ids, resolved_restrict, initial=initial, op_name="create_workflow"
         ),
@@ -461,6 +478,7 @@ async def update_workflow(
         raise MigrationError(f"update_workflow: Jira returned no document version for workflow {name!r}.")
     statuses = list(statuses)
     transitions = list(transitions)
+    preserve_transitions = list(preserve_transitions)
     resolved_restrict: dict[str, dict[str, Any] | None] = {}
     for t in transitions:
         resolved_restrict[str(t["name"])] = await _resolve_restrict_parameters(
@@ -501,25 +519,23 @@ async def update_workflow(
             }
         )
         status_ids[preserved_name] = preserved_reference
-        preserve_nodes.append(
-            {
-                "statusReference": preserved_reference,
-                **({"properties": dict(preserved_properties)} if preserved_properties else {}),
-            }
-        )
+        preserve_nodes.append(_status_layout(preserved_reference, preserved_properties))
     workflow_payload = {
         "id": mapping.id,
         "version": {"id": live.version_id, "versionNumber": live.version_number},
-        "statuses": [
-            {
-                "statusReference": status_ids[str(s["name"])],
-                **({"properties": _status_node_properties(s)} if s.get("properties") else {}),
-            }
-            for s in statuses
-        ]
+        "statuses": [_status_layout(status_ids[str(s["name"])], _status_node_properties(s)) for s in statuses]
         + preserve_nodes,
         "transitions": _workflow_payload_transitions(
-            transitions, status_ids, resolved_restrict, initial=initial, op_name="update_workflow"
+            transitions,
+            status_ids,
+            resolved_restrict,
+            initial=initial,
+            op_name="update_workflow",
+            reserved_ids=[
+                str(item["id"])
+                for item in preserve_transitions
+                if isinstance(item, Mapping) and item.get("id") is not None
+            ],
         ),
     }
     for preserved in preserve_transitions:
@@ -840,6 +856,7 @@ async def set_project_workflow_scheme(
 
 
 __all__ = [
+    "_allocate_transition_id",
     "_category_to_jira",
     "_mapping_from_response",
     "_record_workflow_mapping",
@@ -849,6 +866,7 @@ __all__ = [
     "_resolve_workflow_statuses",
     "_restrict_conditions",
     "_scheme_aliases_from_live",
+    "_status_layout",
     "_status_node_properties",
     "_status_reference",
     "_workflow_payload_transitions",

@@ -654,7 +654,7 @@ from stint import (
 create_screen = Screen(
     alias="it_create",
     name={ids.create_screen!r},
-    fields=["Summary", "Description", "Reporter", {screen_fields["create"]}],
+    fields=["Summary", "Description", "Reporter", "Assignee", {screen_fields["create"]}],
 )
 edit_screen = Screen(
     alias="it_edit",
@@ -676,7 +676,7 @@ screen_scheme = ScreenScheme(
 field_config = FieldConfiguration(
     alias="it_fields",
     name={ids.field_config!r},
-    required=["Summary"],
+    required=["Summary", "Reporter", "Issue Type"],
 )
 
 

@@ -92,6 +92,8 @@ def test_throwaway_schema_files_use_unique_names(tmp_path: Path) -> None:
     assert "bot@example.com" in cmp_text
     assert "ScreenScheme" in cmp_text
     assert "FieldConfiguration" in cmp_text
+    assert '"Assignee"' in cmp_text
+    assert 'required=["Summary", "Reporter", "Issue Type"]' in cmp_text
     assert "SelectField" in cmp_text
     assert "CascadingSelectField" in cmp_text
     assert "PermissionScheme" in cmp_text

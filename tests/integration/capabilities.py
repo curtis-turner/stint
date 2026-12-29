@@ -36,11 +36,53 @@ class CmpFeatures:
 
 DROP_ORDER = ("security", "automation", "roles", "workflow", "permissions", "extra_fields")
 
+_SURFACE_MARKERS = (
+    ("issuesecurity", "security"),
+    ("securityscheme", "security"),
+    ("automation", "automation"),
+    ("/rest/api/3/role", "roles"),
+    ("workflows/create", "workflow"),
+    ("workflowscheme", "workflow"),
+    ("permissionscheme", "permissions"),
+    ("customfield", "extra_fields"),
+)
+
 
 def note_limit(message: str) -> None:
     """Record a tenant or plan limit without failing the live suite."""
     warnings.warn(f"LIVE LIMIT: {message}", stacklevel=2)
     print(f"LIVE LIMIT: {message}", flush=True)
+
+
+def cli_error_excerpt(text: str, *, limit: int = 1200) -> str:
+    """Keep Jira ERROR lines so a LIVE LIMIT is not just a leading warning."""
+    lines = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("ERROR:") or line.lower().startswith("error:"):
+            lines.append(line)
+    excerpt = " | ".join(lines) if lines else text.strip()
+    return excerpt[:limit]
+
+
+def surface_from_error(error: str, features: CmpFeatures) -> str | None:
+    """Name the optional surface a CLI/Jira error is about, if it is still on."""
+    lowered = error.lower()
+    for marker, name in _SURFACE_MARKERS:
+        if marker in lowered and getattr(features, name):
+            return name
+    return None
+
+
+def next_features(features: CmpFeatures, error: str) -> CmpFeatures | None:
+    """Drop the surface the error names, otherwise the next remaining one."""
+    named = surface_from_error(error, features)
+    if named is not None:
+        return features.drop(named)
+    enabled = features.enabled()
+    if not enabled:
+        return None
+    return features.drop(enabled[0])
 
 
 def feature_ladder(start: CmpFeatures) -> list[CmpFeatures]:
