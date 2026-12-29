@@ -1,5 +1,7 @@
 """Offline checks for the live Jira integration credential gate."""
 
+from pathlib import Path
+
 import pytest
 
 from tests.integration.create_fields import default_create_value
@@ -8,10 +10,16 @@ from tests.integration.credentials import (
     load_credentials,
     missing_required_env,
 )
+from tests.integration.throwaway import (
+    new_throwaway,
+    project_key_for,
+    write_cmp_schema,
+    write_tmp_schema,
+)
 
 
 def test_credentials_are_absent_when_required_variables_are_unset(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("STINT_JIRA_URL", "STINT_JIRA_EMAIL", "STINT_JIRA_TOKEN", "STINT_JIRA_PROJECT"):
+    for name in ("STINT_JIRA_URL", "STINT_JIRA_EMAIL", "STINT_JIRA_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     assert credentials_configured() is False
     assert missing_required_env() == ("STINT_JIRA_URL", "STINT_JIRA_EMAIL", "STINT_JIRA_TOKEN")
@@ -31,14 +39,14 @@ def test_load_credentials_strips_values_and_hides_the_token(monkeypatch: pytest.
     monkeypatch.setenv("STINT_JIRA_URL", " https://example.atlassian.net/ ")
     monkeypatch.setenv("STINT_JIRA_EMAIL", " bot@example.com ")
     monkeypatch.setenv("STINT_JIRA_TOKEN", " secret-token ")
-    monkeypatch.setenv("STINT_JIRA_PROJECT", " plat ")
     creds = load_credentials()
     assert creds.url == "https://example.atlassian.net"
     assert creds.email == "bot@example.com"
     assert creds.token == "secret-token"
-    assert creds.project == "plat"
     assert creds.engine_url == "jira_cloud+https://example.atlassian.net"
+    assert creds.tmp_engine_url == "jira_cloud_tmp+https://example.atlassian.net"
     assert "secret-token" not in repr(creds)
+    assert not hasattr(creds, "project")
 
 
 def test_default_create_value_prefers_allowed_option_ids() -> None:
@@ -55,7 +63,37 @@ def test_engine_url_keeps_an_existing_dialect_prefix(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("STINT_JIRA_URL", "jira_cloud+https://example.atlassian.net")
     monkeypatch.setenv("STINT_JIRA_EMAIL", "bot@example.com")
     monkeypatch.setenv("STINT_JIRA_TOKEN", "secret-token")
-    monkeypatch.delenv("STINT_JIRA_PROJECT", raising=False)
     creds = load_credentials()
+    assert creds.url == "https://example.atlassian.net"
     assert creds.engine_url == "jira_cloud+https://example.atlassian.net"
-    assert creds.project is None
+    assert creds.tmp_engine_url == "jira_cloud_tmp+https://example.atlassian.net"
+
+
+def test_project_key_is_a_jira_cloud_key() -> None:
+    key = project_key_for("ab12cd34ef")
+    assert key == "SAB12CD34E"
+    assert key[0].isalpha()
+    assert key.isalnum()
+    assert len(key) <= 10
+
+
+def test_throwaway_schema_files_use_unique_names(tmp_path: Path) -> None:
+    cmp_ids = new_throwaway(style="company-managed")
+    tmp_ids = new_throwaway(style="team-managed")
+    cmp_schema = tmp_path / "cmp.py"
+    tmp_schema = tmp_path / "tmp.py"
+    write_cmp_schema(cmp_schema, cmp_ids, lead="bot@example.com")
+    write_tmp_schema(tmp_schema, tmp_ids)
+    cmp_text = cmp_schema.read_text()
+    tmp_text = tmp_schema.read_text()
+    assert cmp_ids.key in cmp_text
+    assert cmp_ids.field_name in cmp_text
+    assert "company-managed" in cmp_text
+    assert "bot@example.com" in cmp_text
+    assert "ScreenScheme" in cmp_text
+    assert "FieldConfiguration" in cmp_text
+    assert tmp_ids.key in tmp_text
+    assert tmp_ids.field_name in tmp_text
+    assert "team-managed" in tmp_text
+    assert "'Task'" in tmp_text
+    assert cmp_ids.key != tmp_ids.key

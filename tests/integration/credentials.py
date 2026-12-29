@@ -1,8 +1,9 @@
 """Live Jira credentials for the integration suite.
 
 Reads ``STINT_JIRA_URL``, ``STINT_JIRA_EMAIL``, and ``STINT_JIRA_TOKEN``.
-``STINT_JIRA_PROJECT`` is optional and gates the issue write round-trip.
-Secret values are never included in skip reasons or assertion messages.
+The suite creates its own throwaway projects and issues; no project key
+is read from the environment. Secret values are never included in skip
+reasons or assertion messages.
 """
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ import os
 from dataclasses import dataclass, field
 
 REQUIRED_ENV = ("STINT_JIRA_URL", "STINT_JIRA_EMAIL", "STINT_JIRA_TOKEN")
-PROJECT_ENV = "STINT_JIRA_PROJECT"
 
 
 @dataclass(frozen=True)
@@ -21,7 +21,6 @@ class JiraCredentials:
     url: str
     email: str
     token: str = field(repr=False)
-    project: str | None = None
 
     @property
     def engine_url(self) -> str:
@@ -29,6 +28,12 @@ class JiraCredentials:
         if self.url.startswith("jira_cloud+"):
             return self.url
         return f"jira_cloud+{self.url}"
+
+    @property
+    def tmp_engine_url(self) -> str:
+        """``create_tmp_engine`` URL with the team-managed dialect prefix."""
+        base = self.url.removeprefix("jira_cloud+")
+        return f"jira_cloud_tmp+{base}"
 
 
 def _clean(value: str | None) -> str:
@@ -55,10 +60,10 @@ def load_credentials() -> JiraCredentials:
     if missing:
         raise RuntimeError("missing Jira integration credentials: " + ", ".join(missing))
     url = _clean(os.environ.get("STINT_JIRA_URL")).rstrip("/")
-    project = _clean(os.environ.get(PROJECT_ENV)) or None
+    if url.startswith("jira_cloud+"):
+        url = url.removeprefix("jira_cloud+")
     return JiraCredentials(
-        url=url,
+        url=url.rstrip("/"),
         email=_clean(os.environ.get("STINT_JIRA_EMAIL")),
         token=_clean(os.environ.get("STINT_JIRA_TOKEN")),
-        project=project,
     )

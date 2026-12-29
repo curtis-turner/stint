@@ -1,43 +1,36 @@
 """Live Jira Cloud checks against the configured service account.
 
-These tests talk to a real tenant. They stay read-only unless
-``STINT_JIRA_PROJECT`` names a project the account can create, edit, and
-delete issues in. They never enable or execute automation rules.
+These tests talk to a real tenant. They create throwaway company-managed
+and team-managed projects, exercise schema and issues, and delete every
+object they created, including after a failure. They never enable or
+execute automation rules.
 """
 
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from pathlib import Path
 
 import pytest
 
-from stint import APITokenAuth, AuthenticationError, NotFoundError, create_engine
+from stint import APITokenAuth, AuthenticationError, NotFoundError, PermissionError, create_engine, create_tmp_engine
 from stint.engine import Engine
 from tests.integration.create_fields import required_create_fields
 from tests.integration.credentials import JiraCredentials
+from tests.integration.throwaway import (
+    TMP_TEMPLATE,
+    cleanup_cmp_objects,
+    cleanup_project,
+    cli_connection_args,
+    new_throwaway,
+    pick_issue_type,
+    resolve_lead_account_id,
+    run_stint,
+    write_cmp_schema,
+    write_tmp_schema,
+)
 
 pytestmark = pytest.mark.integration
-
-_PREFERRED_ISSUE_TYPES = ("Task", "Bug", "Story", "Ticket")
-
-
-def _issue_types(project: dict[str, Any]) -> list[dict[str, Any]]:
-    raw = project.get("issueTypes")
-    if not isinstance(raw, list):
-        return []
-    return [entry for entry in raw if isinstance(entry, dict)]
-
-
-def _pick_issue_type(project: dict[str, Any]) -> dict[str, Any]:
-    candidates = [entry for entry in _issue_types(project) if not entry.get("subtask")]
-    by_name = {str(entry.get("name")): entry for entry in candidates if entry.get("name")}
-    for name in _PREFERRED_ISSUE_TYPES:
-        if name in by_name:
-            return by_name[name]
-    if not candidates:
-        pytest.skip("project has no standard issue type the integration test can create")
-    return candidates[0]
 
 
 async def test_detect_reports_jira_cloud(engine: Engine) -> None:
@@ -65,56 +58,55 @@ async def test_rejected_token_raises_authentication_error(jira_credentials: Jira
             await engine.client.get_json("/rest/api/3/myself")
 
 
-async def test_project_search_returns_a_page(engine: Engine, jira_credentials: JiraCredentials) -> None:
+async def test_project_search_returns_a_page(engine: Engine) -> None:
     payload = await engine.client.get_json("/rest/api/3/project/search", params={"maxResults": 50})
     assert isinstance(payload, dict)
     values = payload.get("values")
     assert isinstance(values, list)
-    if jira_credentials.project:
-        keys = {entry.get("key") for entry in values if isinstance(entry, dict)}
-        if jira_credentials.project not in keys:
-            project = await engine.dialect.get_project(jira_credentials.project)
-            assert project.get("key") == jira_credentials.project
 
 
-async def test_jql_search_returns_an_issues_list(engine: Engine, jira_credentials: JiraCredentials) -> None:
-    jql = (
-        f"project = {jira_credentials.project} ORDER BY created DESC"
-        if jira_credentials.project
-        else "created >= -30d ORDER BY created DESC"
-    )
-    issues = [issue async for issue in engine.dialect.search(jql=jql, fields=["summary"], page_size=1)]
+async def test_jql_search_returns_an_issues_list(engine: Engine) -> None:
+    issues = [
+        issue
+        async for issue in engine.dialect.search(
+            jql="created >= -30d ORDER BY created DESC", fields=["summary"], page_size=1
+        )
+    ]
     assert isinstance(issues, list)
     if issues:
         assert issues[0].get("key")
 
 
-async def test_get_project_when_project_key_is_set(engine: Engine, jira_credentials: JiraCredentials) -> None:
-    if not jira_credentials.project:
-        pytest.skip("STINT_JIRA_PROJECT is not set")
-    project = await engine.dialect.get_project(jira_credentials.project)
-    assert project.get("key") == jira_credentials.project
-    assert project.get("id")
+async def _exercise_issue(
+    engine: Engine,
+    project_key: str,
+    *,
+    preferred_type: str | None = None,
+    require_delete: bool = True,
+) -> str | None:
+    """Create, read, update, and delete one throwaway issue.
 
-
-async def test_issue_create_read_update_delete(engine: Engine, jira_credentials: JiraCredentials) -> None:
-    if not jira_credentials.project:
-        pytest.skip("STINT_JIRA_PROJECT is not set")
-
-    project = await engine.dialect.get_project(jira_credentials.project)
-    issue_type = _pick_issue_type(project)
+    Returns the issue key when Jira refused the delete and the caller must
+    remove the issue by deleting the project. Company-managed projects on
+    this tenant grant ``DELETE_ISSUES`` only through the Administrators
+    role, REST project create leaves that role empty, and the site cannot
+    add role actors.
+    """
+    project = await engine.dialect.get_project(project_key)
+    issue_type = pick_issue_type(project, preferred_name=preferred_type)
     type_id = issue_type.get("id")
     assert type_id, "chosen issue type has no id"
 
     marker = uuid.uuid4().hex[:12]
     summary = f"stint integration {marker}"
-    extra = await required_create_fields(engine, jira_credentials.project, str(type_id))
+    extra = await required_create_fields(engine, project_key, str(type_id))
     created_key: str | None = None
+    deleted = False
     try:
         created = await engine.dialect.create_issue(
             {
                 "fields": {
-                    "project": {"key": jira_credentials.project},
+                    "project": {"key": project_key},
                     "issuetype": {"id": str(type_id)},
                     "summary": summary,
                     **extra,
@@ -135,10 +127,150 @@ async def test_issue_create_read_update_delete(engine: Engine, jira_credentials:
         reread_fields = reread.get("fields")
         assert isinstance(reread_fields, dict)
         assert reread_fields.get("summary") == updated
-    finally:
-        if created_key:
+        try:
             await engine.dialect.delete_issue(created_key)
+            deleted = True
+        except NotFoundError:
+            deleted = True
+        except PermissionError:
+            if require_delete:
+                raise
+    finally:
+        if created_key and not deleted:
+            try:
+                await engine.dialect.delete_issue(created_key)
+                deleted = True
+            except (NotFoundError, PermissionError):
+                pass
 
-    if created_key:
+    if created_key and deleted:
         with pytest.raises(NotFoundError):
             await engine.dialect.get_issue(created_key, fields=["summary"])
+        return None
+    return created_key
+
+
+async def test_company_managed_project_end_to_end(
+    engine: Engine, jira_credentials: JiraCredentials, tmp_path: Path
+) -> None:
+    ids = new_throwaway(style="company-managed")
+    schema = tmp_path / "cmp_schema.py"
+    migrations = tmp_path / "migrations"
+    state = tmp_path / "state.yaml"
+    migrations.mkdir()
+    write_cmp_schema(schema, ids, lead=jira_credentials.email)
+    connection = cli_connection_args(jira_credentials)
+    project_id: str | None = None
+    leftover_issue: str | None = None
+    try:
+        run_stint(
+            [
+                "revision",
+                "--autogenerate",
+                "--schema",
+                str(schema),
+                "--env",
+                "integration",
+                "--state",
+                str(state),
+                "--migrations-dir",
+                str(migrations),
+                "-m",
+                f"create throwaway {ids.key}",
+                *connection,
+            ],
+            credentials=jira_credentials,
+        )
+        run_stint(
+            [
+                "upgrade",
+                "--env",
+                "integration",
+                "--state",
+                str(state),
+                "--migrations-dir",
+                str(migrations),
+                *connection,
+            ],
+            credentials=jira_credentials,
+        )
+
+        project = await engine.dialect.get_project(ids.key)
+        assert project.get("key") == ids.key
+        project_id = str(project.get("id") or "")
+        assert project_id
+        assert project.get("simplified") is not True
+        assert await engine.dialect.find_named_id("custom_field", ids.field_name)
+        assert await engine.dialect.find_issuetype_id_by_name(ids.issue_type_name)
+
+        leftover_issue = await _exercise_issue(
+            engine, ids.key, preferred_type=ids.issue_type_name, require_delete=False
+        )
+    finally:
+        await cleanup_project(engine, project_key=ids.key, project_id=project_id)
+        await cleanup_cmp_objects(engine, ids, state_path=state)
+
+    with pytest.raises(NotFoundError):
+        await engine.dialect.get_project(ids.key)
+    if leftover_issue:
+        with pytest.raises(NotFoundError):
+            await engine.dialect.get_issue(leftover_issue, fields=["summary"])
+    assert await engine.dialect.find_named_id("custom_field", ids.field_name) is None
+
+
+async def test_team_managed_project_end_to_end(
+    engine: Engine, jira_credentials: JiraCredentials, tmp_path: Path
+) -> None:
+    ids = new_throwaway(style="team-managed")
+    schema = tmp_path / "tmp_schema.py"
+    state = tmp_path / "state.yaml"
+    write_tmp_schema(schema, ids)
+    project_id: str | None = None
+    try:
+        lead = await resolve_lead_account_id(engine)
+        project_id = await engine.dialect.create_project(
+            key=ids.key,
+            name=ids.project_name,
+            project_type_key="software",
+            lead=lead,
+            description="stint integration throwaway team-managed project",
+            project_template_key=TMP_TEMPLATE,
+        )
+        project = await engine.dialect.get_project(ids.key)
+        assert project.get("key") == ids.key
+        assert project.get("simplified") is True
+
+        run_stint(
+            [
+                "apply",
+                "--schema",
+                str(schema),
+                "--project-key",
+                ids.key,
+                "--env",
+                "integration",
+                "--state",
+                str(state),
+                "--auto-approve",
+                *cli_connection_args(jira_credentials, tmp=True),
+            ],
+            credentials=jira_credentials,
+        )
+
+        tmp_engine = create_tmp_engine(
+            jira_credentials.tmp_engine_url,
+            auth=APITokenAuth(email=jira_credentials.email, token=jira_credentials.token),
+        )
+        async with tmp_engine:
+            snapshot = await tmp_engine.reflect(project_key=ids.key)
+        field_names = {field.name for field in snapshot.snapshot.custom_fields.values()}
+        type_names = {issue_type.name for issue_type in snapshot.snapshot.issuetypes.values()}
+        assert ids.field_name in field_names
+        assert ids.issue_type_name in type_names
+
+        await _exercise_issue(engine, ids.key, preferred_type=ids.issue_type_name)
+    finally:
+        await cleanup_project(engine, project_key=ids.key, project_id=project_id)
+
+    with pytest.raises(NotFoundError):
+        await engine.dialect.get_project(ids.key)
