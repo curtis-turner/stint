@@ -853,7 +853,11 @@ async def test_create_workflow_builds_payload_and_records_state():
     references = {s["name"]: s["statusReference"] for s in payload["statuses"]}
     (create_transition,) = [t for t in wf["transitions"] if t["type"] == "INITIAL"]
     assert create_transition["name"] == "Create"
+    assert create_transition["id"] == "1"
     assert create_transition["toStatusReference"] == references["Open"]
+    assert all(isinstance(t.get("id"), str) and t["id"] for t in wf["transitions"])
+    assert len({t["id"] for t in wf["transitions"]}) == len(wf["transitions"])
+    assert all(node.get("properties") == {} or node.get("properties") for node in wf["statuses"])
     (close,) = [t for t in wf["transitions"] if t["name"] == "Close"]
     assert close["type"] == "DIRECTED"
     assert close["links"] == [{"fromStatusReference": references["In Progress"]}]
@@ -908,7 +912,7 @@ async def test_create_workflow_sends_status_properties():
     (open_node,) = [s for s in wf["statuses"] if s["statusReference"] == _status_reference_for("Open")]
     assert open_node["properties"] == {"jira.issue.editable": "false"}
     (progress_node,) = [s for s in wf["statuses"] if s["statusReference"] == _status_reference_for("In Progress")]
-    assert "properties" not in progress_node
+    assert progress_node["properties"] == {}
 
 
 @pytest.mark.asyncio
@@ -1001,16 +1005,18 @@ async def test_update_workflow_declared_properties_and_preserved_ride_along():
     # numeric ids ride the top-level status definitions' `id` fields).
     open_ref, archived_ref = _status_reference_for("Open"), _status_reference_for("Archived")
     # Declared Open carries its declared properties; the preserved node
-    # keeps its live properties; every other declared node sends no
-    # properties key (declarative removal), and the top-level status
-    # definitions never carry any.
+    # keeps its live properties; every other declared node sends an empty
+    # properties map (declarative removal). StatusLayoutUpdate requires
+    # the key. Top-level status definitions never carry properties.
     assert nodes[open_ref]["properties"] == {"jira.issue.editable": "false"}
     assert nodes[archived_ref]["properties"] == {"jira.issue.editable": "false"}
     for ref, node in nodes.items():
         if ref in (open_ref, archived_ref):
             continue
-        assert "properties" not in node, (ref, node)
+        assert node["properties"] == {}, (ref, node)
     assert all("properties" not in s for s in payload["statuses"])
+    assert all(isinstance(t.get("id"), str) and t["id"] for t in wf["transitions"])
+    assert len({t["id"] for t in wf["transitions"]}) == len(wf["transitions"])
 
 
 @pytest.mark.asyncio

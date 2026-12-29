@@ -108,6 +108,18 @@ async def test_workflow_payload_helpers_error_and_preserve_paths():
     assert payload[1]["type"] == "GLOBAL"
     assert payload[1]["links"] == []
     assert payload[1]["description"] == "global"
+    assert payload[0]["id"] == "1"
+    assert payload[1]["id"] == "11"
+    assert payload[2]["id"] == "21"
+    collided = op_mod._workflow_payload_transitions(
+        [{"name": "Close", "to": "Done", "from_": ["Open"]}],
+        refs,
+        {},
+        initial="Open",
+        op_name="update_workflow",
+        reserved_ids=["11"],
+    )
+    assert collided[1]["id"] == "21"
     assert "conditions" in payload[2]
     assert op_mod._category_to_jira("custom-cat") == "custom-cat"
     assert op_mod._restrict_conditions(None) is None

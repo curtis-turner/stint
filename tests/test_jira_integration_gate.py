@@ -1,15 +1,18 @@
 """Offline checks for the live Jira integration credential gate."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from stint.exceptions import PartialCommitError, PermissionError
 from tests.integration.create_fields import default_create_value
 from tests.integration.credentials import (
     credentials_configured,
     load_credentials,
     missing_required_env,
 )
+from tests.integration.orm import is_delete_permission_failure
 from tests.integration.throwaway import (
     new_throwaway,
     project_key_for,
@@ -69,6 +72,16 @@ def test_engine_url_keeps_an_existing_dialect_prefix(monkeypatch: pytest.MonkeyP
     assert creds.tmp_engine_url == "jira_cloud_tmp+https://example.atlassian.net"
 
 
+def test_orm_delete_permission_failure_accepts_partial_commit() -> None:
+    denied = PermissionError("You do not have permission to delete issues in this project.")
+    partial = PartialCommitError([SimpleNamespace(success=False, operation="delete", error=denied, instance=object())])
+    mixed = PartialCommitError([SimpleNamespace(success=False, operation="update", error=denied, instance=object())])
+    assert is_delete_permission_failure(denied)
+    assert is_delete_permission_failure(partial)
+    assert not is_delete_permission_failure(mixed)
+    assert not is_delete_permission_failure(RuntimeError("boom"))
+
+
 def test_project_key_is_a_jira_cloud_key() -> None:
     key = project_key_for("ab12cd34ef")
     assert key == "SAB12CD34E"
@@ -92,8 +105,19 @@ def test_throwaway_schema_files_use_unique_names(tmp_path: Path) -> None:
     assert "bot@example.com" in cmp_text
     assert "ScreenScheme" in cmp_text
     assert "FieldConfiguration" in cmp_text
+    assert '"Assignee"' in cmp_text
+    assert 'required=["Summary", "Reporter", "Issue Type"]' in cmp_text
+    assert "SelectField" in cmp_text
+    assert "CascadingSelectField" in cmp_text
+    assert "PermissionScheme" in cmp_text
+    assert "SecurityScheme" in cmp_text
+    assert "WorkflowScheme" in cmp_text
+    assert "ControlFieldGuard" in cmp_text
+    assert "enabled=False" in cmp_text
+    assert "Role" in cmp_text
     assert tmp_ids.key in tmp_text
     assert tmp_ids.field_name in tmp_text
     assert "team-managed" in tmp_text
     assert "'Task'" in tmp_text
+    assert "SelectField" in tmp_text
     assert cmp_ids.key != tmp_ids.key

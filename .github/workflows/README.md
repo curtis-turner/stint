@@ -40,12 +40,19 @@ Actions**). Do not commit them.
 
 The live tests authenticate, read `/myself` and `/serverInfo`, search
 projects, run a bounded JQL query, and reject a bad token. They then
-create a throwaway company-managed project, apply a representative
-schema with `stint revision --autogenerate` and `stint upgrade`,
-create/read/update/delete an issue, and delete the project and the
-tenant objects that schema created. They do the same for a throwaway
+create a throwaway company-managed project and apply a schema covering
+the field types and schema objects the tenant allows, including
+options, workflows, permissions, security, roles, and a disabled
+automation guard when the plan supports them. After upgrade they run
+`validate`, `doctor`, `check`, `stamp`, `reflect`, `current`,
+`history`, and `downgrade`, call `Engine.check`, `Engine.reflect`, and
+`Engine.audit_control_fields`, and exercise ORM sessions: `select`,
+writes, transitions, comments, attachments, links, changelog, and
+bulk create. They do the same data-plane checks on a throwaway
 team-managed project with `stint apply`. Cleanup runs even when a step
-fails. They never enable or execute automation rules.
+fails. They never enable or execute automation rules. If the tenant
+or plan cannot support a surface, the suite records that limit and
+covers what it can.
 
 Locally:
 

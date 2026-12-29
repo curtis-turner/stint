@@ -309,6 +309,7 @@ async def test_workflow_and_screen_reflect_error_shapes(monkeypatch: pytest.Monk
         statuses, workflows = await dialect._reflect_workflows()
         assert "WF" in workflows
         assert list(statuses) == ["Todo"]
+        assert respx.calls.last.request.url.params["expand"] == "values.transitions"
 
         monkeypatch.setattr(common, "_MAX_PAGES", 1)
         respx.get(f"{ROOT}/workflows/search").mock(

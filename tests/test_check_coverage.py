@@ -1328,6 +1328,8 @@ async def test_check_reports_transition_target_and_source_drift():
         report,
     )
     assert not any("goes to" in e or "starts from" in e or "name is" in e for e in report.errors)
+    assert not any("allow-lockout" in e for e in report.errors)
+    assert any("Create" in w and "not declared" in w for w in report.warnings)
 
     _open_s, _status_wf, status_scheme = _wf_objects()
 
