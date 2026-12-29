@@ -241,10 +241,10 @@ async def tmp_set_layout(
 
     3. **Minimal synthesis** -- always-available fallback. We know the
        field id, name, and type from ``desired_all.fields`` (or the
-       derived state). Synthesizing an item with just those plus
-       ``custom=True``, ``section="primary"``, a fresh UUID, and empty
-       operations/provider is enough for ``write_layout`` to round-trip
-       successfully; Jira fills in the rest on the response.
+       derived state). Synthesizing an item with those plus
+       ``custom=True``, ``section="primary"``, a fresh UUID, and the
+       operations/provider maps Jira Cloud requires on a layout PUT.
+       Empty maps are rejected with 400 Invalid request payload.
 
     ``snapshot`` and ``desired_all`` are optional; when omitted, step 1
     uses only ``current.items`` (so a unit test that builds a ``TmpLayout``
@@ -361,8 +361,8 @@ async def _find_template_remote(
         if isinstance(result, StintError):
             # L25: re-raise anything we didn't specifically decide to skip —
             # a dead token, 5xx, or rate limit previously degraded the whole
-            # run to a synthesized template item (empty operations/provider,
-            # made-up externalUuid) while error after error accumulated.
+            # run to a synthesized template item (made-up externalUuid)
+            # while error after error accumulated.
             raise TmpApiError(
                 f"reading layout of sibling work type {other_alias!r} while hunting "
                 f"for a template item failed: {result}"
@@ -373,6 +373,25 @@ async def _find_template_remote(
             if item.field_id == field_id:
                 return item
     return None
+
+
+# Live Jira Cloud rejects a layout PUT whose new custom item carries empty
+# operations/provider maps (400 Invalid request payload). These are the maps
+# a project-scoped custom field carries after Jira rehydrates the write.
+# Copying a sibling item's maps also works, but a brand-new work type has no
+# sibling item to copy from.
+_SYNTHESIZED_OPERATIONS: dict[str, object] = {
+    "canAssociateInSettings": True,
+    "canModifyDefaultValue": True,
+    "canModifyOptions": True,
+    "canModifyPropertyConfiguration": True,
+    "canModifyRequired": True,
+    "categoriesWhitelist": [],
+    "deletable": True,
+    "editable": True,
+    "removable": True,
+}
+_SYNTHESIZED_PROVIDER: dict[str, str] = {"key": "jira-platform", "name": "Jira"}
 
 
 def _synthesize_template_item(
@@ -386,8 +405,8 @@ def _synthesize_template_item(
     Used as the always-available fallback in ``tmp_set_layout``. Wire
     shape matches what a freshly-created field's Jira-side layout entry
     carries: ``custom=True``, ``global_=False``, ``section="primary"``,
-    ``required=False``, a fresh ``externalUuid``, empty
-    operations/provider maps. Jira accepts this on PUT and rehydrates the
+    ``required=False``, a fresh ``externalUuid``, and the operations and
+    provider maps Jira Cloud requires on PUT. Jira rehydrates the
     response with the canonical item shape.
     """
     name = desired_field.name if desired_field is not None else alias
@@ -405,8 +424,8 @@ def _synthesize_template_item(
         position=position,
         external_uuid=str(uuid.uuid4()),
         description=description,
-        operations={},
-        provider={},
+        operations=dict(_SYNTHESIZED_OPERATIONS),
+        provider=dict(_SYNTHESIZED_PROVIDER),
     )
 
 

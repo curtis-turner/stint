@@ -8,7 +8,12 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Live Jira Cloud integration tests run in CI when `STINT_JIRA_URL`, `STINT_JIRA_EMAIL`, and `STINT_JIRA_TOKEN` are set. A credentials job maps those secrets into env because GitHub does not allow `secrets` in a job-level `if`. The live job skips when the secrets are absent, including on fork pull requests. `STINT_JIRA_PROJECT` is optional and enables an issue create/read/update/delete round-trip. The unit suite stays offline.
+- Live Jira Cloud integration tests run in CI when `STINT_JIRA_URL`, `STINT_JIRA_EMAIL`, and `STINT_JIRA_TOKEN` are set. A credentials job maps those secrets into env because GitHub does not allow `secrets` in a job-level `if`. The live job skips when the secrets are absent, including on fork pull requests. The suite creates its own throwaway company-managed and team-managed projects, applies a representative schema, creates/reads/updates/deletes an issue, and deletes every object it created. The unit suite stays offline.
+
+### Fixed
+
+- Team-managed field enumeration no longer requires `fieldOptions.pageInfo` on field types that have no options. Atlassian-managed fields such as Agent Sessions return an empty `fieldOptions` object, and `stint apply` can reflect a new team-managed project that includes them.
+- Team-managed layout writes now send the operations and provider maps Jira Cloud requires when `stint apply` adds a newly created field. Empty maps were rejected with 400 Invalid request payload, so a new field never appeared on the work type.
 
 ## [0.41.1] - 2026-12-28
 

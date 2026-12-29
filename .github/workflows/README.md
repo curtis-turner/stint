@@ -37,12 +37,15 @@ Actions**). Do not commit them.
 | `STINT_JIRA_URL` | yes | Cloud site URL, e.g. `https://example.atlassian.net` |
 | `STINT_JIRA_EMAIL` | yes | Service-account email |
 | `STINT_JIRA_TOKEN` | yes | Service-account API token |
-| `STINT_JIRA_PROJECT` | no | Project key for the issue create/read/update/delete round-trip |
 
 The live tests authenticate, read `/myself` and `/serverInfo`, search
-projects, run a bounded JQL query, and reject a bad token. They never
-enable or execute automation rules. When `STINT_JIRA_PROJECT` is set,
-they also create, read, update, and delete one throwaway issue.
+projects, run a bounded JQL query, and reject a bad token. They then
+create a throwaway company-managed project, apply a representative
+schema with `stint revision --autogenerate` and `stint upgrade`,
+create/read/update/delete an issue, and delete the project and the
+tenant objects that schema created. They do the same for a throwaway
+team-managed project with `stint apply`. Cleanup runs even when a step
+fails. They never enable or execute automation rules.
 
 Locally:
 
@@ -50,7 +53,6 @@ Locally:
 export STINT_JIRA_URL=https://example.atlassian.net
 export STINT_JIRA_EMAIL=bot@example.com
 export STINT_JIRA_TOKEN=...
-export STINT_JIRA_PROJECT=PLAT   # optional
 uv run pytest --strict-config --strict-markers -m integration tests/integration
 ```
 

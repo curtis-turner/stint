@@ -352,6 +352,26 @@ async def test_enumerate_fields_parses_options():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_enumerate_fields_ignores_missing_options_on_non_option_types():
+    node = {
+        "node": {
+            "field": {
+                "fieldId": "customfield_10218",
+                "name": "Agent Sessions",
+                "scope": "GLOBAL",
+                "typeKey": "com.atlassian.jira.plugin.system.customfieldtypes:agent-sessions",
+            },
+            "fieldOptions": {},
+        }
+    }
+    respx.post(GATEWAY_URL).mock(return_value=httpx.Response(200, json=_enumeration_response([node])))
+    fields = await _dialect().enumerate_fields(cloud_id="cid", project_key="VM")
+    assert fields[0].field_id == "customfield_10218"
+    assert fields[0].options == ()
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_enumerate_fields_raises_loud_on_truncation():
     respx.post(GATEWAY_URL).mock(return_value=httpx.Response(200, json=_enumeration_response([], has_next_page=True)))
     with pytest.raises(TmpApiError, match="cursor pagination is not implemented"):

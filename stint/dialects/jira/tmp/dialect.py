@@ -103,6 +103,17 @@ _OPTIN_DELETE_FIELD = "JiraProjectFieldsPageDeleteCustomField"
 # an @optIn directive -- a second, independent opt-in mechanism, confirmed
 # live 2026-07-05.
 _FIELD_ENUMERATION_HEADERS = {"X-ExperimentalApi": "JiraProject"}
+# Type-key fragments whose GraphQL node carries selectable options. Other
+# field types, including Atlassian-managed ones such as Agent Sessions,
+# return ``fieldOptions: {}`` with no pageInfo.
+_OPTION_TYPE_MARKERS = ("select", "checkbox", "radiobutton")
+
+
+def _tmp_field_has_options(type_key: str) -> bool:
+    """True when a TMP field type stores a selectable option list."""
+    lowered = type_key.casefold()
+    return any(marker in lowered for marker in _OPTION_TYPE_MARKERS)
+
 
 _SECTION_MAP = {"PRIMARY": "primary", "SECONDARY": "secondary", "CONTENT": "content"}
 
@@ -520,26 +531,30 @@ class TmpDialect(AutomationRuleClient):
         associations: list[TmpFieldAssociation] = []
         for edge in conn["edges"]:
             node = edge["node"]
+            type_key = str(node["field"].get("typeKey", ""))
             options_conn = node.get("fieldOptions") or {}
-            page_info = options_conn.get("pageInfo")
-            if not isinstance(page_info, dict):
-                raise TmpApiError(
-                    f"field options for {node['field'].get('fieldId', '')!r} returned no pageInfo: "
-                    f"{str(options_conn)[:200]!r}"
-                )
-            if page_info.get("hasNextPage"):
-                raise TmpApiError(
-                    f"field options for {node['field'].get('fieldId', '')!r} have more values than the "
-                    "gateway returned (pageInfo.hasNextPage); cursor pagination is not implemented"
-                )
+            options: tuple[TmpFieldOption, ...] = ()
+            if _tmp_field_has_options(type_key):
+                page_info = options_conn.get("pageInfo")
+                if not isinstance(page_info, dict):
+                    raise TmpApiError(
+                        f"field options for {node['field'].get('fieldId', '')!r} returned no pageInfo: "
+                        f"{str(options_conn)[:200]!r}"
+                    )
+                if page_info.get("hasNextPage"):
+                    raise TmpApiError(
+                        f"field options for {node['field'].get('fieldId', '')!r} have more values than the "
+                        "gateway returned (pageInfo.hasNextPage); cursor pagination is not implemented"
+                    )
+                options = tuple(_parse_field_option(option["node"]) for option in (options_conn.get("edges") or []))
             associations.append(
                 TmpFieldAssociation(
                     field_id=str(node["field"]["fieldId"]),
                     name=str(node["field"].get("name", "")),
                     scope=str(node["field"].get("scope", "")),
-                    type_key=str(node["field"].get("typeKey", "")),
+                    type_key=type_key,
                     description=str(node["field"].get("description", "")),
-                    options=tuple(_parse_field_option(option["node"]) for option in (options_conn.get("edges") or [])),
+                    options=options,
                 )
             )
         return associations

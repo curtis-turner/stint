@@ -92,5 +92,4 @@ jobs:
           STINT_JIRA_URL: ${{ secrets.STINT_JIRA_URL }}
           STINT_JIRA_EMAIL: ${{ secrets.STINT_JIRA_EMAIL }}
           STINT_JIRA_TOKEN: ${{ secrets.STINT_JIRA_TOKEN }}
-          STINT_JIRA_PROJECT: ${{ secrets.STINT_JIRA_PROJECT }}
         run: uv run pytest --strict-config --strict-markers -m integration tests/integration

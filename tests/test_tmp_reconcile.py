@@ -777,6 +777,11 @@ async def test_tmp_set_layout_synthesizes_items_for_new_worktype():
     assert sent_by_key["customfield_1"]["data"]["required"] is False
     # Distinct externalUuid per field so Jira treats them as distinct items.
     assert sent_by_key["customfield_1"]["data"]["externalUuid"] != sent_by_key["customfield_2"]["data"]["externalUuid"]
+    # Empty operations/provider maps are rejected live with 400.
+    assert sent_by_key["customfield_1"]["data"]["operations"]
+    assert sent_by_key["customfield_1"]["data"]["provider"] == {"key": "jira-platform", "name": "Jira"}
+    assert sent_by_key["customfield_2"]["data"]["operations"]
+    assert sent_by_key["customfield_2"]["data"]["provider"] == {"key": "jira-platform", "name": "Jira"}
 
 
 def _layout_put_response(worktype_id: str, name: str) -> dict:
