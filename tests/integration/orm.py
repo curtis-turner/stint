@@ -23,8 +23,9 @@ from stint import (
 )
 from stint.autogen.loader import load_schema_module
 from stint.engine import Engine
-from stint.exceptions import NotFoundError, PermissionError
+from stint.exceptions import NotFoundError, PartialCommitError, PermissionError
 from stint.registry import registry
+from tests.integration.capabilities import note_limit
 from tests.integration.credentials import JiraCredentials
 from tests.integration.throwaway import ThrowawayIds, delete_quietly
 
@@ -33,6 +34,21 @@ def load_throwaway_schema(schema: Path) -> ModuleType:
     """Import a generated schema file into a fresh process registry."""
     registry.reset()
     return load_schema_module(str(schema))
+
+
+def is_delete_permission_failure(exc: BaseException) -> bool:
+    """True when commit failed only because DELETE_ISSUES is missing."""
+    if isinstance(exc, PermissionError):
+        return True
+    if isinstance(exc, PartialCommitError):
+        return bool(exc.failures) and all(
+            result.operation == "delete" and isinstance(result.error, PermissionError) for result in exc.failures
+        )
+    return False
+
+
+def _note_missing_delete() -> None:
+    note_limit("company-managed DELETE_ISSUES is not granted; leftover issues are removed by deleting the project")
 
 
 async def _await_async_keys(session: AsyncSession, stmt: Any, keys: set[str]) -> list[Any]:
@@ -165,10 +181,13 @@ async def exercise_cmp_orm(
             try:
                 await session.commit()
                 created_keys.clear()
-            except PermissionError:
+            except (PermissionError, PartialCommitError) as exc:
+                # Session.commit wraps the 403 in PartialCommitError.
                 # Company-managed DELETE_ISSUES may still be missing; project
                 # delete in the caller removes leftover issues.
-                pass
+                if not is_delete_permission_failure(exc):
+                    raise
+                _note_missing_delete()
     finally:
         for key in created_keys:
             await delete_quietly(lambda k=key: engine.dialect.delete_issue(k))
@@ -295,8 +314,10 @@ def _sync_session_roundtrip(
             try:
                 session.commit()
                 created_key = None
-            except PermissionError:
-                pass
+            except (PermissionError, PartialCommitError) as exc:
+                if not is_delete_permission_failure(exc):
+                    raise
+                _note_missing_delete()
     finally:
         if created_key:
             try:

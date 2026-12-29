@@ -1,15 +1,18 @@
 """Offline checks for the live Jira integration credential gate."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from stint.exceptions import PartialCommitError, PermissionError
 from tests.integration.create_fields import default_create_value
 from tests.integration.credentials import (
     credentials_configured,
     load_credentials,
     missing_required_env,
 )
+from tests.integration.orm import is_delete_permission_failure
 from tests.integration.throwaway import (
     new_throwaway,
     project_key_for,
@@ -67,6 +70,16 @@ def test_engine_url_keeps_an_existing_dialect_prefix(monkeypatch: pytest.MonkeyP
     assert creds.url == "https://example.atlassian.net"
     assert creds.engine_url == "jira_cloud+https://example.atlassian.net"
     assert creds.tmp_engine_url == "jira_cloud_tmp+https://example.atlassian.net"
+
+
+def test_orm_delete_permission_failure_accepts_partial_commit() -> None:
+    denied = PermissionError("You do not have permission to delete issues in this project.")
+    partial = PartialCommitError([SimpleNamespace(success=False, operation="delete", error=denied, instance=object())])
+    mixed = PartialCommitError([SimpleNamespace(success=False, operation="update", error=denied, instance=object())])
+    assert is_delete_permission_failure(denied)
+    assert is_delete_permission_failure(partial)
+    assert not is_delete_permission_failure(mixed)
+    assert not is_delete_permission_failure(RuntimeError("boom"))
 
 
 def test_project_key_is_a_jira_cloud_key() -> None:
