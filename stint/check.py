@@ -812,9 +812,17 @@ async def _check_workflows(
         )
         if live is None:
             continue
+        declared_names = {t.name for t in declared.transitions}
         for t in live.transitions:
             params = restrict_rule_parameters(t.conditions)
-            before[f"{wf_state.name}:{t.name}"] = params
+            key = f"{wf_state.name}:{t.name}"
+            before[key] = params
+            # Undeclared live transitions, including INITIAL Create, are
+            # preserved unmanaged. Apply-time lockout already copies them
+            # into the after set; check must do the same or it reports
+            # those transitions as deleted.
+            if t.name not in declared_names:
+                after[key] = params
             if params:
                 permission_keys.update(k.strip() for k in str(params.get("permissionKeys", "")).split(",") if k.strip())
         for t in declared.transitions:
