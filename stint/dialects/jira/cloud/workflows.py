@@ -37,6 +37,9 @@ class WorkflowsMixin(CloudDialectBase):
         status references against them, and the tenant status map is keyed
         by name for the declared-status diff. Reflects all scopes; the
         declared/diff layers filter to GLOBAL (company-managed) workflows.
+        ``expand=values.transitions`` is required: search omits transitions
+        unless that expand is requested, and ``stint check`` then reports
+        every declared transition as missing.
 
         Uses its own startAt page loop because ``common.paginate`` yields
         envelope items while this endpoint's page envelope carries the
@@ -50,7 +53,7 @@ class WorkflowsMixin(CloudDialectBase):
         for _ in range(common._MAX_PAGES):
             page = await self.client.get_json(
                 f"{self.api_root}/workflows/search",
-                params={"startAt": start, "maxResults": page_size},
+                params={"startAt": start, "maxResults": page_size, "expand": "values.transitions"},
             )
             if not isinstance(page, dict) or "values" not in page:
                 raise ReflectionError(
@@ -167,7 +170,12 @@ class WorkflowsMixin(CloudDialectBase):
         for _ in range(common._MAX_PAGES):
             payload = await self.client.get_json(
                 f"{self.api_root}/workflows/search",
-                params={"queryString": name, "startAt": start, "maxResults": page_size},
+                params={
+                    "queryString": name,
+                    "startAt": start,
+                    "maxResults": page_size,
+                    "expand": "values.transitions",
+                },
             )
             if not isinstance(payload, dict):
                 return None

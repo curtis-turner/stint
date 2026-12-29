@@ -14,6 +14,7 @@ from stint.autogen.diff import (
     AddSecurityLevel,
     AddSecurityLevelMember,
     Change,
+    CreateAutomationRule,
     CreateCustomField,
     CreateIssueSecurityScheme,
     CreateIssueTypeScreenScheme,
@@ -705,6 +706,22 @@ def test_sort_orders_phases_correctly():
         "CreateProject",
         "SetProjectIssueTypeScreenScheme",
     ]
+
+
+def test_automation_rule_create_sorts_after_project_create():
+    """Rule create resolves project ARIs from state, so the project op runs first."""
+    changes: list[Change] = [
+        CreateAutomationRule(alias="guard", name="Guard", description="", payload={}),
+        CreateProject(
+            alias="p",
+            key="P",
+            name="P",
+            project_type_key="software",
+            lead="x",
+            description="",
+        ),
+    ]
+    assert [type(c).__name__ for c in sort_changes(changes)] == ["CreateProject", "CreateAutomationRule"]
 
 
 def test_role_rename_sorts_before_grants_and_actors():

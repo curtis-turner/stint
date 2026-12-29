@@ -1188,11 +1188,12 @@ async def test_read_workflow_by_name_pages_past_partial_matches():
             json={"values": [{"id": "exact", "name": "Tracker Workflow"}], "statuses": [], "isLast": True},
         )
 
-    respx.get(f"{CLOUD_ROOT}/workflows/search").mock(side_effect=_page)
+    route = respx.get(f"{CLOUD_ROOT}/workflows/search").mock(side_effect=_page)
     dialect = JiraCloudDialect(JiraHTTPClient(BASE, auth=APITokenAuth(email="a@b.c", token="t")))
     found = await dialect.read_workflow_by_name("Tracker Workflow")
     assert found is not None
     assert found.id == "exact"
+    assert route.calls.last.request.url.params["expand"] == "values.transitions"
 
 
 @pytest.mark.asyncio

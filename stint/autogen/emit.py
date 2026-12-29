@@ -290,6 +290,10 @@ _PHASE: dict[type, int] = {
     AddProjectRoleActor: 55,
     RemoveProjectRoleActor: 56,
     CreateProject: 50,
+    # Rule create resolves project-scoped ARIs from state, so the project
+    # row must already exist. Scope updates stay late at 78.
+    CreateAutomationRule: 51,
+    AdoptAutomationRule: 51,
     SetProjectIssueTypeScheme: 59,
     SetProjectIssueTypeScreenScheme: 60,
     SetProjectFieldConfigurationScheme: 61,
@@ -309,12 +313,9 @@ _PHASE: dict[type, int] = {
     UpdateWorkflowScheme: 76,
     DeleteWorkflowScheme: 88,
     DeleteWorkflow: 89,
-    # Automation rules: create/adopt after the scheme families (their refs
-    # resolve custom fields and schemes from state at apply time, so those
-    # ops must have run and recorded ids); scope runs late, after project
-    # creates, because the ARIs need the bound projects' ids.
-    CreateAutomationRule: 48,
-    AdoptAutomationRule: 48,
+    # Automation rule updates stay with the other content updates. Create
+    # and adopt run at 51, after CreateProject, because create resolves
+    # project-scoped ARIs from state. Scope updates stay late at 78.
     UpdateAutomationRule: 76,
     SetAutomationRuleState: 77,
     SetAutomationRuleScope: 78,

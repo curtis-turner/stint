@@ -883,7 +883,7 @@ def _cmp_scheme_decls(ids: ThrowawayIds, *, lead: str, features: CmpFeatures) ->
 internal_level = SecurityLevel(
     id="internal",
     name={f"stint it internal {ids.marker}"!r},
-    members=[lead_member, SecurityLevelMember(type="projectLead")],
+    members=[lead_member],
 )
 security_scheme = SecurityScheme(
     alias="it_security",
