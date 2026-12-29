@@ -1,32 +1,58 @@
 """Live Jira Cloud checks against the configured service account.
 
 These tests talk to a real tenant. They create throwaway company-managed
-and team-managed projects, exercise schema and issues, and delete every
-object they created, including after a failure. They never enable or
-execute automation rules.
+and team-managed projects, exercise schema, CLI, engine, and ORM surfaces,
+and delete every object they created, including after a failure. They
+never enable or execute automation rules.
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from stint import APITokenAuth, AuthenticationError, NotFoundError, PermissionError, create_engine, create_tmp_engine
+from stint import (
+    APITokenAuth,
+    AuthenticationError,
+    NotFoundError,
+    PermissionError,
+    StateFile,
+    create_engine,
+    create_tmp_engine,
+)
 from stint.engine import Engine
+from tests.integration.capabilities import (
+    CmpFeatures,
+    feature_ladder,
+    note_limit,
+    probe_cmp_features,
+    probe_tmp_automation,
+)
 from tests.integration.create_fields import required_create_fields
 from tests.integration.credentials import JiraCredentials
+from tests.integration.orm import exercise_cmp_orm, exercise_tmp_orm, load_throwaway_schema
 from tests.integration.throwaway import (
+    FOLLOWUP_REVISION,
     TMP_TEMPLATE,
+    ThrowawayIds,
+    applied_revision,
     cleanup_cmp_objects,
     cleanup_project,
+    cleanup_tmp_objects,
     cli_connection_args,
+    ensure_project_version,
+    first_visible_group,
     new_throwaway,
     pick_issue_type,
     resolve_lead_account_id,
     run_stint,
+    wipe_run_files,
     write_cmp_schema,
+    write_followup_migration,
     write_tmp_schema,
 )
 
@@ -150,6 +176,81 @@ async def _exercise_issue(
     return created_key
 
 
+def _cmp_cli_paths(schema: Path, state: Path, migrations: Path) -> list[str]:
+    return [
+        "--schema",
+        str(schema),
+        "--env",
+        "integration",
+        "--state",
+        str(state),
+        "--migrations-dir",
+        str(migrations),
+    ]
+
+
+async def _apply_cmp_schema(
+    engine: Engine,
+    *,
+    ids: ThrowawayIds,
+    schema: Path,
+    migrations: Path,
+    state: Path,
+    credentials: JiraCredentials,
+) -> CmpFeatures:
+    """Autogenerate and upgrade the richest schema this tenant will apply."""
+    start = await probe_cmp_features(engine)
+    connection = cli_connection_args(credentials)
+    last_error = "no company-managed schema applied"
+    for features in feature_ladder(start):
+        await asyncio.to_thread(wipe_run_files, schema, state, migrations)
+        await asyncio.to_thread(migrations.mkdir, exist_ok=True)
+        await asyncio.to_thread(write_cmp_schema, schema, ids, lead=credentials.email, features=features)
+        run_stint(["validate", "--schema", str(schema)], credentials=credentials)
+        autogen = run_stint(
+            [
+                "revision",
+                "--autogenerate",
+                *_cmp_cli_paths(schema, state, migrations),
+                "-m",
+                f"create throwaway {ids.key}",
+                *connection,
+            ],
+            credentials=credentials,
+            check=False,
+        )
+        if autogen.returncode != 0:
+            last_error = autogen.stderr or autogen.stdout
+            note_limit(f"autogenerate failed for features {features.enabled()}: {last_error.strip()[:300]}")
+            await cleanup_project(engine, project_key=ids.key)
+            await cleanup_cmp_objects(engine, ids, state_path=state)
+            continue
+        upgrade = run_stint(
+            [
+                "upgrade",
+                "--env",
+                "integration",
+                "--state",
+                str(state),
+                "--migrations-dir",
+                str(migrations),
+                *connection,
+            ],
+            credentials=credentials,
+            check=False,
+        )
+        if upgrade.returncode != 0:
+            last_error = upgrade.stderr or upgrade.stdout
+            note_limit(f"upgrade failed for features {features.enabled()}: {last_error.strip()[:300]}")
+            await cleanup_project(engine, project_key=ids.key)
+            await cleanup_cmp_objects(engine, ids, state_path=state)
+            continue
+        if features != start:
+            note_limit(f"company-managed live schema applied with features {features.enabled()}")
+        return features
+    raise AssertionError(f"company-managed throwaway schema did not apply: {last_error}")
+
+
 async def test_company_managed_project_end_to_end(
     engine: Engine, jira_credentials: JiraCredentials, tmp_path: Path
 ) -> None:
@@ -157,30 +258,98 @@ async def test_company_managed_project_end_to_end(
     schema = tmp_path / "cmp_schema.py"
     migrations = tmp_path / "migrations"
     state = tmp_path / "state.yaml"
-    migrations.mkdir()
-    write_cmp_schema(schema, ids, lead=jira_credentials.email)
+    stamp_state = tmp_path / "stamp.yaml"
+    await asyncio.to_thread(migrations.mkdir)
     connection = cli_connection_args(jira_credentials)
     project_id: str | None = None
     leftover_issue: str | None = None
+    features = CmpFeatures()
     try:
+        features = await _apply_cmp_schema(
+            engine,
+            ids=ids,
+            schema=schema,
+            migrations=migrations,
+            state=state,
+            credentials=jira_credentials,
+        )
+
+        project = await engine.dialect.get_project(ids.key)
+        assert project.get("key") == ids.key
+        project_id = str(project.get("id") or "")
+        assert project_id
+        assert project.get("simplified") is not True
+        assert await engine.dialect.find_named_id("custom_field", ids.field_name)
+        assert await engine.dialect.find_issuetype_id_by_name(ids.issue_type_name)
+        if features.extra_fields:
+            for field_name in ids.cmp_field_names():
+                if field_name == ids.extra_field_name:
+                    continue
+                assert await engine.dialect.find_named_id("custom_field", field_name), field_name
+            await ensure_project_version(engine, ids.key, ids.version_name)
+            group = await first_visible_group(engine)
+            if group is None:
+                note_limit("no visible group for GroupField writes")
+
+        run_stint(["doctor", "--schema", str(schema), *connection], credentials=jira_credentials)
+        run_stint(
+            ["check", "--schema", str(schema), "--state", str(state), *connection],
+            credentials=jira_credentials,
+        )
+        reflected = run_stint(["reflect", *connection], credentials=jira_credentials)
+        assert ids.key in reflected.stdout
         run_stint(
             [
-                "revision",
-                "--autogenerate",
+                "stamp",
                 "--schema",
                 str(schema),
                 "--env",
                 "integration",
                 "--state",
-                str(state),
-                "--migrations-dir",
-                str(migrations),
-                "-m",
-                f"create throwaway {ids.key}",
+                str(stamp_state),
                 *connection,
             ],
             credentials=jira_credentials,
         )
+        stamped = StateFile.load(stamp_state)
+        assert ids.key in stamped.projects
+        current = run_stint(["current", "--state", str(state)], credentials=jira_credentials)
+        first_revision = applied_revision(migrations)
+        assert first_revision in current.stdout
+        history = run_stint(["history", "--migrations-dir", str(migrations)], credentials=jira_credentials)
+        assert first_revision[:8] in history.stdout
+
+        module = load_throwaway_schema(schema)
+        loaded_state = StateFile.load(state)
+        snapshot = await engine.reflect(state=loaded_state)
+        assert snapshot is not None
+        report = await engine.check(module.ThrowawayProject, loaded_state, snapshot=snapshot)
+        report.raise_for_errors()
+        account_id = await resolve_lead_account_id(engine)
+        guard = getattr(module, "throwaway_guard", None)
+        audit = await engine.audit_control_fields(
+            module.ThrowawayProject,
+            loaded_state,
+            since=datetime.now(UTC) - timedelta(days=1),
+            allowed_writers=[account_id, jira_credentials.email],
+            guard=guard,
+        )
+        assert audit.project
+
+        leftover_issue = await _exercise_issue(
+            engine, ids.key, preferred_type=ids.issue_type_name, require_delete=False
+        )
+        await exercise_cmp_orm(
+            engine,
+            schema=schema,
+            state_path=state,
+            ids=ids,
+            credentials=jira_credentials,
+            extra_fields=features.extra_fields,
+            workflow=features.workflow,
+        )
+
+        write_followup_migration(migrations, down_revision=first_revision, ids=ids)
         run_stint(
             [
                 "upgrade",
@@ -194,18 +363,26 @@ async def test_company_managed_project_end_to_end(
             ],
             credentials=jira_credentials,
         )
-
-        project = await engine.dialect.get_project(ids.key)
-        assert project.get("key") == ids.key
-        project_id = str(project.get("id") or "")
-        assert project_id
-        assert project.get("simplified") is not True
-        assert await engine.dialect.find_named_id("custom_field", ids.field_name)
-        assert await engine.dialect.find_issuetype_id_by_name(ids.issue_type_name)
-
-        leftover_issue = await _exercise_issue(
-            engine, ids.key, preferred_type=ids.issue_type_name, require_delete=False
+        assert await engine.dialect.find_named_id("custom_field", ids.extra_field_name)
+        run_stint(
+            [
+                "downgrade",
+                "--revision",
+                first_revision,
+                "--env",
+                "integration",
+                "--state",
+                str(state),
+                "--migrations-dir",
+                str(migrations),
+                *connection,
+            ],
+            credentials=jira_credentials,
         )
+        after = run_stint(["current", "--state", str(state)], credentials=jira_credentials)
+        assert first_revision in after.stdout
+        assert FOLLOWUP_REVISION not in after.stdout
+        assert await engine.dialect.find_named_id("custom_field", ids.extra_field_name) is None
     finally:
         await cleanup_project(engine, project_key=ids.key, project_id=project_id)
         await cleanup_cmp_objects(engine, ids, state_path=state)
@@ -224,8 +401,11 @@ async def test_team_managed_project_end_to_end(
     ids = new_throwaway(style="team-managed")
     schema = tmp_path / "tmp_schema.py"
     state = tmp_path / "state.yaml"
-    write_tmp_schema(schema, ids)
+    stamp_state = tmp_path / "stamp.yaml"
+    automation = await probe_tmp_automation(engine)
+    write_tmp_schema(schema, ids, extra_fields=True, automation=automation, lead=jira_credentials.email)
     project_id: str | None = None
+    connection = cli_connection_args(jira_credentials, tmp=True)
     try:
         lead = await resolve_lead_account_id(engine)
         project_id = await engine.dialect.create_project(
@@ -240,6 +420,29 @@ async def test_team_managed_project_end_to_end(
         assert project.get("key") == ids.key
         assert project.get("simplified") is True
 
+        run_stint(["validate", "--schema", str(schema)], credentials=jira_credentials)
+        dry = run_stint(
+            [
+                "apply",
+                "--schema",
+                str(schema),
+                "--project-key",
+                ids.key,
+                "--env",
+                "integration",
+                "--state",
+                str(state),
+                "--dry-run",
+                *connection,
+            ],
+            credentials=jira_credentials,
+            check=False,
+        )
+        if dry.returncode != 0:
+            note_limit("team-managed extra field types or automation did not dry-run; falling back to a text field")
+            write_tmp_schema(schema, ids, extra_fields=False, automation=False, lead=jira_credentials.email)
+            run_stint(["validate", "--schema", str(schema)], credentials=jira_credentials)
+
         run_stint(
             [
                 "apply",
@@ -252,7 +455,7 @@ async def test_team_managed_project_end_to_end(
                 "--state",
                 str(state),
                 "--auto-approve",
-                *cli_connection_args(jira_credentials, tmp=True),
+                *connection,
             ],
             credentials=jira_credentials,
         )
@@ -268,8 +471,31 @@ async def test_team_managed_project_end_to_end(
         assert ids.field_name in field_names
         assert ids.issue_type_name in type_names
 
+        reflected = run_stint(
+            ["reflect", "--project-key", ids.key, *connection],
+            credentials=jira_credentials,
+        )
+        assert ids.field_name in reflected.stdout
+        run_stint(
+            [
+                "stamp",
+                "--schema",
+                str(schema),
+                "--project-key",
+                ids.key,
+                "--env",
+                "integration",
+                "--state",
+                str(stamp_state),
+                *connection,
+            ],
+            credentials=jira_credentials,
+        )
+
         await _exercise_issue(engine, ids.key, preferred_type=ids.issue_type_name)
+        await exercise_tmp_orm(engine, schema=schema, state_path=state, ids=ids)
     finally:
+        await cleanup_tmp_objects(engine, ids, state_path=state)
         await cleanup_project(engine, project_key=ids.key, project_id=project_id)
 
     with pytest.raises(NotFoundError):

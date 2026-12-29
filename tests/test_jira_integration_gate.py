@@ -92,8 +92,17 @@ def test_throwaway_schema_files_use_unique_names(tmp_path: Path) -> None:
     assert "bot@example.com" in cmp_text
     assert "ScreenScheme" in cmp_text
     assert "FieldConfiguration" in cmp_text
+    assert "SelectField" in cmp_text
+    assert "CascadingSelectField" in cmp_text
+    assert "PermissionScheme" in cmp_text
+    assert "SecurityScheme" in cmp_text
+    assert "WorkflowScheme" in cmp_text
+    assert "ControlFieldGuard" in cmp_text
+    assert "enabled=False" in cmp_text
+    assert "Role" in cmp_text
     assert tmp_ids.key in tmp_text
     assert tmp_ids.field_name in tmp_text
     assert "team-managed" in tmp_text
     assert "'Task'" in tmp_text
+    assert "SelectField" in tmp_text
     assert cmp_ids.key != tmp_ids.key

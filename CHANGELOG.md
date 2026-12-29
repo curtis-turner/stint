@@ -8,7 +8,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Live Jira Cloud integration tests run in CI when `STINT_JIRA_URL`, `STINT_JIRA_EMAIL`, and `STINT_JIRA_TOKEN` are set. A credentials job maps those secrets into env because GitHub does not allow `secrets` in a job-level `if`. The live job skips when the secrets are absent, including on fork pull requests. The suite creates its own throwaway company-managed and team-managed projects, applies a representative schema, creates/reads/updates/deletes an issue, and deletes every object it created. The unit suite stays offline.
+- Live Jira Cloud integration tests run in CI when `STINT_JIRA_URL`, `STINT_JIRA_EMAIL`, and `STINT_JIRA_TOKEN` are set. A credentials job maps those secrets into env because GitHub does not allow `secrets` in a job-level `if`. The live job skips when the secrets are absent, including on fork pull requests. The suite creates its own throwaway company-managed and team-managed projects, applies the field types and schema objects the tenant allows, exercises the documented CLI, `Engine.check` / `reflect` / `audit_control_fields`, and ORM session extras, then deletes every object it created. Automation rules stay disabled and are never executed. The unit suite stays offline.
 
 ### Fixed
 
