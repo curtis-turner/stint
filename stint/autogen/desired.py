@@ -52,7 +52,7 @@ class DesiredIssueType:
 
 @dataclass(frozen=True)
 class DesiredScreenTab:
-    """One tab per screen for now: 'Fields'. Field order preserved."""
+    """One declared screen tab. Field order preserved."""
 
     name: str
     field_refs: tuple[str, ...]  # system field names OR custom-field aliases
@@ -64,6 +64,9 @@ class DesiredScreen:
     name: str
     description: str
     tabs: tuple[DesiredScreenTab, ...]
+    # False when the schema used ``fields=`` and stint synthesized one
+    # implicit ``Fields`` tab. True when the schema declared ``tabs=``.
+    explicit_tabs: bool = False
 
 
 @dataclass(frozen=True)
@@ -565,21 +568,25 @@ def build_desired_snapshot(
             subtask=getattr(it_cls, "__subtask__", False),
         )
 
-    # ── Screens (one tab per screen: "Fields") ──────────────────────
+    # ── Screens ──────────────────────────────────────────────────────
     for alias, scr in reg.screens.items():
         if alias not in scope.screens:
             continue
-        field_refs: list[str] = []
-        for ref in scr.fields:
-            if isinstance(ref, CustomField):
-                field_refs.append(ref.alias)  # marker: resolve via state at apply time
-            else:
-                field_refs.append(str(ref))  # system field
+        tabs: list[DesiredScreenTab] = []
+        for tab in scr.tabs:
+            field_refs: list[str] = []
+            for ref in tab.fields:
+                if isinstance(ref, CustomField):
+                    field_refs.append(ref.alias)  # marker: resolve via state at apply time
+                else:
+                    field_refs.append(str(ref))  # system field
+            tabs.append(DesiredScreenTab(name=tab.name, field_refs=tuple(field_refs)))
         desired.screens[alias] = DesiredScreen(
             alias=alias,
             name=scr.name,
             description=scr.description,
-            tabs=(DesiredScreenTab(name="Fields", field_refs=tuple(field_refs)),),
+            tabs=tuple(tabs),
+            explicit_tabs=scr._explicit_tabs,
         )
 
     # ── Screen schemes ───────────────────────────────────────────────

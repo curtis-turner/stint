@@ -16,7 +16,7 @@ from stint.schema.permissions import (
 )
 from stint.schema.project import Project
 from stint.schema.roles import Group, User
-from stint.schema.screen import Screen, ScreenScheme
+from stint.schema.screen import Screen, ScreenScheme, ScreenTab
 from stint.schema.workflows import Permission, Status, Transition, Workflow, WorkflowScheme
 
 __all__ = [
@@ -33,6 +33,7 @@ __all__ = [
     "Reporter",
     "Screen",
     "ScreenScheme",
+    "ScreenTab",
     "Status",
     "Transition",
     "User",

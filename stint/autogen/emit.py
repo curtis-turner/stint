@@ -64,6 +64,8 @@ from stint.autogen.diff import (
     RemoveCustomFieldOption,
     RemovePermissionGrant,
     RemoveProjectRoleActor,
+    RemoveScreenTab,
+    RemoveScreenTabField,
     RemoveSecurityLevel,
     RemoveSecurityLevelMember,
     SetAutomationRuleScope,
@@ -266,6 +268,7 @@ _PHASE: dict[type, int] = {
     CreateIssueType: 11,
     CreateFieldConfiguration: 12,
     CreateScreen: 13,
+    RemoveScreenTabField: 19,
     AddScreenTab: 20,
     AddScreenTabField: 21,
     SetFieldConfigurationItem: 22,
@@ -357,6 +360,7 @@ _PHASE: dict[type, int] = {
     RemovePermissionGrant: 82,
     DeletePermissionScheme: 82,
     DeleteScreenScheme: 83,
+    RemoveScreenTab: 83,
     DeleteScreen: 84,
     DeleteFieldConfiguration: 85,
     DeleteIssueType: 86,
@@ -554,6 +558,25 @@ def _emit_add_screen_tab_field(change: Any, allow_lockout: bool = False) -> str:
         f"        screen_alias={change.screen_alias!r},\n"
         f"        tab_name={change.tab_name!r},\n"
         f"        field_alias={change.field_alias!r},\n"
+        f"    )"
+    )
+
+
+def _emit_remove_screen_tab_field(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.remove_screen_tab_field(\n"
+        f"        screen_alias={change.screen_alias!r},\n"
+        f"        tab_name={change.tab_name!r},\n"
+        f"        field_alias={change.field_alias!r},\n"
+        f"    )"
+    )
+
+
+def _emit_remove_screen_tab(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.remove_screen_tab(\n"
+        f"        screen_alias={change.screen_alias!r},\n"
+        f"        tab_name={change.tab_name!r},\n"
         f"    )"
     )
 
@@ -1155,6 +1178,8 @@ _RENDERERS: dict[type, Any] = {
     CreateScreen: _emit_create_screen,
     AddScreenTab: _emit_add_screen_tab,
     AddScreenTabField: _emit_add_screen_tab_field,
+    RemoveScreenTabField: _emit_remove_screen_tab_field,
+    RemoveScreenTab: _emit_remove_screen_tab,
     UpdateScreen: _emit_update_screen,
     DeleteScreen: _emit_delete_screen,
     CreateScreenScheme: _emit_create_screen_scheme,

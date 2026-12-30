@@ -139,15 +139,24 @@ Team-managed (TMP) schemas reject plugin types at plan time.
 
 ## Screens, screen schemes, field configuration
 
-These are company-managed concepts. `Screen` is an ordered list of fields — strings are Jira system field names, `CustomField` instances are your declared fields:
+These are company-managed concepts. `Screen` is an ordered list of fields — strings are Jira system field names, `CustomField` instances are your declared fields. `fields=` is the single-tab form. `tabs=` declares named tabs:
 
 ```python
-from stint import FieldConfiguration, Screen, ScreenScheme
+from stint import FieldConfiguration, Screen, ScreenScheme, ScreenTab
 
 bug_create_screen = Screen(
     alias="bug_create",
     name="Bug Create Screen",
     fields=["Summary", "Description", "Reporter", severity_field],
+)
+
+bug_view_screen = Screen(
+    alias="bug_view",
+    name="Bug View Screen",
+    tabs=[
+        ScreenTab(name="Details", fields=["Summary", "Description", "Reporter"]),
+        ScreenTab(name="Classification", fields=[severity_field]),
+    ],
 )
 
 bug_screen_scheme = ScreenScheme(
@@ -165,6 +174,8 @@ bug_field_config = FieldConfiguration(
     hidden=[],  # optional
 )
 ```
+
+A field dropped from a declared screen stays on the live screen until revision runs with `--allow-delete`. Named tabs are matched by name.
 
 `required` and `hidden` are the full set, not a list of additions. On an existing configuration the next revision sets a flag the lists name and clears a flag they drop. Item descriptions are left alone. A custom field that is required or hidden in Jira but not in state is reported and not cleared: the migration has no portable alias for it.
 
