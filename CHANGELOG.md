@@ -6,6 +6,8 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.41.2] - 2026-12-29
+
 ### Added
 
 - Live Jira Cloud integration tests run in CI when `STINT_JIRA_URL`, `STINT_JIRA_EMAIL`, and `STINT_JIRA_TOKEN` are set. A credentials job maps those secrets into env because GitHub does not allow `secrets` in a job-level `if`. The live job skips when the secrets are absent, including on fork pull requests. The suite creates its own throwaway company-managed and team-managed projects, applies the field types and schema objects the tenant allows, exercises the documented CLI, `Engine.check` / `reflect` / `audit_control_fields`, and ORM session extras, then deletes every object it created. Automation rules stay disabled and are never executed. The unit suite stays offline.
@@ -19,8 +21,6 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The live company-managed ORM suite treats a missing `DELETE_ISSUES` grant as a LIVE LIMIT. `Session.commit` reports that 403 as `PartialCommitError`, and leftover issues are still removed by deleting the throwaway project.
 - Team-managed field enumeration no longer requires `fieldOptions.pageInfo` on field types that have no options. Atlassian-managed fields such as Agent Sessions return an empty `fieldOptions` object, and `stint apply` can reflect a new team-managed project that includes them.
 - Team-managed layout writes now send the operations and provider maps Jira Cloud requires when `stint apply` adds a newly created field. Empty maps were rejected with 400 Invalid request payload, so a new field never appeared on the work type.
-
-## [0.41.1] - 2026-12-28
 
 ### Changed
 
@@ -1887,8 +1887,8 @@ end-to-end against Jira Data Center and Jira Cloud.
 - TMP awareness: project style tracked in state, CMP-only ops raise
   `UnsupportedTMPOpError` with a deep link to the Jira UI.
 
-[Unreleased]: https://github.com/curtis-turner/stint/compare/v0.41.1...HEAD
-[0.41.1]: https://github.com/curtis-turner/stint/compare/v0.41.0...v0.41.1
+[Unreleased]: https://github.com/curtis-turner/stint/compare/v0.41.2...HEAD
+[0.41.2]: https://github.com/curtis-turner/stint/compare/v0.41.0...v0.41.2
 [0.41.0]: https://github.com/curtis-turner/stint/compare/v0.40.2...v0.41.0
 [0.40.2]: https://github.com/curtis-turner/stint/compare/v0.40.1...v0.40.2
 [0.22.0]: https://github.com/curtis-turner/stint/compare/v0.21.0...v0.22.0
