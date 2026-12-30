@@ -372,6 +372,8 @@ async def test_company_managed_project_end_to_end(
         view_tabs = await _live_screen_tabs(engine, ids.view_screen)
         assert "Details" in view_tabs
         assert "Dates" in view_tabs
+        assert "General" not in view_tabs
+        assert "Field Tab" not in view_tabs
         assert "summary" in view_tabs["Details"]
         assert "updated" in view_tabs["Dates"]
         await asyncio.to_thread(
