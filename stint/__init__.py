@@ -65,7 +65,7 @@ from stint.fields import (
 from stint.migrations import Migration, MigrationContext, get_context, load_migrations, op
 from stint.query import AsyncSession, CommitResult, Session, adf, and_, not_, or_, select
 from stint.registry import registry
-from stint.schema import FieldConfiguration, IssueType, Project, Screen, ScreenScheme
+from stint.schema import FieldConfiguration, IssueType, Project, Screen, ScreenScheme, ScreenTab
 from stint.schema.automation import AutomationRule, AutomationRuleScheme, ControlFieldGuard
 from stint.schema.issuetype import TimeTracking
 from stint.schema.permissions import (
@@ -146,6 +146,7 @@ __all__ = [
     "Role",
     "Screen",
     "ScreenScheme",
+    "ScreenTab",
     "SecurityLevel",
     "SecurityLevelMember",
     "SecurityLevelMemberSnapshot",

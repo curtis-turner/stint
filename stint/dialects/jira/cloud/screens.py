@@ -16,6 +16,7 @@ from stint.dialects.jira.cloud._helpers import (
 from stint.dialects.jira.cloud.reflect_scope import ReflectionScope
 from stint.exceptions import (
     BadRequestError,
+    NotFoundError,
     ReflectionError,
 )
 from stint.state.snapshot import (
@@ -170,6 +171,15 @@ class ScreensMixin(CloudDialectBase):
         )
         return _expect_id(result, f"POST /screens/{screen_id}/tabs")
 
+    async def rename_screen_tab(self, screen_id: str, tab_id: str, *, name: str) -> None:
+        await self.client.put_json(
+            f"{self.api_root}/screens/{screen_id}/tabs/{tab_id}",
+            json={"name": name},
+        )
+
+    async def delete_screen_tab(self, screen_id: str, tab_id: str) -> None:
+        await self.client.delete(f"{self.api_root}/screens/{screen_id}/tabs/{tab_id}")
+
     async def add_screen_tab_field(
         self,
         screen_id: str,
@@ -192,6 +202,18 @@ class ScreensMixin(CloudDialectBase):
             if "already exists on the screen" in _transport_body(exc):
                 return
             raise
+
+    async def remove_screen_tab_field(
+        self,
+        screen_id: str,
+        tab_id: str,
+        *,
+        field_id: str,
+    ) -> None:
+        try:
+            await self.client.delete(f"{self.api_root}/screens/{screen_id}/tabs/{tab_id}/fields/{field_id}")
+        except NotFoundError:
+            return
 
     # ── Screen schemes ───────────────────────────────────────────────
     async def create_screen_scheme(

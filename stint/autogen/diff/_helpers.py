@@ -150,18 +150,27 @@ def _missing_screen_fields(
     state: StateFile,
 ) -> list[str]:
     """L21 helper: declared screen fields (aliases) whose resolved Jira field
-    id appears on no tab of the reflected screen. Resolution goes through
-    state (custom-field alias → id); anything else is normalized to Jira's
-    system-field id the same way ``op.add_screen_tab_field`` writes it."""
-    actual_fields: set[str] = set()
-    for tab in actual.tabs:
-        actual_fields.update(tab.fields)
+    id is missing from the reflected screen. Implicit ``fields=`` screens
+    match across every live tab. Named ``tabs=`` screens match the live tab
+    of the same name. Resolution goes through state (custom-field alias →
+    id); anything else is normalized to Jira's system-field id the same way
+    ``op.add_screen_tab_field`` writes it."""
     missing: list[str] = []
+    explicit = bool(getattr(want, "explicit_tabs", False))
+    live_by_name = {tab.name: tab for tab in actual.tabs}
+    screen_fields: set[str] = set()
+    for tab in actual.tabs:
+        screen_fields.update(tab.fields)
     for tab in want.tabs:
+        if explicit:
+            live = live_by_name.get(tab.name)
+            actual_fields = set(live.fields) if live is not None else set()
+        else:
+            actual_fields = screen_fields
+        live_keys = {jira_system_field_id(live_id) for live_id in actual_fields}
         for ref in tab.field_refs:
             mapping = state.custom_fields.get(ref)
             field_id = mapping.id if mapping is not None else jira_system_field_id(ref)
-            live_keys = {jira_system_field_id(live_id) for live_id in actual_fields}
             if field_id not in live_keys and field_id not in actual_fields:
                 missing.append(f"{ref!r} ({field_id!r})")
     return missing

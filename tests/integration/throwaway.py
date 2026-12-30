@@ -182,10 +182,11 @@ def write_cmp_schema(
     *,
     lead: str,
     features: CmpFeatures | None = None,
+    view_updated: bool = True,
 ) -> None:
     """Write a company-managed schema that stint revision/upgrade can apply."""
     chosen = features or CmpFeatures()
-    path.write_text(_cmp_schema_source(ids, lead=lead, features=chosen))
+    path.write_text(_cmp_schema_source(ids, lead=lead, features=chosen, view_updated=view_updated))
 
 
 def write_tmp_schema(
@@ -631,7 +632,7 @@ async def _delete_statuses(engine: Engine, ids: ThrowawayIds) -> None:
             await delete_quietly(lambda i=status_id: engine.client.delete(f"/rest/api/3/statuses/{i}"))
 
 
-def _cmp_schema_source(ids: ThrowawayIds, *, lead: str, features: CmpFeatures) -> str:
+def _cmp_schema_source(ids: ThrowawayIds, *, lead: str, features: CmpFeatures, view_updated: bool = True) -> str:
     """Render a company-managed throwaway schema for the chosen surfaces."""
     extra = features.extra_fields
     field_block = _cmp_field_block(ids, extra=extra)
@@ -661,10 +662,17 @@ edit_screen = Screen(
     name={ids.edit_screen!r},
     fields=["Summary", "Description", "Reporter", "Assignee", {screen_fields["edit"]}],
 )
+view_updated = ["Updated"] if {view_updated!r} else []
 view_screen = Screen(
     alias="it_view",
     name={ids.view_screen!r},
-    fields=["Summary", "Description", "Reporter", "Assignee", {screen_fields["view"]}, "Created", "Updated"],
+    tabs=[
+        ScreenTab(name="Details", fields=["Summary", "Description", "Reporter", "Assignee"]),
+        ScreenTab(
+            name="Dates",
+            fields=["Created", *view_updated, {screen_fields["view"]}],
+        ),
+    ],
 )
 screen_scheme = ScreenScheme(
     alias="it_screens",
@@ -715,6 +723,7 @@ def _cmp_imports(features: CmpFeatures) -> str:
         "Project",
         "Screen",
         "ScreenScheme",
+        "ScreenTab",
         "TextField",
     ]
     if features.extra_fields:

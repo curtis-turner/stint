@@ -15,15 +15,10 @@ from stint.autogen.desired import DesiredSnapshot
 from stint.autogen.diff._helpers import (
     _fcs_mappings_changed,
     _itss_mappings_changed,
-    _screen_field_key,
-    _screen_field_key_from_live,
-    _screen_field_keys,
     _warn_orphans,
     field_configuration_item_changes,
 )
 from stint.autogen.diff.changes import (
-    AddScreenTab,
-    AddScreenTabField,
     DiffResult,
     SetFieldConfigurationItem,
 )
@@ -89,19 +84,6 @@ def _its_members(want: Any, actual: Any, state: Any) -> dict[str, Any]:
     return {"issuetypes": members_change, "default_issuetype": default_change}
 
 
-def _after_create_screen(r: DiffResult, alias: str, want: Any, _state: Any) -> None:
-    tab = want.tabs[0]
-    r.changes.append(AddScreenTab(screen_alias=alias, tab_name=tab.name))
-    for field_ref in tab.field_refs:
-        r.changes.append(
-            AddScreenTabField(
-                screen_alias=alias,
-                tab_name=tab.name,
-                field_alias=field_ref,
-            )
-        )
-
-
 def _after_create_field_configuration(r: DiffResult, alias: str, want: Any, _state: Any) -> None:
     for item in want.items:
         r.changes.append(
@@ -126,66 +108,11 @@ def _before_update_field_configuration(
     r.warnings.extend(item_warnings)
 
 
-def _after_update_screen(
-    r: DiffResult,
-    alias: str,
-    want: Any,
-    actual: Any,
-    state: Any,
-) -> None:
-    missing_adds: list[tuple[str, str]] = []
-    missing_only: list[str] = []
-    for tab in want.tabs:
-        for ref in tab.field_refs:
-            field_id = _screen_field_key(state, ref)
-            on_screen = any(field_id in _screen_field_keys(t.fields) for t in actual.tabs)
-            if not on_screen:
-                missing_adds.append((tab.name, ref))
-                missing_only.append(f"{ref!r} ({field_id!r})")
-    live_tab_names = {tab.name for tab in actual.tabs}
-    first_live_tab = actual.tabs[0].name if actual.tabs else None
-    for tab_name, ref in missing_adds:
-        target_tab = tab_name
-        if tab_name not in live_tab_names and first_live_tab is not None:
-            target_tab = first_live_tab
-        r.changes.append(
-            AddScreenTabField(
-                screen_alias=alias,
-                tab_name=target_tab,
-                field_alias=ref,
-            )
-        )
-    if missing_only:
-        r.warnings.append(
-            f"screen {alias!r}: declared field(s) {', '.join(missing_only)} "
-            f"were not on the reflected screen in Jira — add(s) were emitted "
-            f"onto their declared tab(s)"
-        )
-    declared_keys = {_screen_field_key(state, ref) for tab in want.tabs for ref in tab.field_refs}
-    extras = sorted(
-        {
-            field_id
-            for tab in actual.tabs
-            for field_id in tab.fields
-            if _screen_field_key_from_live(field_id) not in declared_keys
-        }
-    )
-    if extras:
-        r.warnings.append(
-            f"screen {alias!r}: field(s) {', '.join(extras)} are on the live screen "
-            f"but not declared — removals are not emitted; the live screen keeps them"
-        )
-
-
 _AFTER_CREATE: dict[str, Hook] = {
-    "screen": _after_create_screen,
     "field_configuration": _after_create_field_configuration,
 }
 _BEFORE_UPDATE: dict[str, Hook] = {
     "field_configuration": _before_update_field_configuration,
-}
-_AFTER_UPDATE: dict[str, Hook] = {
-    "screen": _after_update_screen,
 }
 _EXTRA_UPDATE: dict[str, ExtraUpdate] = {
     "screen_scheme": _screen_scheme_screens,
@@ -209,7 +136,6 @@ def diff_simple(
     snapshot_table = getattr(snapshot, spec.snapshot_attr)
     after_create = _AFTER_CREATE.get(spec.kind)
     before_update = _BEFORE_UPDATE.get(spec.kind)
-    after_update = _AFTER_UPDATE.get(spec.kind)
     extra_update = _EXTRA_UPDATE.get(spec.kind)
 
     for alias, want in desired_table.items():
@@ -244,8 +170,6 @@ def diff_simple(
                 changed = True
         if changed:
             r.changes.append(_change_cls(spec.update_cls)(**update_kwargs))
-        if after_update is not None:
-            after_update(r, alias, want, actual, state)
 
     if allow_delete:
         delete_cls = _change_cls(spec.delete_cls)

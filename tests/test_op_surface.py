@@ -78,6 +78,7 @@ async def test_create_screen_records_id():
             "description": "for bugs",
         },
     ).mock(return_value=httpx.Response(201, json={"id": "scr-1"}))
+    respx.get(f"{CLOUD_ROOT}/screens/scr-1/tabs").mock(return_value=httpx.Response(200, json=[]))
     state = StateFile(env="dev", jira_url=BASE)
     engine = _cloud_engine()
     try:
@@ -113,6 +114,7 @@ async def test_delete_screen_removes_mapping():
 @pytest.mark.asyncio
 @respx.mock
 async def test_add_screen_tab_records_tab_id():
+    respx.get(f"{CLOUD_ROOT}/screens/scr-1/tabs").mock(return_value=httpx.Response(200, json=[]))
     respx.post(f"{CLOUD_ROOT}/screens/scr-1/tabs", json__eq={"name": "Fields"}).mock(
         return_value=httpx.Response(201, json={"id": "tab-7"})
     )
@@ -215,6 +217,10 @@ async def test_add_screen_tab_field_falls_back_to_first_stamped_tab():
     """A stamped screen records Jira's tab name. Autogenerate still names
     the implicit ``Fields`` tab, so apply must add onto the first recorded
     tab when ``Fields`` is absent."""
+    respx.get(f"{CLOUD_ROOT}/screens/scr-1/tabs").mock(
+        return_value=httpx.Response(200, json=[{"id": "tab-7", "name": "Field Tab"}])
+    )
+    respx.get(f"{CLOUD_ROOT}/screens/scr-1/tabs/tab-7/fields").mock(return_value=httpx.Response(200, json=[]))
     route = respx.post(
         f"{CLOUD_ROOT}/screens/scr-1/tabs/tab-7/fields",
         json__eq={"fieldId": "customfield_10042"},
@@ -239,7 +245,9 @@ async def test_add_screen_tab_field_falls_back_to_first_stamped_tab():
 
 
 @pytest.mark.asyncio
+@respx.mock
 async def test_add_screen_tab_field_rejects_unknown_tab():
+    respx.get(f"{CLOUD_ROOT}/screens/scr-1/tabs").mock(return_value=httpx.Response(200, json=[]))
     state = StateFile(env="dev", jira_url=BASE)
     state.screens["bug_screen"] = ScreenMapping(id="scr-1")
     state.custom_fields["bug_severity"] = CustomFieldMapping(id="customfield_10042")

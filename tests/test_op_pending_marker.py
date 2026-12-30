@@ -40,6 +40,7 @@ async def test_create_screen_does_not_adopt_live_name_without_pending_marker():
     state = StateFile(env="dev", jira_url=BASE)
     engine.dialect.find_named_id = AsyncMock(return_value="scr-live")
     engine.dialect.create_screen = AsyncMock(return_value="scr-new")
+    engine.dialect.screen_tab_ids = AsyncMock(return_value={})
     try:
         created = await _run(engine, state, lambda: op.create_screen(alias="s", name="Screen"))
     finally:

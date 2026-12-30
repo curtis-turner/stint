@@ -24,6 +24,7 @@ from stint import (
     create_engine,
     create_tmp_engine,
 )
+from stint.dialects.jira import common
 from stint.engine import Engine
 from tests.integration.capabilities import (
     CmpFeatures,
@@ -175,6 +176,27 @@ async def _exercise_issue(
             await engine.dialect.get_issue(created_key, fields=["summary"])
         return None
     return created_key
+
+
+async def _live_screen_tabs(engine: Engine, screen_name: str) -> dict[str, list[str]]:
+    """Tab name → field ids for one live company-managed screen."""
+    screen_id = ""
+    async for entry in common.paginate(engine.client, "/rest/api/3/screens"):
+        if entry.get("name") == screen_name and entry.get("id") is not None:
+            screen_id = str(entry["id"])
+            break
+    assert screen_id, f"live screen {screen_name!r} was not found"
+    raw_tabs = await engine.client.get_json(f"/rest/api/3/screens/{screen_id}/tabs")
+    assert isinstance(raw_tabs, list)
+    tabs: dict[str, list[str]] = {}
+    for tab in raw_tabs:
+        assert isinstance(tab, dict)
+        tab_id = str(tab.get("id") or "")
+        tab_name = str(tab.get("name") or "")
+        raw_fields = await engine.client.get_json(f"/rest/api/3/screens/{screen_id}/tabs/{tab_id}/fields")
+        assert isinstance(raw_fields, list)
+        tabs[tab_name] = [str(field.get("id") or "") for field in raw_fields if isinstance(field, dict)]
+    return tabs
 
 
 def _cmp_cli_paths(schema: Path, state: Path, migrations: Path) -> list[str]:
@@ -347,6 +369,55 @@ async def test_company_managed_project_end_to_end(
         assert snapshot is not None
         report = await engine.check(module.ThrowawayProject, loaded_state, snapshot=snapshot)
         report.raise_for_errors()
+        view_tabs = await _live_screen_tabs(engine, ids.view_screen)
+        assert "Details" in view_tabs
+        assert "Dates" in view_tabs
+        assert "General" not in view_tabs
+        assert "Field Tab" not in view_tabs
+        assert "summary" in view_tabs["Details"]
+        assert "updated" in view_tabs["Dates"]
+        await asyncio.to_thread(
+            write_cmp_schema,
+            schema,
+            ids,
+            lead=jira_credentials.email,
+            features=features,
+            view_updated=False,
+        )
+        run_stint(["validate", "--schema", str(schema)], credentials=jira_credentials)
+        run_stint(
+            [
+                "revision",
+                "--autogenerate",
+                "--allow-delete",
+                *_cmp_cli_paths(schema, state, migrations),
+                "-m",
+                f"drop Updated from {ids.key} view screen",
+                *connection,
+            ],
+            credentials=jira_credentials,
+        )
+        run_stint(
+            [
+                "upgrade",
+                "--env",
+                "integration",
+                "--state",
+                str(state),
+                "--migrations-dir",
+                str(migrations),
+                *connection,
+            ],
+            credentials=jira_credentials,
+        )
+        view_tabs = await _live_screen_tabs(engine, ids.view_screen)
+        assert "updated" not in view_tabs.get("Dates", [])
+        assert "created" in view_tabs["Dates"]
+        run_stint(
+            ["check", "--schema", str(schema), "--state", str(state), *connection],
+            credentials=jira_credentials,
+        )
+        first_revision = applied_revision(migrations)
         account_id = await resolve_lead_account_id(engine)
         guard = getattr(module, "throwaway_guard", None)
         audit = await engine.audit_control_fields(

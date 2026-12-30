@@ -59,7 +59,7 @@ Highlights:
 | Area | Operations |
 |---|---|
 | Custom fields | `create_custom_field`, `update_custom_field`, `add_custom_field_option`, `remove_custom_field_option`, `delete_custom_field` |
-| Screens | `create_screen`, `update_screen`, `delete_screen`, `add_screen_tab`, `add_screen_tab_field` |
+| Screens | `create_screen`, `update_screen`, `delete_screen`, `add_screen_tab`, `add_screen_tab_field`, `remove_screen_tab`, `remove_screen_tab_field` |
 | Screen schemes | `create_screen_scheme`, `update_screen_scheme`, `delete_screen_scheme` |
 | Issue-type schemes | `create_issuetype_screen_scheme`, `update_issuetype_screen_scheme`, `delete_issuetype_screen_scheme` |
 | Field configurations | `update_field_configuration`, `delete_field_configuration`, `create_field_configuration_scheme`, `update_field_configuration_scheme`, `delete_field_configuration_scheme` |

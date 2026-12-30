@@ -104,6 +104,19 @@ class AddScreenTabField(Change):
 
 
 @dataclass
+class RemoveScreenTabField(Change):
+    screen_alias: str
+    tab_name: str
+    field_alias: str  # custom-field alias, system field name, or live field id
+
+
+@dataclass
+class RemoveScreenTab(Change):
+    screen_alias: str
+    tab_name: str
+
+
+@dataclass
 class UpdateScreen(Change):
     alias: str
     name: str | None = None
@@ -715,6 +728,8 @@ __all__ = [
     "RemoveCustomFieldOption",
     "RemovePermissionGrant",
     "RemoveProjectRoleActor",
+    "RemoveScreenTab",
+    "RemoveScreenTabField",
     "RemoveSecurityLevel",
     "RemoveSecurityLevelMember",
     "SetAutomationRuleScope",
