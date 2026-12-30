@@ -314,6 +314,36 @@ async def test_add_screen_tab_renames_the_default_tab():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_add_screen_tab_posts_a_second_named_tab_instead_of_renaming():
+    respx.get(f"{CLOUD_ROOT}/screens/scr-1/tabs").mock(
+        return_value=httpx.Response(200, json=[{"id": "tab-1", "name": "Details"}])
+    )
+    respx.get(f"{CLOUD_ROOT}/screens/scr-1/tabs/tab-1/fields").mock(return_value=httpx.Response(200, json=[]))
+    rename = respx.put(f"{CLOUD_ROOT}/screens/scr-1/tabs/tab-1").mock(
+        return_value=httpx.Response(200, json={"id": "tab-1", "name": "Dates"})
+    )
+    created = respx.post(f"{CLOUD_ROOT}/screens/scr-1/tabs", json__eq={"name": "Dates"}).mock(
+        return_value=httpx.Response(201, json={"id": "tab-2"})
+    )
+    state = StateFile(env="dev", jira_url=BASE)
+    state.screens["bug_screen"] = ScreenMapping(id="scr-1", tab_ids={"Details": "tab-1"})
+    engine = _cloud_engine()
+    try:
+        tab_id = await _run_in_ctx(
+            engine,
+            state,
+            lambda: op.add_screen_tab(screen_alias="bug_screen", tab_name="Dates"),
+        )
+    finally:
+        await engine.close()
+    assert tab_id == "tab-2"
+    assert created.called
+    assert not rename.called
+    assert state.screens["bug_screen"].tab_ids == {"Details": "tab-1", "Dates": "tab-2"}
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_add_screen_tab_reuses_a_live_tab_of_the_same_name():
     respx.get(f"{CLOUD_ROOT}/screens/scr-1/tabs").mock(
         return_value=httpx.Response(200, json=[{"id": "tab-1", "name": "Details"}])

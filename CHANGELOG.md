@@ -8,7 +8,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `Screen(tabs=[ScreenTab(...)])` declares named screen tabs. Autogenerate diffs tabs by name, adds missing tabs, and maps the existing `fields=` form onto one implicit tab. Dropping a declared screen field or an undeclared named tab emits `remove_screen_tab_field` / `remove_screen_tab` when revision runs with `--allow-delete`; without that flag the extra membership stays a warning.
+- `Screen(tabs=[ScreenTab(...)])` declares named screen tabs. Autogenerate diffs tabs by name, adds missing tabs, and maps the existing `fields=` form onto one implicit tab. Dropping a declared screen field or an undeclared named tab emits `remove_screen_tab_field` / `remove_screen_tab` when revision runs with `--allow-delete`; without that flag the extra membership stays a warning. The first declared tab still reuses Jira's default `Field Tab`; a later named tab is added beside it.
 
 ## [0.41.2] - 2026-12-29
 

@@ -23,6 +23,9 @@ from stint.state.file import (
     SimpleMapping,
 )
 
+# Jira Cloud names the tab that ships on a newly created screen ``Field Tab``.
+_DEFAULT_SCREEN_TAB = "Field Tab"
+
 
 # ── Screens ──────────────────────────────────────────────────────────
 async def create_screen(*, alias: str, name: str, description: str = "") -> str:
@@ -116,9 +119,11 @@ async def add_screen_tab(*, screen_alias: str, tab_name: str) -> str:
     """Add a tab to an existing screen and record its tab id.
 
     Idempotent: returns existing tab id if tab_name is already known.
-    A newly created Jira screen already has one default tab; the first
-    declared tab reuses that tab by renaming it instead of leaving an
-    undeclared extra tab behind.
+    A newly created Jira screen already has one default tab named
+    ``Field Tab``; the first declared tab reuses that tab by renaming it
+    instead of leaving an undeclared extra tab behind. A later named tab
+    is posted. Renaming any sole tab would turn ``Details`` into ``Dates``
+    and then fail when a field is added to ``Details``.
     """
     ctx = get_context()
     screen = _require_existing("add_screen_tab", screen_alias, ctx.state.screens)
@@ -131,7 +136,7 @@ async def add_screen_tab(*, screen_alias: str, tab_name: str) -> str:
     if len(screen.tab_ids) == 1:
         old_name, tab_id = next(iter(screen.tab_ids.items()))
         rename = getattr(ctx.engine.dialect, "rename_screen_tab", None)
-        if rename is not None:
+        if old_name == _DEFAULT_SCREEN_TAB and rename is not None:
             await rename(screen.id, tab_id, name=tab_name)
             del screen.tab_ids[old_name]
             screen.tab_ids[tab_name] = tab_id
