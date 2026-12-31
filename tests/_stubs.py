@@ -45,6 +45,7 @@ def stub_project_roles_and_permission_schemes(mock: respx.MockRouter, root: str)
     )
     stub_project_components_and_versions(mock, root)
     stub_priority_and_resolution_catalogs(mock, root)
+    stub_notification_schemes(mock, root)
 
 
 def stub_field_context_nested_reads(mock: respx.MockRouter, root: str) -> None:
@@ -75,6 +76,19 @@ def stub_priority_and_resolution_catalogs(mock: respx.MockRouter, root: str) -> 
     """Empty stubs for the tenant priority and resolution catalogs."""
     mock.get(f"{root}/priority").mock(return_value=httpx.Response(200, json=[]))
     mock.get(f"{root}/resolution").mock(return_value=httpx.Response(200, json=[]))
+    stub_notification_schemes(mock, root)
+
+
+def stub_notification_schemes(mock: respx.MockRouter, root: str) -> None:
+    """Empty stubs for notification-scheme reflect reads.
+
+    - ``GET /notificationscheme`` (paginated, expand optional) → empty page
+    - ``GET /notificationscheme/project`` → empty page
+    """
+    esc = re.escape(root)
+    empty = httpx.Response(200, json=paginated([]))
+    mock.get(url__regex=rf"^{esc}/notificationscheme($|\?)").mock(return_value=empty)
+    mock.get(url__regex=rf"^{esc}/notificationscheme/project($|\?)").mock(return_value=empty)
 
 
 def stub_workflows(mock: respx.MockRouter, root: str) -> None:

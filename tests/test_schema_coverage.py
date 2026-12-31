@@ -204,6 +204,24 @@ def test_team_managed_project_rejects_security_and_other_schemes():
             __issuetypes__: ClassVar[list] = [_Bug]
             __permission_scheme__ = type("P", (), {"alias": ""})()
 
+    from stint.schema.notifications import CurrentAssignee, NotificationScheme
+
+    notes = NotificationScheme(alias="note_cov", events={"IssueCreated": [CurrentAssignee()]})
+    with pytest.raises(ConfigurationError, match="NotificationScheme"):
+
+        class TmpNote(Project):
+            __key__ = "TN"
+            __style__ = "team-managed"
+            __issuetypes__: ClassVar[list] = [_Bug]
+            __notification_scheme__ = notes
+
+    with pytest.raises(ConfigurationError, match="no alias"):
+
+        class BlankNote(Project):
+            __key__ = "BN"
+            __issuetypes__: ClassVar[list] = [_Bug]
+            __notification_scheme__ = type("N", (), {"alias": ""})()
+
     wf = Workflow(alias="wf_cov", statuses=[Status(name="Open")], initial=Status(name="Open"))
     wfs = WorkflowScheme(alias="wfs_cov", default=wf)
     with pytest.raises(ConfigurationError, match="WorkflowScheme"):

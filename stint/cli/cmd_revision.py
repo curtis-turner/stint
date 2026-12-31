@@ -293,6 +293,14 @@ def _run_autogenerate(
                         continue
                     if grant.holder_parameter not in resolved:
                         resolved[grant.holder_parameter] = await engine.dialect.resolve_user(grant.holder_parameter)
+            from stint.schema.notifications import notification_type_key
+
+            for scheme in desired.notification_schemes.values():
+                for _event_id, notification_type, parameter in scheme.notifications:
+                    if notification_type_key(notification_type) != "user" or "@" not in parameter:
+                        continue
+                    if parameter not in resolved:
+                        resolved[parameter] = await engine.dialect.resolve_user(parameter)
             for rule in desired.automation_rules.values():
                 declared_users: list[str] = []
                 if rule.actor and "@" in rule.actor:

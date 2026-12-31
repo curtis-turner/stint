@@ -150,6 +150,7 @@ async def check_project(
     _check_field_configurations(project_cls, state, snapshot, report)
     await _check_roles(dialect, project_cls, state, snapshot, report)
     await _check_permission_scheme(dialect, project_cls, state, snapshot, report)
+    await _check_notification_scheme(dialect, project_cls, state, snapshot, report)
     await _check_security_scheme(dialect, project_cls, state, snapshot, report)
     await _check_screen_lock_coverage(dialect, project_cls, state, snapshot, report)
     await _check_guards(dialect, project_cls, state, snapshot, report)
@@ -1196,6 +1197,79 @@ async def _check_permission_scheme(
             )
 
 
+async def _check_notification_scheme(
+    dialect: Any,
+    project_cls: type[Project],
+    state: Any,
+    snapshot: Any,
+    report: CheckReport,
+) -> None:
+    """Compare the declared ``__notification_scheme__`` binding and recipients."""
+    from stint.schema.notifications import (
+        is_managed_notification,
+        notification_type_key,
+    )
+
+    scheme = getattr(project_cls, "__notification_scheme__", None)
+    if scheme is None:
+        return
+    proj_snap = snapshot.projects.get(project_cls.__key__)
+    if proj_snap is None:
+        return
+    mapping = state.notification_schemes.get(scheme.alias)
+    if mapping is None:
+        report.errors.append(
+            f"notification scheme {scheme.alias!r} is not in state; run `stint stamp` or `stint upgrade` first."
+        )
+    elif proj_snap.notification_scheme_id is not None and proj_snap.notification_scheme_id != mapping.id:
+        report.errors.append(
+            f"project {report.project} is bound to notification scheme {proj_snap.notification_scheme_id!r} "
+            f"but the schema binds {scheme.alias!r} ({mapping.id!r})"
+        )
+    scheme_id = proj_snap.notification_scheme_id or (mapping.id if mapping is not None else "")
+    scheme_snap = snapshot.notification_schemes.get(scheme_id)
+    if scheme_snap is None:
+        return
+    live: set[tuple[str, str, str]] = {
+        (item.event_id, notification_type_key(item.notification_type), item.parameter)
+        for item in scheme_snap.notifications
+    }
+    declared: set[tuple[str, str, str]] = set()
+    unresolved_events: set[str] = set()
+    for event_id, notification_type, parameter in scheme.declared_notifications():
+        try:
+            resolved = await dialect.resolve_notification_recipient(notification_type, parameter)
+        except ConfigurationError as exc:
+            report.warnings.append(
+                f"notification scheme {scheme.alias!r}: cannot resolve {notification_type} "
+                f"recipient {parameter!r}: {exc}"
+            )
+            if notification_type_key(notification_type) == "projectrole":
+                unresolved_events.add(event_id)
+            continue
+        key = (event_id, notification_type_key(notification_type), resolved or "")
+        declared.add(key)
+        if key not in live:
+            report.errors.append(
+                f"notification scheme {scheme.alias!r}: {notification_type} recipient {parameter!r} "
+                f"on event {event_id} is not in the live scheme"
+            )
+    for item in scheme_snap.notifications:
+        if not is_managed_notification(event_id=item.event_id, notification_type=item.notification_type):
+            report.warnings.append(
+                f"notification scheme {scheme.alias!r}: {item.notification_type} on event {item.event_id} is unmanaged"
+            )
+            continue
+        if notification_type_key(item.notification_type) == "projectrole" and item.event_id in unresolved_events:
+            continue
+        key = (item.event_id, notification_type_key(item.notification_type), item.parameter)
+        if key not in declared:
+            report.warnings.append(
+                f"notification scheme {scheme.alias!r}: {item.notification_type} recipient "
+                f"{item.parameter!r} on event {item.event_id} is in the live scheme but not declared"
+            )
+
+
 async def _check_security_scheme(
     dialect: Any,
     project_cls: type[Project],
@@ -1499,6 +1573,7 @@ _DELETE_REGISTRY_TABLE = {
     "DeleteFieldConfigurationScheme": "field_configuration_schemes",
     "DeleteIssueSecurityScheme": "security_schemes",
     "DeletePermissionScheme": "permission_schemes",
+    "DeleteNotificationScheme": "notification_schemes",
     "DeleteWorkflow": "workflows",
     "DeleteWorkflowScheme": "workflow_schemes",
     "DeleteAutomationRule": "automation_rules",
@@ -1543,6 +1618,13 @@ async def _resolve_member_params(dialect: Any, desired: Any) -> dict[str, str]:
             ):
                 continue
             resolved[grant.holder_parameter] = await resolve_user(grant.holder_parameter)
+    from stint.schema.notifications import notification_type_key
+
+    for scheme in desired.notification_schemes.values():
+        for _event_id, notification_type, parameter in scheme.notifications:
+            if notification_type_key(notification_type) != "user" or "@" not in parameter or parameter in resolved:
+                continue
+            resolved[parameter] = await resolve_user(parameter)
     for rule in desired.automation_rules.values():
         declared_users: list[str] = []
         if rule.actor and "@" in rule.actor:

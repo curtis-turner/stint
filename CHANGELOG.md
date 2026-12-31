@@ -8,6 +8,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Notification schemes are declared with `NotificationScheme` and bound with `Project.__notification_scheme__`. Reflect reads `/rest/api/3/notificationscheme` with events and recipients. Declared recipients are added when missing; undeclared managed recipients are removed only with `--allow-delete`. Custom events and unmanaged recipient types stay in place.
 - `IssueType.__avatar__` declares a Jira avatar id. Company-managed create PUTs the id after POST, because Cloud ignores `avatarId` on create. Team-managed create and layout writes send the declared id. Omitting `__avatar__` leaves the live avatar unmanaged.
 - `ControlFieldGuard.on_violation` accepts `notify` and `webhook`. Notify emails `notify_to` (`initiator` by default). Webhook POSTs an empty body to `webhook_url`.
 - Permission schemes accept app-defined `appKey__permission` keys. `stint check` rejects a declared key that `GET /permissions` does not list.

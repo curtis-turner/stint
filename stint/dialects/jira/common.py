@@ -22,6 +22,8 @@ from stint.state.snapshot import (
     IssueTypeScreenSchemeMappingSnapshot,
     IssueTypeScreenSchemeSnapshot,
     IssueTypeSnapshot,
+    NotificationSchemeSnapshot,
+    NotificationSnapshot,
     PermissionGrantSnapshot,
     PermissionSchemeSnapshot,
     ProjectSnapshot,
@@ -550,6 +552,63 @@ def parse_permission_scheme(payload: dict[str, Any]) -> PermissionSchemeSnapshot
         name=str(payload.get("name", "")),
         description=str(payload.get("description", "") or ""),
         grants=tuple(grants),
+    )
+
+
+def _notification_parameter(entry: dict[str, Any]) -> str:
+    """Recipient parameter, falling back to an expanded user, group, or role."""
+    raw = entry.get("parameter")
+    if raw not in (None, ""):
+        return str(raw)
+    user = entry.get("user")
+    if isinstance(user, dict) and user.get("accountId"):
+        return str(user["accountId"])
+    group = entry.get("group")
+    if isinstance(group, dict) and group.get("name"):
+        return str(group["name"])
+    role = entry.get("projectRole")
+    if isinstance(role, dict) and role.get("id") is not None:
+        return str(role["id"])
+    return ""
+
+
+def parse_notification(payload: dict[str, Any], *, event_id: str) -> NotificationSnapshot:
+    """Parse one notification recipient on one event."""
+    notification_id = payload.get("id")
+    return NotificationSnapshot(
+        id="" if notification_id is None else str(notification_id),
+        event_id=event_id,
+        notification_type=str(payload.get("notificationType", "")),
+        parameter=_notification_parameter(payload),
+    )
+
+
+def _event_id(event: Any) -> str:
+    if isinstance(event, dict) and event.get("id") is not None:
+        return str(event["id"])
+    if event is None or event == "":
+        return ""
+    return str(event)
+
+
+def parse_notification_scheme(payload: dict[str, Any]) -> NotificationSchemeSnapshot:
+    """Parse a notification scheme payload that embeds ``notificationSchemeEvents``."""
+    scheme_id = payload.get("id")
+    if scheme_id is None:
+        raise ReflectionError(f"notification scheme payload has no 'id': {str(payload)[:200]!r}")
+    notifications: list[NotificationSnapshot] = []
+    for event_entry in payload.get("notificationSchemeEvents") or []:
+        if not isinstance(event_entry, dict):
+            continue
+        event_id = _event_id(event_entry.get("event"))
+        for item in event_entry.get("notifications") or []:
+            if isinstance(item, dict):
+                notifications.append(parse_notification(item, event_id=event_id))
+    return NotificationSchemeSnapshot(
+        id=str(scheme_id),
+        name=str(payload.get("name", "")),
+        description=str(payload.get("description", "") or ""),
+        notifications=tuple(notifications),
     )
 
 

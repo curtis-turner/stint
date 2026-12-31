@@ -20,6 +20,7 @@ from typing import Any
 
 from stint.autogen.diff import (
     AddCustomFieldOption,
+    AddNotification,
     AddPermissionGrant,
     AddProjectRoleActor,
     AddScreenTab,
@@ -44,6 +45,7 @@ from stint.autogen.diff import (
     CreateIssueType,
     CreateIssueTypeScheme,
     CreateIssueTypeScreenScheme,
+    CreateNotificationScheme,
     CreatePermissionScheme,
     CreateProject,
     CreateProjectRole,
@@ -62,6 +64,7 @@ from stint.autogen.diff import (
     DeleteIssueType,
     DeleteIssueTypeScheme,
     DeleteIssueTypeScreenScheme,
+    DeleteNotificationScheme,
     DeletePermissionScheme,
     DeleteProject,
     DeleteProjectRole,
@@ -72,6 +75,7 @@ from stint.autogen.diff import (
     DeleteWorkflowScheme,
     ReleaseVersion,
     RemoveCustomFieldOption,
+    RemoveNotification,
     RemovePermissionGrant,
     RemoveProjectRoleActor,
     RemoveScreenTab,
@@ -87,6 +91,7 @@ from stint.autogen.diff import (
     SetProjectIssueSecurityScheme,
     SetProjectIssueTypeScheme,
     SetProjectIssueTypeScreenScheme,
+    SetProjectNotificationScheme,
     SetProjectPermissionScheme,
     SetProjectWorkflowScheme,
     UpdateAutomationRule,
@@ -99,6 +104,7 @@ from stint.autogen.diff import (
     UpdateIssueType,
     UpdateIssueTypeScheme,
     UpdateIssueTypeScreenScheme,
+    UpdateNotificationScheme,
     UpdatePermissionScheme,
     UpdateProject,
     UpdateProjectRole,
@@ -325,6 +331,7 @@ _PHASE: dict[type, int] = {
     # freshly created project can bind in the same migration; grants ride
     # after the create, binding after the other scheme bindings.
     CreatePermissionScheme: 39,
+    CreateNotificationScheme: 39,
     # Workflows must exist (create or adopt) before scheme creates reference
     # them by name at apply time.
     CreateWorkflow: 38,
@@ -344,8 +351,11 @@ _PHASE: dict[type, int] = {
     SetAutomationRuleScope: 78,
     DeleteAutomationRule: 86,
     AddPermissionGrant: 46,
+    AddNotification: 46,
     UpdatePermissionScheme: 76,
+    UpdateNotificationScheme: 76,
     SetProjectPermissionScheme: 63,
+    SetProjectNotificationScheme: 64,
     # Workflow-scheme bindings run late (77): after workflow content updates
     # (76) so a brownfield rebind applies declared transitions first, and
     # the async switch task only starts once the target scheme's workflows
@@ -388,6 +398,10 @@ _PHASE: dict[type, int] = {
     # removals must precede the scheme delete).
     RemovePermissionGrant: 82,
     DeletePermissionScheme: 82,
+    # Notification removals run before the scheme delete. The scheme delete
+    # itself stays after DeleteProject (79), same as permission schemes.
+    RemoveNotification: 81,
+    DeleteNotificationScheme: 82,
     DeleteScreenScheme: 83,
     RemoveScreenTab: 83,
     DeleteScreen: 84,
@@ -1193,6 +1207,68 @@ def _emit_set_project_permission_scheme(change: Any, allow_lockout: bool = False
     )
 
 
+def _emit_create_notification_scheme(change: Any, allow_lockout: bool = False) -> str:
+    notifications_str = "[]"
+    if change.notifications:
+        entries = ",\n            ".join(
+            f"dict(event={event!r}, type={notification_type!r}, parameter={parameter!r})"
+            for event, notification_type, parameter in change.notifications
+        )
+        notifications_str = "[\n            " + entries + ",\n        ]"
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    return (
+        f"    await op.create_notification_scheme(\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r}{desc_kv},\n"
+        f"        notifications={notifications_str},\n"
+        f"    )"
+    )
+
+
+def _emit_update_notification_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return _render_update(
+        "update_notification_scheme",
+        alias=change.alias,
+        name=change.name,
+        description=change.description,
+    )
+
+
+def _emit_add_notification(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [
+        f"scheme={change.scheme!r}",
+        f"event={change.event!r}",
+        f"notification_type={change.notification_type!r}",
+    ]
+    if change.parameter:
+        kwargs.append(f"parameter={change.parameter!r}")
+    return _kwargs_call("op.add_notification", kwargs)
+
+
+def _emit_remove_notification(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [
+        f"scheme={change.scheme!r}",
+        f"event={change.event!r}",
+        f"notification_type={change.notification_type!r}",
+    ]
+    if change.parameter:
+        kwargs.append(f"parameter={change.parameter!r}")
+    return _kwargs_call("op.remove_notification", kwargs)
+
+
+def _emit_delete_notification_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return f"    await op.delete_notification_scheme(alias={change.alias!r})"
+
+
+def _emit_set_project_notification_scheme(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.set_project_notification_scheme(\n"
+        f"        project_alias={change.project_alias!r},\n"
+        f"        scheme_alias={change.scheme_alias!r},\n"
+        f"    )"
+    )
+
+
 def _emit_create_workflow(change: Any, allow_lockout: bool = False) -> str:
     statuses_str = _render_workflow_statuses(change.statuses, change.status_properties)
     transitions_str = _render_workflow_transitions(change.transitions)
@@ -1443,6 +1519,12 @@ _RENDERERS: dict[type, Any] = {
     RemovePermissionGrant: _emit_remove_permission_grant,
     DeletePermissionScheme: _emit_delete_permission_scheme,
     SetProjectPermissionScheme: _emit_set_project_permission_scheme,
+    CreateNotificationScheme: _emit_create_notification_scheme,
+    UpdateNotificationScheme: _emit_update_notification_scheme,
+    AddNotification: _emit_add_notification,
+    RemoveNotification: _emit_remove_notification,
+    DeleteNotificationScheme: _emit_delete_notification_scheme,
+    SetProjectNotificationScheme: _emit_set_project_notification_scheme,
     CreateWorkflow: _emit_create_workflow,
     AdoptWorkflow: _emit_adopt_workflow,
     UpdateWorkflow: _emit_update_workflow,

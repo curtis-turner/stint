@@ -51,6 +51,7 @@ from stint.autogen.diff.automation import (
 )
 from stint.autogen.diff.changes import (
     AddCustomFieldOption,
+    AddNotification,
     AddPermissionGrant,
     AddProjectRoleActor,
     AddScreenTab,
@@ -75,6 +76,7 @@ from stint.autogen.diff.changes import (
     CreateIssueType,
     CreateIssueTypeScheme,
     CreateIssueTypeScreenScheme,
+    CreateNotificationScheme,
     CreatePermissionScheme,
     CreateProject,
     CreateProjectRole,
@@ -93,6 +95,7 @@ from stint.autogen.diff.changes import (
     DeleteIssueType,
     DeleteIssueTypeScheme,
     DeleteIssueTypeScreenScheme,
+    DeleteNotificationScheme,
     DeletePermissionScheme,
     DeleteProject,
     DeleteProjectRole,
@@ -104,6 +107,7 @@ from stint.autogen.diff.changes import (
     DiffResult,
     ReleaseVersion,
     RemoveCustomFieldOption,
+    RemoveNotification,
     RemovePermissionGrant,
     RemoveProjectRoleActor,
     RemoveScreenTab,
@@ -119,6 +123,7 @@ from stint.autogen.diff.changes import (
     SetProjectIssueSecurityScheme,
     SetProjectIssueTypeScheme,
     SetProjectIssueTypeScreenScheme,
+    SetProjectNotificationScheme,
     SetProjectPermissionScheme,
     SetProjectWorkflowScheme,
     UpdateAutomationRule,
@@ -131,6 +136,7 @@ from stint.autogen.diff.changes import (
     UpdateIssueType,
     UpdateIssueTypeScheme,
     UpdateIssueTypeScreenScheme,
+    UpdateNotificationScheme,
     UpdatePermissionScheme,
     UpdateProject,
     UpdateProjectRole,
@@ -149,6 +155,7 @@ from stint.autogen.diff.fields import (
     _diff_field_configurations,
     _diff_issuetypes,
 )
+from stint.autogen.diff.notifications import _diff_notification_schemes
 from stint.autogen.diff.permissions import (
     _diff_permission_schemes,
     _diff_project_roles,
@@ -223,6 +230,7 @@ def diff(
     _diff_projects(r, desired, snapshot, state, allow_delete)
     _diff_security_schemes(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_permission_schemes(r, desired, snapshot, state, allow_delete, member_params=member_params)
+    _diff_notification_schemes(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_role_objects(r, desired, snapshot, state, allow_delete)
     _diff_project_roles(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_components(r, desired, snapshot, state, allow_delete, member_params=member_params)
@@ -235,6 +243,7 @@ def diff(
 
 __all__ = [
     "AddCustomFieldOption",
+    "AddNotification",
     "AddPermissionGrant",
     "AddProjectRoleActor",
     "AddScreenTab",
@@ -259,6 +268,7 @@ __all__ = [
     "CreateIssueType",
     "CreateIssueTypeScheme",
     "CreateIssueTypeScreenScheme",
+    "CreateNotificationScheme",
     "CreatePermissionScheme",
     "CreateProject",
     "CreateProjectRole",
@@ -277,6 +287,7 @@ __all__ = [
     "DeleteIssueType",
     "DeleteIssueTypeScheme",
     "DeleteIssueTypeScreenScheme",
+    "DeleteNotificationScheme",
     "DeletePermissionScheme",
     "DeleteProject",
     "DeleteProjectRole",
@@ -288,6 +299,7 @@ __all__ = [
     "DiffResult",
     "ReleaseVersion",
     "RemoveCustomFieldOption",
+    "RemoveNotification",
     "RemovePermissionGrant",
     "RemoveProjectRoleActor",
     "RemoveScreenTab",
@@ -303,6 +315,7 @@ __all__ = [
     "SetProjectIssueSecurityScheme",
     "SetProjectIssueTypeScheme",
     "SetProjectIssueTypeScreenScheme",
+    "SetProjectNotificationScheme",
     "SetProjectPermissionScheme",
     "SetProjectWorkflowScheme",
     "UpdateAutomationRule",
@@ -315,6 +328,7 @@ __all__ = [
     "UpdateIssueType",
     "UpdateIssueTypeScheme",
     "UpdateIssueTypeScreenScheme",
+    "UpdateNotificationScheme",
     "UpdatePermissionScheme",
     "UpdateProject",
     "UpdateProjectRole",
@@ -338,6 +352,7 @@ __all__ = [
     "_diff_issuetypes",
     "_diff_its",
     "_diff_itss",
+    "_diff_notification_schemes",
     "_diff_permission_schemes",
     "_diff_project_roles",
     "_diff_projects",

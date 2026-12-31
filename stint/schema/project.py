@@ -145,6 +145,19 @@ class ProjectMeta(StintMeta):
                     f"give the declaration an explicit alias."
                 )
 
+        notification_scheme = getattr(cls, "__notification_scheme__", None)
+        if notification_scheme is not None:
+            if style == "team-managed":
+                raise ConfigurationError(
+                    f"Project {name!r} is team-managed but references a NotificationScheme. "
+                    f"Team-managed projects have no classic notification scheme association."
+                )
+            if getattr(notification_scheme, "alias", "") == "":
+                raise ConfigurationError(
+                    f"Project {name!r} references a NotificationScheme with no alias; "
+                    f"give the declaration an explicit alias."
+                )
+
         workflow_scheme = getattr(cls, "__workflow_scheme__", None)
         if workflow_scheme is not None:
             if style == "team-managed":
@@ -232,6 +245,9 @@ class Project(BaseModel, metaclass=ProjectMeta):
     - ``__permission_scheme__``: optional PermissionScheme declaration to
       create/keep in sync and associate with this project at apply time.
       CMP only.
+    - ``__notification_scheme__``: optional NotificationScheme declaration to
+      create/keep in sync and associate with this project at apply time.
+      CMP only.
     - ``__style__``: ``"company-managed"`` (default) or ``"team-managed"`` (Cloud only).
     - ``__issuetypes__``: list of IssueType subclasses included in this project.
     - ``__security_scheme__``: optional SecurityScheme declaration to
@@ -250,6 +266,7 @@ class Project(BaseModel, metaclass=ProjectMeta):
     __lead_role__: ClassVar[str | None] = None
     __roles__: ClassVar[dict[str, list[Any]] | None] = None
     __permission_scheme__: ClassVar[Any] = None
+    __notification_scheme__: ClassVar[Any] = None
     __workflow_scheme__: ClassVar[Any] = None
     __automation_rule_scheme__: ClassVar[Any] = None
     # Declared so type-checkers see the key subclasses carry (validated by

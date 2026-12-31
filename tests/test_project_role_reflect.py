@@ -90,6 +90,7 @@ def _stub_project_reflect_bindings() -> None:
     respx.get(f"{ROOT}/fieldconfigurationscheme/project").mock(return_value=empty)
     respx.get(f"{ROOT}/issuesecurityschemes/project").mock(return_value=empty)
     respx.get(f"{ROOT}/workflowscheme/project").mock(return_value=empty)
+    respx.get(f"{ROOT}/notificationscheme/project").mock(return_value=empty)
 
 
 def _stub_two_projects() -> None:

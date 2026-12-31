@@ -345,6 +345,12 @@ class SetProjectPermissionScheme(Change):
     scheme_alias: str
 
 
+@dataclass
+class SetProjectNotificationScheme(Change):
+    project_alias: str
+    scheme_alias: str
+
+
 # Workflows / workflow schemes
 @dataclass(frozen=True)
 class WorkflowTransitionSpec:
@@ -692,6 +698,43 @@ class DeletePermissionScheme(Change):
     alias: str
 
 
+# Notification schemes
+@dataclass
+class CreateNotificationScheme(Change):
+    alias: str
+    name: str
+    description: str
+    notifications: tuple[tuple[str, str, str], ...]  # (event_id, type, declared parameter)
+
+
+@dataclass
+class UpdateNotificationScheme(Change):
+    alias: str
+    name: str | None = None
+    description: str | None = None
+
+
+@dataclass
+class AddNotification(Change):
+    scheme: str
+    event: str
+    notification_type: str
+    parameter: str
+
+
+@dataclass
+class RemoveNotification(Change):
+    scheme: str
+    event: str
+    notification_type: str
+    parameter: str
+
+
+@dataclass
+class DeleteNotificationScheme(Change):
+    alias: str
+
+
 # Issue security schemes
 @dataclass
 class CreateIssueSecurityScheme(Change):
@@ -815,6 +858,7 @@ class DiffResult:
 
 __all__ = [
     "AddCustomFieldOption",
+    "AddNotification",
     "AddPermissionGrant",
     "AddProjectRoleActor",
     "AddScreenTab",
@@ -839,6 +883,7 @@ __all__ = [
     "CreateIssueType",
     "CreateIssueTypeScheme",
     "CreateIssueTypeScreenScheme",
+    "CreateNotificationScheme",
     "CreatePermissionScheme",
     "CreateProject",
     "CreateProjectRole",
@@ -857,6 +902,7 @@ __all__ = [
     "DeleteIssueType",
     "DeleteIssueTypeScheme",
     "DeleteIssueTypeScreenScheme",
+    "DeleteNotificationScheme",
     "DeletePermissionScheme",
     "DeleteProject",
     "DeleteProjectRole",
@@ -868,6 +914,7 @@ __all__ = [
     "DiffResult",
     "ReleaseVersion",
     "RemoveCustomFieldOption",
+    "RemoveNotification",
     "RemovePermissionGrant",
     "RemoveProjectRoleActor",
     "RemoveScreenTab",
@@ -883,6 +930,7 @@ __all__ = [
     "SetProjectIssueSecurityScheme",
     "SetProjectIssueTypeScheme",
     "SetProjectIssueTypeScreenScheme",
+    "SetProjectNotificationScheme",
     "SetProjectPermissionScheme",
     "SetProjectWorkflowScheme",
     "UpdateAutomationRule",
@@ -895,6 +943,7 @@ __all__ = [
     "UpdateIssueType",
     "UpdateIssueTypeScheme",
     "UpdateIssueTypeScreenScheme",
+    "UpdateNotificationScheme",
     "UpdatePermissionScheme",
     "UpdateProject",
     "UpdateProjectRole",

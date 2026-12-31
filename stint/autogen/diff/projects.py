@@ -25,6 +25,7 @@ from stint.autogen.diff.changes import (
     SetProjectIssueSecurityScheme,
     SetProjectIssueTypeScheme,
     SetProjectIssueTypeScreenScheme,
+    SetProjectNotificationScheme,
     SetProjectPermissionScheme,
     SetProjectWorkflowScheme,
     UpdateProject,
@@ -103,6 +104,13 @@ def _diff_projects(
                     SetProjectPermissionScheme(
                         project_alias=alias,
                         scheme_alias=want.permission_scheme,
+                    )
+                )
+            if want.notification_scheme is not None:
+                r.changes.append(
+                    SetProjectNotificationScheme(
+                        project_alias=alias,
+                        scheme_alias=want.notification_scheme,
                     )
                 )
             if want.workflow_scheme is not None:
@@ -188,6 +196,14 @@ def _diff_projects(
             state_table=state.permission_schemes,
             actual_id=actual.permission_scheme_id,
             change_cls=SetProjectPermissionScheme,
+        )
+        _maybe_emit_set_scheme(
+            r,
+            project_alias=alias,
+            desired_scheme=want.notification_scheme,
+            state_table=state.notification_schemes,
+            actual_id=actual.notification_scheme_id,
+            change_cls=SetProjectNotificationScheme,
         )
         _maybe_emit_set_workflow_scheme(
             r,

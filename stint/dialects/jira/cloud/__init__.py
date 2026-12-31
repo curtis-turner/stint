@@ -26,6 +26,7 @@ from stint.dialects.jira.cloud.catalogs import CatalogsMixin
 from stint.dialects.jira.cloud.components import ComponentsMixin
 from stint.dialects.jira.cloud.data_plane import DataPlaneMixin
 from stint.dialects.jira.cloud.fields_v2 import FieldsV2Mixin
+from stint.dialects.jira.cloud.notifications import NotificationsMixin
 from stint.dialects.jira.cloud.permissions import PermissionsMixin
 from stint.dialects.jira.cloud.projects import ProjectsMixin
 from stint.dialects.jira.cloud.reflect_scope import build_reflection_scope
@@ -54,6 +55,7 @@ class JiraCloudDialect(
     ComponentsMixin,
     SecurityMixin,
     PermissionsMixin,
+    NotificationsMixin,
     WorkflowsMixin,
     DataPlaneMixin,
     AutomationRuleClient,
@@ -111,6 +113,7 @@ class JiraCloudDialect(
         # drop the matching cache.
         self._company_managed_projects_cache: tuple[tuple[str, str], ...] | None = None
         self._permission_scheme_bindings_cache: dict[str, str | None] = {}
+        self._notification_scheme_bindings_cache: dict[str, str | None] = {}
         self._security_scheme_bindings_cache: dict[str, str | None] = {}
         # Default field-context ids, reused by option reads and writes for
         # the life of the dialect instance. Field delete drops the entry.
@@ -199,6 +202,7 @@ class JiraCloudDialect(
                 self._reflect_field_configuration_schemes(),
                 self._reflect_issue_security_schemes(scope),
                 self._reflect_permission_schemes(),
+                self._reflect_notification_schemes(),
                 self._reflect_global_project_roles(),
                 self._reflect_workflows(),
                 self._reflect_workflow_schemes(),
@@ -217,6 +221,7 @@ class JiraCloudDialect(
             fcs,
             security_schemes,
             permission_schemes,
+            notification_schemes,
             role_bundle,
             statuses_and_workflows,
             workflow_schemes,
@@ -246,6 +251,7 @@ class JiraCloudDialect(
             field_configuration_schemes=fcs,
             security_schemes=security_schemes,
             permission_schemes=permission_schemes,
+            notification_schemes=notification_schemes,
             project_roles=project_roles,
             project_role_descriptions=project_role_descriptions,
             statuses=statuses,

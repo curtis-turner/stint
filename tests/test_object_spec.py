@@ -44,8 +44,8 @@ def test_object_spec_covers_simple_diffs_and_stamp_copies():
         assert spec.stamp_mapping is not None
 
 
-def test_registry_kinds_cover_the_twelve_register_copies():
-    assert len(REGISTRY_KINDS) == 12
+def test_registry_kinds_cover_the_register_copies():
+    assert len(REGISTRY_KINDS) == 13
     local = Registry()
     for spec in REGISTRY_KINDS:
         assert hasattr(local, spec.attr)
