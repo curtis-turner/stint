@@ -105,6 +105,10 @@ class ThrowawayIds:
         return f"stint it guard {self.marker}"
 
     @property
+    def typed_rule_name(self) -> str:
+        return f"stint it typed {self.marker}"
+
+    @property
     def status_open(self) -> str:
         return f"stint it open {self.marker}"
 
@@ -829,7 +833,15 @@ def _cmp_imports(features: CmpFeatures, *, drop_role: bool = False) -> str:
         if drop_role:
             names.append("RoleReplacement")
     if features.automation:
-        names.extend(["AutomationRuleScheme", "ControlFieldGuard"])
+        names.extend(
+            [
+                "AutomationRule",
+                "AutomationRuleScheme",
+                "Comment",
+                "ControlFieldGuard",
+                "FieldChanged",
+            ]
+        )
         if "User" not in names:
             names.append("User")
     unique = []
@@ -1032,10 +1044,18 @@ throwaway_wfs = WorkflowScheme(
     on_violation=["revert", "comment", "notify", "webhook"],
     webhook_url="https://example.invalid/stint-it-hook",
 )
+throwaway_typed = AutomationRule(
+    alias="it_typed",
+    name={ids.typed_rule_name!r},
+    trigger=FieldChanged(fields=["summary"], actions=["edit"]),
+    components=[Comment("stint typed builder")],
+    actor=User({lead!r}),
+    enabled=False,
+)
 throwaway_rules = AutomationRuleScheme(
     alias="it_rules",
     name={f"stint it rules {ids.marker}"!r},
-    rules=[throwaway_guard],
+    rules=[throwaway_guard, throwaway_typed],
 )
 """
         )
@@ -1161,7 +1181,9 @@ tags_field = CustomField(
     tags: Annotated[list[str] | None, tags_field] = None
 """
     if automation and lead:
-        imports.extend(["AutomationRuleScheme", "ControlFieldGuard", "User"])
+        imports.extend(
+            ["AutomationRule", "AutomationRuleScheme", "Comment", "ControlFieldGuard", "FieldChanged", "User"]
+        )
         guarded = "severity_field" if extra_fields else "note_field"
         rules_src = f"""
 tmp_guard = ControlFieldGuard(
@@ -1174,10 +1196,18 @@ tmp_guard = ControlFieldGuard(
     on_violation=["revert", "comment", "notify", "webhook"],
     webhook_url="https://example.invalid/stint-it-hook",
 )
+tmp_typed = AutomationRule(
+    alias="it_tmp_typed",
+    name={ids.typed_rule_name!r},
+    trigger=FieldChanged(fields=["summary"], actions=["edit"]),
+    components=[Comment("stint typed builder")],
+    actor=User({lead!r}),
+    enabled=False,
+)
 tmp_rules = AutomationRuleScheme(
     alias="it_tmp_rules",
     name={f"stint it tmp rules {ids.marker}"!r},
-    rules=[tmp_guard],
+    rules=[tmp_guard, tmp_typed],
 )
 """
         project_rules = "    __automation_rule_scheme__ = tmp_rules\n"

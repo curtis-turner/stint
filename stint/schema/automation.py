@@ -9,13 +9,14 @@ the bound projects (one multi-project scope, never copies).
 
 Two declarations:
 
-- ``AutomationRule``: a rule whose payload comes from a JSON file — the
-  export from the Automation UI (``GET rule/{uuid}``), with tenant ids
-  replaced by stint references. ``refs`` maps reference names to declared
-  objects; the payload addresses them as ``{{stint.<kind>.<name>}}``
-  placeholders that stint substitutes at apply time (custom fields from
-  state, role/group ids, user accountIds) and fails validation on an
-  unknown reference.
+- ``AutomationRule``: a rule authored with typed component builders, or
+  captured from a JSON payload file — the export from the Automation UI
+  (``GET rule/{uuid}``), with tenant ids replaced by stint references.
+  ``refs`` maps reference names to declared objects; the payload addresses
+  them as ``{{stint.<kind>.<name>}}`` placeholders that stint substitutes
+  at apply time (custom fields from state, role/group ids, user
+  accountIds) and fails validation on an unknown reference. The builders
+  cover the common shapes; the payload path stays the escape hatch.
 
 - ``ControlFieldGuard``: the revert rule generated from the schema. The
   detect-and-revert control for guarded fields: a guard rule fires on
@@ -420,7 +421,7 @@ def _load_payload(payload: Path | str, *, alias: str) -> dict[str, Any]:
 
 @dataclass
 class AutomationRule:
-    """One Jira Automation rule, declared from a payload file.
+    """One Jira Automation rule, declared from typed builders or a payload file.
 
     Registering fields:
 
@@ -432,11 +433,17 @@ class AutomationRule:
       shape, tenant ids replaced by ``{{stint.*}}`` references). Loaded at
       declaration; the rendered migration carries the payload inline, so
       applying never needs the file again. Relative paths resolve against
-      the declaring schema file.
+      the declaring schema file. This is the escape hatch for component
+      shapes the typed builders do not cover.
+    - ``trigger`` / ``components``: typed builders (``FieldChanged``,
+      ``InitiatorNotIn``, ``EditIssue``, ``Comment``, ``IfBlock``). Rendered
+      to the pinned wire shapes at declaration. Mutually exclusive with
+      ``payload``.
     - ``refs``: reference name -> declared object (CustomField, system
       field name, ProjectRole, Group, User). Every ``{{stint.<kind>.<name>}}``
       placeholder in the payload resolves through this mapping; an unknown
-      name fails validation.
+      name fails validation. Typed builders fill missing refs from the
+      declared objects they carry.
     - ``enabled``: the rule's run state; applied via the state endpoint,
       overriding the payload's ``state``.
     - ``actor``: "Run rule as" — a User (email or accountId) resolved at
@@ -458,6 +465,8 @@ class AutomationRule:
     # The rule actor ("Run rule as"): resolved to an accountId at apply
     # time. None uses Jira's "Automation for Jira" app account.
     actor: User | None = None
+    trigger: Any = None
+    components: list[Any] = field(default_factory=list)
     # Declaring module for scoped autogenerate; recorded by the registry.
     _declared_module: str = field(default="", repr=False, compare=False)
     # Loaded rule JSON (placeholders intact), filled by __post_init__.
@@ -470,16 +479,34 @@ class AutomationRule:
             raise RegistryError("AutomationRule declaration requires a non-empty alias")
         if not self.name:
             self.name = self.alias
-        if not self.payload:
+        typed = self.trigger is not None or bool(self.components)
+        if typed and self.payload:
+            raise RegistryError(
+                f"AutomationRule {self.alias!r}: declare either typed trigger/components or a payload path, not both"
+            )
+        if not typed and not self.payload:
             raise RegistryError(
                 f"AutomationRule {self.alias!r}: payload path is required "
-                f"(the rule JSON exported from the Automation UI, with stint refs in place of tenant ids)"
+                f"(the rule JSON exported from the Automation UI, with stint refs in place of tenant ids), "
+                f"or declare typed trigger= and components="
             )
         for ref_name, value in self.refs.items():
             if not ref_name or not str(ref_name).strip():
                 raise RegistryError(f"AutomationRule {self.alias!r}: ref names must be non-empty")
             _ref_spec(value)  # validates the value type early
-        self.payload_data = _load_payload(self.payload, alias=self.alias)
+        if typed:
+            from stint.schema.automation_builders import render_typed_rule
+
+            self.payload_data, self.refs = render_typed_rule(
+                alias=self.alias,
+                name=self.name,
+                description=self.description,
+                trigger=self.trigger,
+                components=list(self.components),
+                refs=self.refs,
+            )
+        else:
+            self.payload_data = _load_payload(self.payload, alias=self.alias)
         module = _declaring_module()
         self._declared_module = module
         registry.register_automation_rule(self)

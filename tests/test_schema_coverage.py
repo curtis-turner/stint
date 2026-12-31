@@ -565,6 +565,8 @@ def test_automation_ref_payload_and_guard_helpers(tmp_path, monkeypatch):
         AutomationRule(alias="badjson", payload=bad)
     with pytest.raises(RegistryError, match="payload path is required"):
         AutomationRule(alias="nopayload")
+    with pytest.raises(RegistryError, match="not both"):
+        AutomationRule(alias="both", payload=bad, trigger=object(), components=[object()])
     with pytest.raises(RegistryError, match="non-empty"):
         AutomationRule(alias="refs", payload=bad, refs={"  ": "priority"})
     with pytest.raises(RegistryError, match="non-empty alias"):

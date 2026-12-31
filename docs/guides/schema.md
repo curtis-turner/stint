@@ -723,7 +723,20 @@ Two hard requirements, both measured live (see
   guard into one rule per field.
 
 ```python
-from stint import AutomationRule, AutomationRuleScheme, ControlFieldGuard, ProjectRole, User
+from stint import (
+    AutomationRule,
+    AutomationRuleScheme,
+    Comment,
+    ControlFieldGuard,
+    EditIssue,
+    FieldChanged,
+    Group,
+    InitiatorNotIn,
+    ProjectRole,
+    SetField,
+    Smart,
+    User,
+)
 
 guard = ControlFieldGuard(
     alias="trk_control_guard",
@@ -735,11 +748,23 @@ guard = ControlFieldGuard(
     on_violation=["revert", "comment"],  # also "notify" and "webhook"
 )
 
+# Typed builders for the common shapes. Validated at declaration and
+# rendered to the pinned wire forms (field by ID, SMART/ID operations).
+restore_severity = AutomationRule(
+    alias="trk_restore_severity",
+    name="TRK: restore severity",
+    trigger=FieldChanged(fields=[severity_field], actions=["edit"]),
+    components=[
+        InitiatorNotIn([Group("ops")]),
+        EditIssue(operations=[SetField(severity_field, Smart("{{fieldChange.from}}"))]),
+        Comment("reverted"),
+    ],
+    enabled=False,
+)
+
 # Escape hatch: a rule exported from the Automation UI, with tenant ids
-# replaced by stint references. stint validates the refs and manages the
-# lifecycle; the component internals are NOT typed — edit an export, never
-# write a payload from scratch (a malformed component can save and
-# silently never run). Prefer the guard for the detect-and-revert case.
+# replaced by stint references. Use this for catalog shapes the builders
+# do not cover.
 notify_on_close = AutomationRule(
     alias="trk_notify_on_close",
     name="TRK: notify owner on close",
@@ -748,7 +773,9 @@ notify_on_close = AutomationRule(
     enabled=True,
 )
 
-trk_rules = AutomationRuleScheme(alias="trk_rules", name="TRK Automation", rules=[guard, notify_on_close])
+trk_rules = AutomationRuleScheme(
+    alias="trk_rules", name="TRK Automation", rules=[guard, restore_severity, notify_on_close]
+)
 
 
 class Tracker(Project):
@@ -833,17 +860,13 @@ apps cannot call it) and an administrator-level account — stint probes
 that with a read before writing anything and stops on a 403 with a clear
 message.
 
-One typing caveat: the escape-hatch `AutomationRule` is **capture, not
-authoring** — its payload is an export of a rule the Automation UI built
-and you verified by running it (trip it once, read the audit log). stint
-validates the refs and manages the lifecycle, but the component internals
-are not typed or validated: a malformed component either fails at create
-with a 400 or saves ENABLED and silently never executes (measured on this
-build: the `advancedFields` form carrying a smart value). The generated
-`ControlFieldGuard` is the typed path — use the escape hatch only for
-rules outside its reach. Typed builders for the common component shapes
-are tracked in
-[#65](https://github.com/curtis-turner/stint/issues/65).
+Typed builders cover Field value changed, the initiator user condition
+(plus if-block wrappers), Edit issue operations, and Comment. They reject
+the forms that save and then silently never run: a smart value in
+`advancedFields`, and an operations value typed `ID` that holds a smart
+value. The generated `ControlFieldGuard` remains the detect-and-revert
+path. The JSON payload stays the escape hatch for catalog shapes the
+builders do not model.
 
 ### Team-managed projects
 

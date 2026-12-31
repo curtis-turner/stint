@@ -113,6 +113,8 @@ def test_throwaway_schema_files_use_unique_names(tmp_path: Path) -> None:
     assert "SecurityScheme" in cmp_text
     assert "WorkflowScheme" in cmp_text
     assert "ControlFieldGuard" in cmp_text
+    assert "FieldChanged" in cmp_text
+    assert "throwaway_typed" in cmp_text
     assert "enabled=False" in cmp_text
     assert "Role" in cmp_text
     assert tmp_ids.key in tmp_text
@@ -121,3 +123,7 @@ def test_throwaway_schema_files_use_unique_names(tmp_path: Path) -> None:
     assert "'Task'" in tmp_text
     assert "SelectField" in tmp_text
     assert cmp_ids.key != tmp_ids.key
+    write_tmp_schema(tmp_schema, tmp_ids, automation=True, lead="bot@example.com")
+    tmp_auto = tmp_schema.read_text()
+    assert "FieldChanged" in tmp_auto
+    assert "tmp_typed" in tmp_auto
