@@ -1,6 +1,6 @@
 # Schema as code
 
-Everything in the **schema plane** is a Python declaration in your repo. stint imports it, registers every object under its alias, validates cross-references, and turns it into migration operations. There are no decorators: declarativeness comes from base classes with metaclasses (`IssueType`, `Project`), and dataclasses that self-register on construction (`CustomField`, `Screen`, `ScreenScheme`, `FieldConfiguration`, `Component`, `Version`, security-scheme types).
+Everything in the **schema plane** is a Python declaration in your repo. stint imports it, registers every object under its alias, validates cross-references, and turns it into migration operations. There are no decorators: declarativeness comes from base classes with metaclasses (`IssueType`, `Project`), and dataclasses that self-register on construction (`CustomField`, `Screen`, `ScreenScheme`, `FieldConfiguration`, `Component`, `Version`, `Priority`, `Resolution`, security-scheme types).
 
 ## Custom fields
 
@@ -375,6 +375,25 @@ Apply sends that target as Jira's `moveIssuesTo` (components) or
 including when no replacement is set. With no replacement, revision warns
 and leaves an in-use object in place; apply refuses the delete if issues
 still use it.
+
+## Priorities and resolutions
+
+Priority and resolution names are tenant-global catalogs. Declare the
+names the schema depends on so `stint check` can fail when the tenant
+renames or removes them:
+
+```python
+from stint import Priority, Resolution
+
+Priority(name="High")
+Resolution(name="Fixed")
+```
+
+Reflect reads `GET /rest/api/3/priority` and `GET /rest/api/3/resolution`.
+Check matches declared names exactly against that catalog. stint does
+not create, update, or delete priorities or resolutions. Priority
+schemes are a Jira Premium surface and are out of scope; check uses the
+global catalog, not per-project scheme membership.
 
 ## Project roles
 

@@ -22,6 +22,7 @@ from stint.dialects.jira.cloud._helpers import (
     _transport_body,
     _unassociated_fields_as_hidden,
 )
+from stint.dialects.jira.cloud.catalogs import CatalogsMixin
 from stint.dialects.jira.cloud.components import ComponentsMixin
 from stint.dialects.jira.cloud.data_plane import DataPlaneMixin
 from stint.dialects.jira.cloud.fields_v2 import FieldsV2Mixin
@@ -35,6 +36,8 @@ from stint.exceptions import ReflectionError
 from stint.registry import registry
 from stint.state.snapshot import (
     AutomationRuleSnapshot,
+    PrioritySnapshot,
+    ResolutionSnapshot,
     ServerInfoSnapshot,
     Snapshot,
 )
@@ -47,6 +50,7 @@ class JiraCloudDialect(
     FieldsV2Mixin,
     ScreensMixin,
     ProjectsMixin,
+    CatalogsMixin,
     ComponentsMixin,
     SecurityMixin,
     PermissionsMixin,
@@ -227,6 +231,8 @@ class JiraCloudDialect(
         if registry.automation_rules or registry.automation_rule_schemes:
             automation_rules = await self.reflect_automation_rules()
         components, versions = await self._reflect_components_and_versions(projects, scope, state)
+        priorities: dict[str, PrioritySnapshot] = await self.reflect_priorities()
+        resolutions: dict[str, ResolutionSnapshot] = await self.reflect_resolutions()
         return Snapshot(
             server_info=info,
             custom_fields=custom_fields,
@@ -248,6 +254,8 @@ class JiraCloudDialect(
             automation_rules=automation_rules,
             components=components,
             versions=versions,
+            priorities=priorities,
+            resolutions=resolutions,
         )
 
 

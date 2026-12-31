@@ -189,6 +189,10 @@ class Registry:
         self.versions: dict[str, Any] = {}
         self.component_replacements: dict[str, Any] = {}
         self.version_replacements: dict[str, Any] = {}
+        # Tenant-global priority and resolution names the schema depends on.
+        # Read-only catalog: check verifies the names exist; no create ops.
+        self.priorities: dict[str, Any] = {}
+        self.resolutions: dict[str, Any] = {}
 
     def _register(self, spec: RegistryKind, obj: Any) -> None:
         alias = spec.alias_of(obj)
@@ -361,6 +365,31 @@ class Registry:
         table[dropped] = replacement
         replacement._declared_module = module
 
+    def register_priority(self, priority: Any) -> None:
+        """Register a ``Priority``. Names are unique on the tenant."""
+        self._register_named_catalog(table=self.priorities, obj=priority, kind="Priority")
+
+    def register_resolution(self, resolution: Any) -> None:
+        """Register a ``Resolution``. Names are unique on the tenant."""
+        self._register_named_catalog(table=self.resolutions, obj=resolution, kind="Resolution")
+
+    def _register_named_catalog(self, *, table: dict[str, Any], obj: Any, kind: str) -> None:
+        alias = str(getattr(obj, "alias", "")).strip()
+        if not alias:
+            raise RegistryError(f"{kind} declaration requires a non-empty alias")
+        module = _declaring_module()
+        known = table.get(alias)
+        if known is not None and known is not obj:
+            _check_replace_on_reload(kind=kind, alias=alias, known=known, incoming_module=module)
+        name = str(getattr(obj, "name", "")).casefold()
+        for other_alias, other in table.items():
+            if other is obj or other_alias == alias:
+                continue
+            if str(getattr(other, "name", "")).casefold() == name:
+                raise RegistryError(f"{kind} {alias!r} reuses name {obj.name!r}, already declared as {other_alias!r}.")
+        table[alias] = obj
+        obj._declared_module = module
+
     def reset(self) -> None:
         """Used by tests to isolate state."""
         for spec in REGISTRY_KINDS:
@@ -371,6 +400,8 @@ class Registry:
         self.versions.clear()
         self.component_replacements.clear()
         self.version_replacements.clear()
+        self.priorities.clear()
+        self.resolutions.clear()
 
 
 registry = Registry()
