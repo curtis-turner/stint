@@ -33,6 +33,33 @@ class ServerInfoSnapshot:
 
 
 @dataclass(frozen=True)
+class CustomFieldContextSnapshot:
+    """One live custom-field context, with its bindings, options, and default."""
+
+    id: str
+    name: str
+    description: str = ""
+    is_global: bool = False
+    is_any_issue_type: bool = True
+    project_ids: tuple[str, ...] = ()
+    issue_type_ids: tuple[str, ...] = ()
+    options: Mapping[str, str] = field(default_factory=dict)
+    child_options: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    # Normalized Python default. None means Jira reported no default.
+    default: Any = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "project_ids", tuple(self.project_ids))
+        object.__setattr__(self, "issue_type_ids", tuple(self.issue_type_ids))
+        object.__setattr__(self, "options", _frozen_mapping(self.options))
+        object.__setattr__(
+            self,
+            "child_options",
+            {p: _frozen_mapping(c) for p, c in self.child_options.items()},
+        )
+
+
+@dataclass(frozen=True)
 class CustomFieldSnapshot:
     """One Jira custom field, with its options if it is a select-style type."""
 
@@ -47,6 +74,10 @@ class CustomFieldSnapshot:
     # None = reflection did not report it (dialect gap; skip comparison).
     # ""   = reported as missing → field has search template None.
     searcher_key: str | None = None
+    # Every live context. ``options`` / ``child_options`` stay the global
+    # (or first) context so existing callers keep working.
+    contexts: tuple[CustomFieldContextSnapshot, ...] = ()
+    default: Any = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "options", _frozen_mapping(self.options))
@@ -55,6 +86,7 @@ class CustomFieldSnapshot:
             "child_options",
             {p: _frozen_mapping(c) for p, c in self.child_options.items()},
         )
+        object.__setattr__(self, "contexts", tuple(self.contexts))
 
 
 @dataclass(frozen=True)

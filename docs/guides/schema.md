@@ -82,6 +82,42 @@ deletes its children first, which Jira requires. Team-managed (TMP)
 projects do not support cascading select — the TMP write surface rejects
 the type at plan time.
 
+### Field contexts
+
+Jira can scope a custom field to projects and issue types. Declare those
+bindings with `FieldContext`. `projects` are project keys; an empty tuple
+is the global context. `issue_types` are issue-type aliases; an empty
+tuple means every issue type. Jira rejects issue-type edits on the global
+context, so a global `FieldContext` cannot set `issue_types`.
+
+```python
+from stint import CustomField, FieldContext, SelectField
+
+severity_field = CustomField(
+    alias="bug_severity",
+    name="Severity",
+    type=SelectField,
+    options=["S1", "S2", "S3", "S4"],
+    contexts=[
+        FieldContext(
+            alias="plat",
+            name="Platform",
+            projects=("PLAT",),
+            issue_types=("bug",),
+            options=["P0", "P1", "P2"],
+            default="P1",
+        ),
+    ],
+)
+```
+
+Field-level `options` still manage the global context when `contexts` is
+empty, which is the historical behavior. A context whose `options` is
+omitted inherits the field-level list. `default=None` leaves the live
+default unmanaged. Autogenerate creates project-scoped contexts after
+`CreateProject`, diffs options per context, and refuses to delete the
+global context.
+
 ## System fields
 
 Attributes without a `CustomField` in their `Annotated` metadata are Jira

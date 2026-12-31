@@ -10,6 +10,7 @@ import respx
 from stint import APITokenAuth, create_engine
 from stint.client.http import JiraHTTPClient
 from stint.dialects.jira.cloud import JiraCloudDialect
+from tests._stubs import stub_field_context_nested_reads as _stub_field_context_nested_reads
 from tests._stubs import stub_project_roles_and_permission_schemes as _stub_project_roles_and_permission_schemes
 from tests._stubs import stub_workflows as _stub_workflows
 
@@ -75,6 +76,7 @@ def _stub_empty(mock: respx.MockRouter) -> None:
     mock.get(f"{CLOUD_ROOT}/issuesecurityschemes/project").mock(return_value=httpx.Response(200, json=_paginated([])))
     _stub_project_roles_and_permission_schemes(mock, CLOUD_ROOT)
     _stub_workflows(mock, CLOUD_ROOT)
+    _stub_field_context_nested_reads(mock, CLOUD_ROOT)
 
 
 # ── Detection ────────────────────────────────────────────────────────
@@ -182,6 +184,9 @@ async def test_cloud_field_search_expands_searcher_key():
                 ]
             ),
         )
+    )
+    respx.get(f"{CLOUD_ROOT}/field/customfield_10503/context").mock(
+        return_value=httpx.Response(200, json=_paginated([{"id": "ctx-text", "isGlobalContext": True}]))
     )
     async with _cloud_engine() as eng:
         snap = await eng.reflect()
@@ -580,6 +585,9 @@ async def test_reflect_select_field_keeps_description_through_options_rebuild():
             200,
             json=_paginated([{"id": 1, "value": "S1"}, {"id": 2, "value": "S2"}]),
         )
+    )
+    respx.get(f"{CLOUD_ROOT}/field/customfield_10041/context").mock(
+        return_value=httpx.Response(200, json=_paginated([{"id": "ctx-plain", "isGlobalContext": True}]))
     )
     async with _cloud_engine() as eng:
         snap = await eng.reflect()

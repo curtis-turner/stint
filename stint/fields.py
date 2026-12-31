@@ -12,7 +12,7 @@ name, and the dialect's reflection/state-file lookup ties them together.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from stint.exceptions import ConfigurationError
 
@@ -147,6 +147,44 @@ class ReadOnlyField(_FieldType):
 # pickers validate against Jira-side objects (versions, groups, users) that
 # exist independently of the field, so they don't take `options`.
 _SELECT_TYPES = (SelectField, MultiSelectField, RadioButtonsField, CheckboxesField)
+
+
+@dataclass(frozen=False)
+class FieldContext:
+    """One custom-field context: project and issue-type bindings, plus the
+    options and default that apply inside those bindings.
+
+    ``projects`` are project keys. An empty tuple means the global context
+    (every project that no other context claims). ``issue_types`` are
+    issue-type aliases. An empty tuple means every issue type.
+
+    ``options`` / ``child_options`` of ``None`` inherit the field-level
+    lists. A declared list replaces them for this context only.
+
+    ``default`` of ``None`` leaves the live default unmanaged. Any other
+    value is the default stint writes for this context.
+    """
+
+    alias: str
+    name: str = ""
+    description: str = ""
+    projects: tuple[str, ...] = ()
+    issue_types: tuple[str, ...] = ()
+    options: list[str] | None = None
+    child_options: dict[str, list[str]] | None = None
+    default: Any = None
+
+    def __post_init__(self) -> None:
+        if not self.alias:
+            raise ValueError("FieldContext requires a non-empty alias")
+        if not self.name:
+            self.name = self.alias
+        self.projects = tuple(self.projects)
+        self.issue_types = tuple(self.issue_types)
+        if self.options is not None:
+            self.options = list(self.options)
+        if self.child_options is not None:
+            self.child_options = {parent: list(children) for parent, children in self.child_options.items()}
 
 
 def jira_system_field_id(ref: str) -> str:
@@ -285,6 +323,12 @@ class CustomField:
     # Keys must all appear in `options` (the parent list); a parent with an
     # empty list (or absent from the dict) is a legal childless parent.
     child_options: dict[str, list[str]] = field(default_factory=dict)
+    # Extra contexts keyed by project / issue type. Empty means stint
+    # manages only the global/default context, which is the historical
+    # behavior. Field-level ``options`` still apply to that global context.
+    contexts: list[FieldContext] = field(default_factory=list)
+    # Default on the global context. None leaves the live default unmanaged.
+    default: Any = None
     # Declaring module for scoped autogenerate; recorded by the registry at
     # registration time (frame inspection), used to keep a field declared by
     # the --schema module in scope even when no scheme references it yet (M5).
@@ -318,7 +362,64 @@ class CustomField:
                     f"CustomField {self.alias!r}: child_options[{parent!r}] is empty; omit the key "
                     f"to declare a childless parent"
                 )
+        self._validate_contexts()
         # Lazy import to avoid cycles at module-load time.
         from stint.registry import registry
 
         registry.register_custom_field(self)
+
+    def _validate_contexts(self) -> None:
+        seen: set[str] = set()
+        global_aliases: list[str] = []
+        claimed_projects: dict[str, str] = {}
+        select_like = self.type in _SELECT_TYPES or self.type is CascadingSelectField
+        for ctx in self.contexts:
+            if not isinstance(ctx, FieldContext):
+                raise ValueError(f"CustomField {self.alias!r}: contexts entries must be FieldContext, got {ctx!r}")
+            if ctx.alias in seen:
+                raise ValueError(f"CustomField {self.alias!r}: duplicate context alias {ctx.alias!r}")
+            seen.add(ctx.alias)
+            if not ctx.projects:
+                global_aliases.append(ctx.alias)
+                if ctx.issue_types:
+                    raise ValueError(
+                        f"CustomField {self.alias!r}: global context {ctx.alias!r} cannot restrict issue types; "
+                        "Jira rejects issue-type edits on the global context"
+                    )
+            for project in ctx.projects:
+                previous = claimed_projects.get(project)
+                if previous is not None:
+                    raise ValueError(
+                        f"CustomField {self.alias!r}: project {project!r} is bound to both "
+                        f"context {previous!r} and {ctx.alias!r}"
+                    )
+                claimed_projects[project] = ctx.alias
+            options = self.options if ctx.options is None else ctx.options
+            child_options = self.child_options if ctx.child_options is None else ctx.child_options
+            if ctx.options is not None and not select_like:
+                raise ValueError(
+                    f"CustomField {self.alias!r}: context {ctx.alias!r} options only valid for select-style types"
+                )
+            if ctx.options is not None and select_like and not ctx.options:
+                raise ValueError(
+                    f"CustomField {self.alias!r}: context {ctx.alias!r} select-style options cannot be empty"
+                )
+            if ctx.child_options and self.type is not CascadingSelectField:
+                raise ValueError(
+                    f"CustomField {self.alias!r}: context {ctx.alias!r} child_options only valid "
+                    "for CascadingSelectField"
+                )
+            if self.type is CascadingSelectField:
+                for parent, children in child_options.items():
+                    if parent not in options:
+                        raise ValueError(
+                            f"CustomField {self.alias!r}: context {ctx.alias!r} child_options key {parent!r} "
+                            f"is not in options {options!r}"
+                        )
+                    if not children:
+                        raise ValueError(
+                            f"CustomField {self.alias!r}: context {ctx.alias!r} child_options[{parent!r}] is empty; "
+                            "omit the key to declare a childless parent"
+                        )
+        if len(global_aliases) > 1:
+            raise ValueError(f"CustomField {self.alias!r}: only one global context is allowed, got {global_aliases!r}")

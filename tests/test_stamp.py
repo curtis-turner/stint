@@ -312,6 +312,12 @@ def test_cli_stamp_smoke(tmp_path, monkeypatch, capsys):
     respx.get(f"{CLOUD_ROOT}/field/customfield_10042/context").mock(
         return_value=httpx.Response(200, json=_paginated([{"id": "ctx-1"}]))
     )
+    respx.get(f"{CLOUD_ROOT}/field/customfield_10043/context").mock(
+        return_value=httpx.Response(200, json=_paginated([{"id": "ctx-text", "isGlobalContext": True}]))
+    )
+    from tests._stubs import stub_field_context_nested_reads
+
+    stub_field_context_nested_reads(respx.mock, CLOUD_ROOT)
     respx.get(f"{CLOUD_ROOT}/field/customfield_10042/context/ctx-1/option").mock(
         return_value=httpx.Response(
             200,

@@ -77,7 +77,63 @@ def stamp(
     _stamp_workflows(state, snapshot_to_use, desired, report)
     _stamp_workflow_schemes(state, snapshot_to_use, desired, report)
     _stamp_automation_rules(state, snapshot_to_use, desired, report)
+    _stamp_custom_field_contexts(state, snapshot_to_use, desired, report)
     return report
+
+
+def _stamp_custom_field_contexts(state, snapshot, desired, report) -> None:
+    """Record declared context aliases against live contexts on stamped fields."""
+    from stint.state.file import CustomFieldContextMapping
+
+    project_ids = {key: mapping.id for key, mapping in state.projects.items() if mapping.id}
+    issue_ids = {alias: mapping.id for alias, mapping in state.issuetypes.items() if mapping.id}
+    for alias, want in desired.custom_fields.items():
+        field_mapping = state.custom_fields.get(alias)
+        if field_mapping is None or not want.contexts:
+            continue
+        live_field = snapshot.custom_fields.get(field_mapping.id)
+        if live_field is None:
+            continue
+        for ctx in want.contexts:
+            if ctx.alias in field_mapping.contexts:
+                continue
+            match = _match_live_context(ctx, live_field, project_ids, issue_ids)
+            if match is None:
+                report.unmatched.append(("custom_field_context", f"{alias}.{ctx.alias}"))
+                continue
+            field_mapping.contexts[ctx.alias] = CustomFieldContextMapping(
+                id=match.id,
+                options=dict(match.options),
+                child_options={p: dict(c) for p, c in match.child_options.items()},
+            )
+            report.matched.append(("custom_field_context", f"{alias}.{ctx.alias}", match.id))
+
+
+def _match_live_context(want, live_field, project_ids, issue_ids):
+    contexts = tuple(getattr(live_field, "contexts", ()) or ())
+    named = [item for item in contexts if item.name == want.name]
+    if len(named) == 1:
+        return named[0]
+    want_projects = {project_ids[key] for key in want.projects if key in project_ids}
+    want_issues = {issue_ids[alias] for alias in want.issue_types if alias in issue_ids}
+    if want.projects and len(want_projects) != len(set(want.projects)):
+        return None
+    if want.issue_types and len(want_issues) != len(set(want.issue_types)):
+        return None
+    bound = []
+    for item in contexts:
+        if want.projects:
+            if set(item.project_ids) != want_projects:
+                continue
+        elif not item.is_global:
+            continue
+        if want.issue_types:
+            if set(item.issue_type_ids) != want_issues:
+                continue
+        bound.append(item)
+    if len(bound) == 1:
+        return bound[0]
+    return None
 
 
 def _stamp_project_roles(state, snapshot, desired, report) -> None:

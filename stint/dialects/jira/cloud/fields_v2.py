@@ -22,6 +22,10 @@ from stint.dialects.jira.cloud._helpers import (
     _transport_body,
     _unassociated_fields_as_hidden,
 )
+from stint.dialects.jira.cloud.field_defaults import (
+    build_default_bean,
+    parse_default_value,
+)
 from stint.dialects.jira.cloud.reflect_scope import ReflectionScope
 from stint.exceptions import (
     BadRequestError,
@@ -32,6 +36,7 @@ from stint.exceptions import (
     TransportError,
 )
 from stint.state.snapshot import (
+    CustomFieldContextSnapshot,
     CustomFieldSnapshot,
     FieldConfigurationItemSnapshot,
     FieldConfigurationSchemeSnapshot,
@@ -177,52 +182,156 @@ class FieldsV2Mixin(CloudDialectBase):
                 continue
             payloads.append(entry)
         parsed = [common.parse_custom_field(entry) for entry in payloads]
-        select_style = [
-            cf
-            for cf in parsed
-            if common.is_select_style(cf.type_id) and (scope is None or scope.includes_field(cf.id, cf.name))
-        ]
-        options_list = await asyncio.gather(*(self._reflect_field_options(cf.id) for cf in select_style))
-        options_by_id = {cf.id: options for cf, options in zip(select_style, options_list, strict=True)}
+        scoped = [cf for cf in parsed if scope is None or scope.includes_field(cf.id, cf.name)]
+        reflected = await asyncio.gather(*(self._reflect_field_contexts(cf.id, cf.type_id) for cf in scoped))
+        contexts_by_id = {cf.id: contexts for cf, contexts in zip(scoped, reflected, strict=True)}
         result: dict[str, CustomFieldSnapshot] = {}
         for cf in parsed:
-            if cf.id in options_by_id:
-                parents, child_options = options_by_id[cf.id]
+            contexts = contexts_by_id.get(cf.id, ())
+            if contexts:
+                global_ctx = next((item for item in contexts if item.is_global), contexts[0])
                 cf = CustomFieldSnapshot(
                     id=cf.id,
                     name=cf.name,
                     type_id=cf.type_id,
-                    options=parents,
-                    child_options=child_options,
+                    options=dict(global_ctx.options),
+                    child_options={p: dict(c) for p, c in global_ctx.child_options.items()},
                     # The rebuilt snapshot must carry the parsed description:
                     # dropping it made every select-style field report "" and
                     # diff re-emit a description update forever (the
                     # bug_severity phantom). Same for searcher_key.
                     description=cf.description,
                     searcher_key=cf.searcher_key,
+                    contexts=contexts,
+                    default=global_ctx.default,
                 )
             result[cf.id] = cf
         return result
 
     async def _reflect_field_options(self, field_id: str) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
-        """Cloud: option fetch goes through the field context.
-
-        Order: list contexts for the field, pick the first one (the default
-        context), then list options under that context. Multi-context fields
-        are reflected against the default only in 0.1; full multi-context
-        support is a known gap. The list is flat; cascading children are the
-        entries whose ``optionId`` names a parent option.
-        """
+        """Cloud: option fetch goes through the global/default field context."""
         default_ctx_id = await self._default_context_id(field_id)
         if not default_ctx_id:
             return {}, {}
+        return await self._reflect_context_options(field_id, default_ctx_id)
+
+    async def _reflect_context_options(
+        self, field_id: str, context_id: str
+    ) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
         opts: list[dict[str, Any]] = []
         async for opt in common.paginate(
             self.client,
-            f"{self.api_root}/field/{field_id}/context/{default_ctx_id}/option",
+            f"{self.api_root}/field/{field_id}/context/{context_id}/option",
         ):
             opts.append(opt)
         return common.parse_field_options(opts)
+
+    async def _reflect_field_contexts(self, field_id: str, type_id: str) -> tuple[CustomFieldContextSnapshot, ...]:
+        """Reflect every context on one field, with bindings, options, and defaults."""
+        raw_contexts: list[dict[str, Any]] = []
+        async for ctx in common.paginate(self.client, f"{self.api_root}/field/{field_id}/context"):
+            raw_contexts.append(ctx)
+        if not raw_contexts:
+            return ()
+        project_maps = await self._context_project_maps(field_id)
+        issue_maps = await self._context_issue_type_maps(field_id)
+        defaults = await self._context_default_beans(field_id)
+        select_style = common.is_select_style(type_id)
+        snapshots: list[CustomFieldContextSnapshot] = []
+        for raw in raw_contexts:
+            context_id = str(raw.get("id") or "")
+            if not context_id:
+                continue
+            options: dict[str, str] = {}
+            child_options: dict[str, dict[str, str]] = {}
+            if select_style:
+                options, child_options = await self._reflect_context_options(field_id, context_id)
+            snapshots.append(
+                CustomFieldContextSnapshot(
+                    id=context_id,
+                    name=str(raw.get("name") or ""),
+                    description=str(raw.get("description") or ""),
+                    is_global=raw.get("isGlobalContext") is True,
+                    is_any_issue_type=raw.get("isAnyIssueType") is not False,
+                    project_ids=tuple(project_maps.get(context_id, ())),
+                    issue_type_ids=tuple(issue_maps.get(context_id, ())),
+                    options=options,
+                    child_options=child_options,
+                    default=parse_default_value(
+                        defaults.get(context_id),
+                        options=options,
+                        child_options=child_options,
+                    ),
+                )
+            )
+        return tuple(snapshots)
+
+    async def _context_project_maps(self, field_id: str) -> dict[str, tuple[str, ...]]:
+        grouped: dict[str, list[str]] = {}
+        try:
+            async for entry in common.paginate(self.client, f"{self.api_root}/field/{field_id}/context/projectmapping"):
+                context_id = str(entry.get("contextId") or "")
+                project_id = entry.get("projectId")
+                if context_id and project_id is not None:
+                    grouped.setdefault(context_id, []).append(str(project_id))
+        except (NotFoundError, PermissionError, BadRequestError):
+            return {}
+        return {context_id: tuple(ids) for context_id, ids in grouped.items()}
+
+    async def _context_issue_type_maps(self, field_id: str) -> dict[str, tuple[str, ...]]:
+        grouped: dict[str, list[str]] = {}
+        try:
+            async for entry in common.paginate(
+                self.client, f"{self.api_root}/field/{field_id}/context/issuetypemapping"
+            ):
+                context_id = str(entry.get("contextId") or "")
+                if not context_id or entry.get("isAnyIssueType") is True:
+                    continue
+                issue_type_id = entry.get("issueTypeId")
+                if issue_type_id is not None:
+                    grouped.setdefault(context_id, []).append(str(issue_type_id))
+        except (NotFoundError, PermissionError, BadRequestError):
+            return {}
+        return {context_id: tuple(ids) for context_id, ids in grouped.items()}
+
+    async def _context_default_beans(self, field_id: str) -> dict[str, dict[str, Any]]:
+        """Read per-context defaults. Prefer the replacement API, then the deprecated one."""
+        beans = await self._read_default_values_v2(field_id)
+        if beans is not None:
+            return beans
+        return await self._read_default_values_v1(field_id)
+
+    async def _read_default_values_v2(self, field_id: str) -> dict[str, dict[str, Any]] | None:
+        beans: dict[str, dict[str, Any]] = {}
+        try:
+            async for group in common.paginate(self.client, f"{self.api_root}/field/{field_id}/context/defaultValues"):
+                context_id = str(group.get("contextId") or "")
+                entries = group.get("defaultValues") or []
+                if not context_id or not isinstance(entries, list):
+                    continue
+                base = next(
+                    (entry for entry in entries if isinstance(entry, dict) and entry.get("isAnyIssueType") is True),
+                    None,
+                )
+                if base is None and entries and isinstance(entries[0], dict):
+                    base = entries[0]
+                value = (base or {}).get("value") if isinstance(base, dict) else None
+                if isinstance(value, dict):
+                    beans[context_id] = value
+        except (NotFoundError, BadRequestError, PermissionError, TransportError):
+            return None
+        return beans
+
+    async def _read_default_values_v1(self, field_id: str) -> dict[str, dict[str, Any]]:
+        beans: dict[str, dict[str, Any]] = {}
+        try:
+            async for entry in common.paginate(self.client, f"{self.api_root}/field/{field_id}/context/defaultValue"):
+                context_id = str(entry.get("contextId") or "")
+                if context_id:
+                    beans[context_id] = entry
+        except (NotFoundError, BadRequestError, PermissionError, TransportError):
+            return {}
+        return beans
 
     # ── Field configurations ─────────────────────────────────────────
     async def _reflect_field_configurations(self) -> dict[str, FieldConfigurationSnapshot]:
@@ -384,14 +493,16 @@ class FieldsV2Mixin(CloudDialectBase):
         value: str,
         *,
         parent_id: str | None = None,
+        context_id: str | None = None,
     ) -> str:
         """Cloud: POST options through the field context.
 
         ``parent_id`` creates a cascading child option under that parent
         option id (the v3 cascading shape: a flat entry whose ``optionId``
-        names the parent).
+        names the parent). ``context_id`` targets one context; omitted, the
+        global/default context is used.
         """
-        created = await self.add_custom_field_options(field_id, [value], parent_id=parent_id)
+        created = await self.add_custom_field_options(field_id, [value], parent_id=parent_id, context_id=context_id)
         return created[value]
 
     async def add_custom_field_options(
@@ -400,16 +511,18 @@ class FieldsV2Mixin(CloudDialectBase):
         values: Iterable[str],
         *,
         parent_id: str | None = None,
+        context_id: str | None = None,
     ) -> dict[str, str]:
         """POST options through the field context in batches of up to 1000.
 
         Returns ``value -> option id``. ``parent_id`` creates cascading
-        children under that parent option.
+        children under that parent option. ``context_id`` targets one
+        context; omitted, the global/default context is used.
         """
         pending = list(values)
         if not pending:
             return {}
-        ctx_id = await self._default_context_id(field_id)
+        ctx_id = context_id or await self._default_context_id(field_id)
         if not ctx_id:
             raise ReflectionError(f"Cloud field {field_id} has no context; cannot add option {pending[0]!r}")
         created: dict[str, str] = {}
@@ -467,9 +580,11 @@ class FieldsV2Mixin(CloudDialectBase):
         self,
         field_id: str,
         option_id: str,
+        *,
+        context_id: str | None = None,
     ) -> None:
         """Cloud: DELETE option through the field context."""
-        ctx_id = await self._default_context_id(field_id)
+        ctx_id = context_id or await self._default_context_id(field_id)
         if not ctx_id:
             raise ReflectionError(f"Cloud field {field_id} has no context; cannot delete option {option_id!r}")
         try:
@@ -500,6 +615,165 @@ class FieldsV2Mixin(CloudDialectBase):
                 ctx_id = str(contexts[0].get("id", "")) or None
         self._default_context_id_cache[field_id] = ctx_id
         return ctx_id
+
+    async def list_field_contexts(self, field_id: str) -> list[dict[str, Any]]:
+        contexts: list[dict[str, Any]] = []
+        async for ctx in common.paginate(self.client, f"{self.api_root}/field/{field_id}/context"):
+            contexts.append(ctx)
+        return contexts
+
+    async def create_field_context(
+        self,
+        field_id: str,
+        *,
+        name: str,
+        description: str = "",
+        project_ids: Iterable[str] = (),
+        issue_type_ids: Iterable[str] = (),
+    ) -> str:
+        body: dict[str, Any] = {"name": name, "description": description}
+        projects = [str(item) for item in project_ids]
+        issue_types = [str(item) for item in issue_type_ids]
+        if projects:
+            body["projectIds"] = projects
+        if issue_types:
+            body["issueTypeIds"] = issue_types
+        result = await self.client.post_json(f"{self.api_root}/field/{field_id}/context", json=body)
+        self._default_context_id_cache.pop(field_id, None)
+        return _expect_id(result, f"POST {self.api_root}/field/{field_id}/context")
+
+    async def update_field_context(
+        self,
+        field_id: str,
+        context_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> None:
+        body = _body(name=name, description=description)
+        if not body:
+            return
+        await self.client.put_json(f"{self.api_root}/field/{field_id}/context/{context_id}", json=body)
+
+    async def delete_field_context(self, field_id: str, context_id: str) -> None:
+        try:
+            await self.client.delete(f"{self.api_root}/field/{field_id}/context/{context_id}")
+        except NotFoundError:
+            pass
+        self._default_context_id_cache.pop(field_id, None)
+
+    async def assign_field_context_projects(
+        self, field_id: str, context_id: str, *, project_ids: Iterable[str]
+    ) -> None:
+        ids = [str(item) for item in project_ids]
+        if not ids:
+            return
+        await self.client.put_json(
+            f"{self.api_root}/field/{field_id}/context/{context_id}/project",
+            json={"projectIds": ids},
+        )
+
+    async def remove_field_context_projects(
+        self, field_id: str, context_id: str, *, project_ids: Iterable[str]
+    ) -> None:
+        ids = [str(item) for item in project_ids]
+        if not ids:
+            return
+        await self.client.post_json(
+            f"{self.api_root}/field/{field_id}/context/{context_id}/project/remove",
+            json={"projectIds": ids},
+        )
+
+    async def add_field_context_issue_types(
+        self,
+        field_id: str,
+        context_id: str,
+        *,
+        issue_type_ids: Iterable[str] = (),
+        any_issue_type: bool = False,
+    ) -> None:
+        body: dict[str, Any] = {}
+        if any_issue_type:
+            body["isAnyIssueType"] = True
+        else:
+            ids = [str(item) for item in issue_type_ids]
+            if not ids:
+                return
+            body["issueTypeIds"] = ids
+        await self.client.put_json(
+            f"{self.api_root}/field/{field_id}/context/{context_id}/issuetype",
+            json=body,
+        )
+
+    async def remove_field_context_issue_types(
+        self, field_id: str, context_id: str, *, issue_type_ids: Iterable[str]
+    ) -> None:
+        ids = [str(item) for item in issue_type_ids]
+        if not ids:
+            return
+        await self.client.post_json(
+            f"{self.api_root}/field/{field_id}/context/{context_id}/issuetype/remove",
+            json={"issueTypeIds": ids},
+        )
+
+    async def context_binding_ids(
+        self, field_id: str, context_id: str
+    ) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
+        """Return ``(project_ids, issue_type_ids, is_any_issue_type)`` for one context."""
+        projects = (await self._context_project_maps(field_id)).get(context_id, ())
+        issue_types = (await self._context_issue_type_maps(field_id)).get(context_id, ())
+        return projects, issue_types, not issue_types
+
+    async def field_context_option_maps(
+        self, field_id: str, context_id: str
+    ) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        return await self._reflect_context_options(field_id, context_id)
+
+    async def set_field_context_default(
+        self,
+        field_id: str,
+        context_id: str,
+        *,
+        type_id: str,
+        value: Any,
+        options: dict[str, str] | None = None,
+        child_options: dict[str, dict[str, str]] | None = None,
+    ) -> None:
+        bean = build_default_bean(
+            type_id=type_id,
+            context_id=context_id,
+            value=value,
+            options=options or {},
+            child_options=child_options or {},
+        )
+        try:
+            await self.client.put_json(
+                f"{self.api_root}/field/{field_id}/context/defaultValues",
+                json={
+                    "contexts": [
+                        {
+                            "contextId": int(context_id) if str(context_id).isdigit() else context_id,
+                            "mode": "merge",
+                            "defaultValues": [
+                                {
+                                    "isAnyIssueType": True,
+                                    "operation": "set",
+                                    "value": None
+                                    if value is None
+                                    else {k: v for k, v in bean.items() if k != "contextId"},
+                                }
+                            ],
+                        }
+                    ]
+                },
+            )
+            return
+        except (NotFoundError, BadRequestError):
+            pass
+        await self.client.put_json(
+            f"{self.api_root}/field/{field_id}/context/defaultValue",
+            json={"defaultValues": [bean]},
+        )
 
     # ── Field configurations (classic v1) / field schemes (v2) ───────
     async def create_field_configuration(

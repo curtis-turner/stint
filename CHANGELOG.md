@@ -15,6 +15,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `stint check` pins a labels guard's live advancedFields restore form and warns that runtime restore is still build-dependent.
 - `Screen(tabs=[ScreenTab(...)])` declares named screen tabs. Autogenerate diffs tabs by name, adds missing tabs, and maps the existing `fields=` form onto one implicit tab. Dropping a declared screen field or an undeclared named tab emits `remove_screen_tab_field` / `remove_screen_tab` when revision runs with `--allow-delete`; without that flag the extra membership stays a warning. The first declared tab still reuses Jira's default tab (`Field Tab` or `General`); a later named tab is added beside it.
 - Dropping a declared `Role` deletes it from Jira when revision runs with `--allow-delete`. If grants, security members, workflow restricts, or project actors still use the role, declare `RoleReplacement(dropped=..., migrate_to=...)` so apply sends Jira's `swap` and those references move to the remaining role. Revision refuses the delete while the schema still names the dropped role, and apply refuses a live in-use role that has no replacement.
+- `CustomField.contexts` declares Jira field contexts keyed by project and issue type. Autogenerate reflects every context, diffs options and defaults per context, and creates or updates project-scoped contexts after the project exists. Schemas that omit `contexts` still manage the global context.
 
 ### Changed
 

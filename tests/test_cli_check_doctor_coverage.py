@@ -118,10 +118,11 @@ def _stub_empty(mock: respx.MockRouter) -> None:
         return_value=httpx.Response(200, json={"issueSecuritySchemes": []})
     )
     mock.get(f"{CLOUD_ROOT}/issue/createmeta").mock(return_value=httpx.Response(200, json={"projects": []}))
-    from tests._stubs import stub_project_roles_and_permission_schemes, stub_workflows
+    from tests._stubs import stub_field_context_nested_reads, stub_project_roles_and_permission_schemes, stub_workflows
 
     stub_project_roles_and_permission_schemes(mock, CLOUD_ROOT)
     stub_workflows(mock, CLOUD_ROOT)
+    stub_field_context_nested_reads(mock, CLOUD_ROOT)
 
 
 def _mypermissions_body(global_key_states: dict[str, bool], project_key_states: dict[str, bool]) -> dict:
