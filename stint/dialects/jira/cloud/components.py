@@ -9,7 +9,13 @@ from stint.dialects.jira import common
 from stint.dialects.jira.cloud._base import CloudDialectBase
 from stint.dialects.jira.cloud._helpers import _body, _expect_id
 from stint.dialects.jira.cloud.reflect_scope import ReflectionScope
-from stint.exceptions import ConfigurationError, ReflectionError
+from stint.exceptions import (
+    AuthenticationError,
+    BadRequestError,
+    ConfigurationError,
+    PermissionError,
+    ReflectionError,
+)
 from stint.registry import registry
 from stint.state.snapshot import ComponentSnapshot, ProjectSnapshot, VersionSnapshot
 
@@ -272,10 +278,20 @@ class ComponentsMixin(CloudDialectBase):
                     f"delete_version: replacement id {move_issues_to!r} is not a Jira version id"
                 ) from exc
             body = {"moveFixIssuesTo": target, "moveAffectedIssuesTo": target}
-        await self.client.post_json(
-            f"{self.api_root}/version/{version_id}/removeAndSwap",
-            json=body,
-        )
+        try:
+            await self.client.post_json(
+                f"{self.api_root}/version/{version_id}/removeAndSwap",
+                json=body,
+            )
+        except (AuthenticationError, BadRequestError) as exc:
+            # Cloud answers version delete with 400 or 401 and this body when
+            # the caller lacks Administer Projects. Site admin is not enough.
+            if "does not have permission" in str(exc).lower():
+                raise PermissionError(
+                    f"version delete refused for {version_id}: {exc}. "
+                    "Jira requires Administer Projects on the project that contains the version."
+                ) from exc
+            raise
 
 
 def _one_named_id(kind: str, project_key: str, name: str, matches: list[str]) -> str | None:
