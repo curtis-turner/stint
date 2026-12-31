@@ -233,8 +233,7 @@ async def tmp_set_layout(
        layout item in the snapshot whose ``field_id`` matches. Copying
        that item preserves Jira-controlled fields (operations, provider,
        externalUuid, section) and rewrites position and required: those
-       belong to the source work type, and TMP schema cannot declare a
-       field required.
+       belong to the source work type.
 
     2. **A fresh ``read_layout`` of a sibling work type** -- when the
        snapshot doesn't carry the field (the field was created earlier in
@@ -256,11 +255,19 @@ async def tmp_set_layout(
     schema-only call with no snapshot at all still produces a working
     layout.
 
-    Reordering is still a deliberately deferred gap (no live capture to
-    validate a reorder algorithm against, and getting this wrong on a
-    full-replacement write would be a real, visible regression -- see
-    module docstring). New items are appended after ``kept_items`` in the
-    order they appear in ``desired.field_aliases``.
+    Declared field order is the IssueType attribute order. Project-scoped
+    custom items occupy the same layout slots they already hold; those
+    slots are refilled in declared order, and the position values already
+    used by those items are reassigned so ``write_layout``'s position sort
+    emits the declared sequence. System and GLOBAL items keep their
+    positions.
+
+    Required flags: when the work type binds a FieldConfiguration, each
+    item whose operations allow ``canModifyRequired`` is set from that
+    required list. Fields Jira will not let the client change (Summary,
+    for example) keep the live flag. When no FieldConfiguration is bound,
+    existing required flags stay as they are and new items are written
+    not-required.
 
     GLOBAL-scope custom items (``custom=True, global_=True`` -- e.g. Team,
     Start date, Sprint, tenant-wide fields) are unmanaged, like system
@@ -277,6 +284,7 @@ async def tmp_set_layout(
 
     next_position = max((item.position for item in kept_items), default=0) + 100
     new_items: list[TmpLayoutItem] = list(kept_items)
+    required_aliases = set(desired.required_aliases or ())
     for alias in desired.field_aliases:
         field_id = ctx.state.fields.get(alias)
         if field_id is None or field_id in kept_field_ids:
@@ -285,15 +293,19 @@ async def tmp_set_layout(
         if template is None:
             template = await _find_template_remote(ctx, field_id, skip_worktype_alias=worktype_alias)
         df = desired_all.fields.get(alias) if desired_all is not None else None
+        want_required = desired.required_aliases is not None and alias in required_aliases
         if template is not None:
             # The sibling's position and required flag belong to that work
-            # type. TMP schema cannot declare required, so a copied item is
-            # written as not required and appended after this layout's items.
-            new_items.append(dataclasses.replace(template, position=next_position, required=False))
+            # type. Position is rewritten below; required comes from this
+            # work type's declaration, or stays false when required is unmanaged.
+            new_items.append(dataclasses.replace(template, position=next_position, required=want_required))
         else:
-            new_items.append(_synthesize_template_item(field_id, alias, df, next_position))
+            new_items.append(_synthesize_template_item(field_id, alias, df, next_position, required=want_required))
         kept_field_ids.add(field_id)
         next_position += 100
+
+    ordered_items = _order_managed_items(new_items, desired, ctx.state.fields)
+    configured_items = tuple(_apply_required(item, desired, ctx.state.fields) for item in ordered_items)
 
     new_layout = TmpLayout(
         layout_id=current.layout_id,
@@ -304,7 +316,7 @@ async def tmp_set_layout(
             avatar_id=desired.avatar_id if desired.avatar_id is not None else current.owner.avatar_id,
             icon_url=current.owner.icon_url,
         ),
-        items=tuple(new_items),
+        items=configured_items,
     )
     written = await ctx.dialect.write_layout(
         project_id=ctx.project.project_id,
@@ -397,20 +409,75 @@ _SYNTHESIZED_OPERATIONS: dict[str, object] = {
 _SYNTHESIZED_PROVIDER: dict[str, str] = {"key": "jira-platform", "name": "Jira"}
 
 
+def _is_managed_custom(item: TmpLayoutItem) -> bool:
+    return item.custom and not item.global_
+
+
+def _order_managed_items(
+    items: list[TmpLayoutItem],
+    desired: TmpDesiredWorkType,
+    field_ids: dict[str, str],
+) -> list[TmpLayoutItem]:
+    """Refill project-scoped custom slots in declared attribute order."""
+    managed_indexes = [index for index, item in enumerate(items) if _is_managed_custom(item)]
+    if not managed_indexes:
+        return items
+    by_id = {item.field_id: item for item in items if _is_managed_custom(item)}
+    ordered: list[TmpLayoutItem] = []
+    seen: set[str] = set()
+    for alias in desired.field_aliases:
+        field_id = field_ids.get(alias)
+        if field_id is None or field_id not in by_id or field_id in seen:
+            continue
+        ordered.append(by_id[field_id])
+        seen.add(field_id)
+    for item in items:
+        if _is_managed_custom(item) and item.field_id not in seen:
+            ordered.append(item)
+            seen.add(item.field_id)
+    positions = sorted(items[index].position for index in managed_indexes)
+    reordered = list(items)
+    for index, item, position in zip(managed_indexes, ordered, positions, strict=True):
+        reordered[index] = dataclasses.replace(item, position=position)
+    return reordered
+
+
+def _required_wanted(item: TmpLayoutItem, desired: TmpDesiredWorkType, field_ids: dict[str, str]) -> bool:
+    required_ids = {field_ids[alias] for alias in desired.required_aliases or () if alias in field_ids}
+    if item.field_id in required_ids or item.key in required_ids:
+        return True
+    wanted_system = {name.casefold() for name in desired.required_system}
+    return item.key.casefold() in wanted_system or item.name.casefold() in wanted_system
+
+
+def _apply_required(
+    item: TmpLayoutItem,
+    desired: TmpDesiredWorkType,
+    field_ids: dict[str, str],
+) -> TmpLayoutItem:
+    if desired.required_aliases is None:
+        return item
+    if item.operations.get("canModifyRequired") is False:
+        return item
+    return dataclasses.replace(item, required=_required_wanted(item, desired, field_ids))
+
+
 def _synthesize_template_item(
     field_id: str,
     alias: str,
     desired_field: TmpDesiredField | None,
     position: int,
+    *,
+    required: bool = False,
 ) -> TmpLayoutItem:
     """Minimal ``TmpLayoutItem`` for a field with no source template.
 
     Used as the always-available fallback in ``tmp_set_layout``. Wire
     shape matches what a freshly-created field's Jira-side layout entry
     carries: ``custom=True``, ``global_=False``, ``section="primary"``,
-    ``required=False``, a fresh ``externalUuid``, and the operations and
-    provider maps Jira Cloud requires on PUT. Jira rehydrates the
-    response with the canonical item shape.
+    a fresh ``externalUuid``, and the operations and provider maps Jira
+    Cloud requires on PUT. Jira rehydrates the response with the
+    canonical item shape.
     """
     name = desired_field.name if desired_field is not None else alias
     type_key = desired_field.type_key if desired_field is not None else ""
@@ -422,7 +489,7 @@ def _synthesize_template_item(
         type_key=type_key,
         custom=True,
         global_=False,
-        required=False,
+        required=required,
         section="primary",
         position=position,
         external_uuid=str(uuid.uuid4()),

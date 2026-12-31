@@ -15,11 +15,11 @@ a raw 400 from a live create call. The supported set lives in
 ``stint/dialects/jira/tmp/types.py``; re-verify it with
 ``tools/tmp_type_probe.py``.
 
-Known gap: there is no schema-level way to mark a field required on a TMP
-work type today (``FieldConfiguration.required`` is CMP-only and forbidden
-for team-managed projects by ``ProjectMeta``). TMP fields are therefore
-always planned as not-required. Extending schema to cover this is a core
-change outside this package's isolation boundary, deferred to a later phase.
+Work-type field order follows the IssueType's declared ``Annotated``
+attribute order. Required flags come from an optional
+``IssueType.__field_configuration__``: ``required`` is the full set for
+fields whose layout operations allow ``canModifyRequired``. Omitting the
+field configuration leaves live required flags unmanaged.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 
 from stint.autogen.desired import DesiredAutomationRule, automation_rule_records
 from stint.dialects.jira.tmp.types import tmp_type_key_for
+from stint.exceptions import ConfigurationError
 from stint.fields import CustomField
 from stint.registry import registry as default_registry
 from stint.schema.project import Project
@@ -53,6 +54,10 @@ class TmpDesiredWorkType:
     description: str = ""
     field_aliases: tuple[str, ...] = ()  # in declared (Annotated) attribute order
     avatar_id: str | None = None
+    # None: live required flags stay unmanaged. A tuple (possibly empty) is
+    # the declared required custom-field aliases for this work type.
+    required_aliases: tuple[str, ...] | None = None
+    required_system: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -87,6 +92,34 @@ def _wired_field_aliases() -> set[str]:
     return wired
 
 
+def _required_from_field_configuration(
+    issue_type: type, field_aliases: tuple[str, ...]
+) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
+    """Read ``__field_configuration__.required`` for one team-managed work type.
+
+    ``None`` means the schema omitted a field configuration, so live required
+    flags stay unmanaged. Hidden fields are rejected earlier by ``ProjectMeta``.
+    """
+    field_configuration = getattr(issue_type, "__field_configuration__", None)
+    if field_configuration is None:
+        return None, ()
+    declared = set(field_aliases)
+    required_aliases: list[str] = []
+    required_system: list[str] = []
+    for ref in field_configuration.required:
+        if isinstance(ref, CustomField):
+            if ref.alias not in declared:
+                raise ConfigurationError(
+                    f"IssueType {issue_type.__name__!r} FieldConfiguration "
+                    f"{field_configuration.alias!r} marks {ref.alias!r} required, "
+                    f"but that field is not on the work type."
+                )
+            required_aliases.append(ref.alias)
+            continue
+        required_system.append(str(ref))
+    return tuple(required_aliases), tuple(required_system)
+
+
 def build_tmp_desired(project_cls: type[Project]) -> TmpDesired:
     """Read one ``Project`` subclass's ``__issuetypes__`` into a ``TmpDesired``.
 
@@ -116,12 +149,15 @@ def build_tmp_desired(project_cls: type[Project]) -> TmpDesired:
                 description=cf.description,
                 options=tuple(cf.options),
             )
+        required_aliases, required_system = _required_from_field_configuration(it, tuple(field_aliases))
         worktypes[it.__alias__] = TmpDesiredWorkType(
             alias=it.__alias__,
             name=it.__title__,
             description=getattr(it, "__description__", None) or "",
             field_aliases=tuple(field_aliases),
             avatar_id=(str(avatar) if (avatar := getattr(it, "__avatar__", None)) is not None else None),
+            required_aliases=required_aliases,
+            required_system=required_system,
         )
     project_module = getattr(project_cls, "_declared_module", "") or project_cls.__module__
     wired = _wired_field_aliases()

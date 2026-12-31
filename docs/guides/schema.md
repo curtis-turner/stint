@@ -239,6 +239,8 @@ class Bug(IssueType):
     root_cause: Annotated[str | None, root_cause_field] = None  # optional custom field
 ```
 
+Team-managed work types use the same attribute order as layout order. Bind `__field_configuration__` to mark fields required; `hidden` is company-managed only.
+
 Rules the metaclass enforces at definition time:
 
 - `__alias__` is required and must be unique (re-declaring from the *same module* replaces — that keeps imports from clobbering; a clash from a different module raises `RegistryError`).

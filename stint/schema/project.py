@@ -94,12 +94,12 @@ class ProjectMeta(StintMeta):
                         f"Team-managed projects do not support reusable screen "
                         f"schemes. Use per-issuetype screen field lists instead."
                     )
-                if getattr(it, "__field_configuration__", None) is not None:
+                field_configuration = getattr(it, "__field_configuration__", None)
+                if field_configuration is not None and getattr(field_configuration, "hidden", None):
                     raise ConfigurationError(
                         f"Project {name!r} is team-managed but its issuetype "
-                        f"{it.__name__!r} references a FieldConfiguration. "
-                        f"Team-managed projects do not support reusable field "
-                        f"configurations."
+                        f"{it.__name__!r} references a FieldConfiguration with hidden fields. "
+                        f"Team-managed layouts have no hidden flag."
                     )
             if getattr(cls, "__security_scheme__", None) is not None:
                 raise ConfigurationError(

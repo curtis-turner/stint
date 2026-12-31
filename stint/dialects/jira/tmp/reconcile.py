@@ -401,7 +401,13 @@ def _worktype_present(snapshot: TmpSnapshot, worktype_id: str) -> bool:
     return worktype_id in snapshot.layouts or worktype_id in snapshot.snapshot.issuetypes
 
 
-def _layout_drifted(current: TmpLayout, desired: TmpDesiredWorkType, desired_field_ids: set[str]) -> bool:
+def _layout_drifted(
+    current: TmpLayout,
+    desired: TmpDesiredWorkType,
+    desired_field_ids: set[str],
+    *,
+    field_ids: dict[str, str] | None = None,
+) -> bool:
     if current.owner.name != desired.name or current.owner.description != desired.description:
         return True
     if desired.avatar_id is not None and str(current.owner.avatar_id) != str(desired.avatar_id):
@@ -412,7 +418,33 @@ def _layout_drifted(current: TmpLayout, desired: TmpDesiredWorkType, desired_fie
     # would report drift -- and plan a full-replacement SetLayout that strips
     # them -- on every run, forever. Same treatment as system fields.
     current_custom_ids = {i.field_id for i in current.items if i.custom and not i.global_}
-    return current_custom_ids != desired_field_ids
+    if current_custom_ids != desired_field_ids:
+        return True
+    mapped = field_ids or {}
+    declared_order = tuple(mapped[alias] for alias in desired.field_aliases if mapped.get(alias) in desired_field_ids)
+    live_order = tuple(
+        item.field_id
+        for item in current.items
+        if item.custom and not item.global_ and item.field_id in desired_field_ids
+    )
+    if declared_order and live_order != declared_order:
+        return True
+    if desired.required_aliases is None:
+        return False
+    required_ids = {mapped[alias] for alias in desired.required_aliases if alias in mapped}
+    wanted_system = {name.casefold() for name in desired.required_system}
+    for item in current.items:
+        if item.operations.get("canModifyRequired") is False:
+            continue
+        wanted = (
+            item.field_id in required_ids
+            or item.key in required_ids
+            or item.key.casefold() in wanted_system
+            or item.name.casefold() in wanted_system
+        )
+        if item.required != wanted:
+            return True
+    return False
 
 
 def _patch_renamed_items(layout: TmpLayout, renamed: dict[str, str]) -> TmpLayout:
@@ -542,7 +574,7 @@ def plan_tmp(
         worktype_id = state.worktypes[alias]
         current_layout = snapshot.layouts.get(worktype_id)
         desired_field_ids = {state.fields[a] for a in dw.field_aliases}
-        if current_layout is None or _layout_drifted(current_layout, dw, desired_field_ids):
+        if current_layout is None or _layout_drifted(current_layout, dw, desired_field_ids, field_ids=state.fields):
             changes.append(SetLayout(alias))
 
     if allow_delete:
