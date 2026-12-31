@@ -149,6 +149,18 @@ class TmpEngine:
     async def reflect(self, *, project_key: str) -> TmpSnapshot:
         return await self.dialect.reflect(project_key=project_key)
 
+    async def check(
+        self,
+        project: type[Project],
+        state: StateFile,
+        *,
+        project_key: str,
+    ) -> CheckReport:
+        """Read-only team-managed drift check (see ``stint.dialects.jira.tmp.check``)."""
+        from stint.dialects.jira.tmp.check import check_tmp_project
+
+        return await check_tmp_project(self, project, state, project_key=project_key)
+
     async def close(self) -> None:
         await self.client.close()
 

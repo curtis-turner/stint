@@ -74,5 +74,10 @@ not manage those on TMP either. Cascading select is rejected at plan
 time. Field required flags and layout order are not declarable today.
 
 TMP writes have no downgrade. `stint apply --dry-run` is the preview.
+`stint check --dialect jira_cloud_tmp --project-key KEY` is the read-only
+drift check: it plans the same reconcile and reports every planned change
+as an error. Field enumeration pages with `first`/`after`. Layout item
+connections and `fieldOptions` reject cursor arguments, so a truncated
+read still fails loud rather than writing a partial layout.
 `--allow-delete` removes objects the schema no longer declares; it
 still does not undo a previous apply.

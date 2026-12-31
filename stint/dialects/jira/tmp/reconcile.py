@@ -404,6 +404,8 @@ def _worktype_present(snapshot: TmpSnapshot, worktype_id: str) -> bool:
 def _layout_drifted(current: TmpLayout, desired: TmpDesiredWorkType, desired_field_ids: set[str]) -> bool:
     if current.owner.name != desired.name or current.owner.description != desired.description:
         return True
+    if desired.avatar_id is not None and str(current.owner.avatar_id) != str(desired.avatar_id):
+        return True
     # Only project-scope custom items are managed: GLOBAL custom fields
     # (custom=True, global_=True -- e.g. Team, Start date, Sprint) cannot be
     # declared by a TMP schema, so counting them as "current but not desired"

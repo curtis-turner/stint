@@ -68,6 +68,7 @@ class CreateIssueType(Change):
     name: str
     description: str
     subtask: bool
+    avatar: str | None = None
 
 
 @dataclass
@@ -75,6 +76,7 @@ class UpdateIssueType(Change):
     alias: str
     name: str | None = None
     description: str | None = None
+    avatar: str | None = None
 
 
 @dataclass

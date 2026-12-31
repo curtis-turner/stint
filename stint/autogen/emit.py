@@ -519,21 +519,24 @@ def _emit_delete_custom_field(change: Any, allow_lockout: bool = False) -> str:
 def _emit_create_issue_type(change: Any, allow_lockout: bool = False) -> str:
     subtask_kv = ",\n        subtask=True" if change.subtask else ""
     desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    avatar_kv = f",\n        avatar={change.avatar!r}" if change.avatar else ""
     return (
         f"    await op.create_issuetype(\n"
         f"        alias={change.alias!r},\n"
-        f"        name={change.name!r}{desc_kv}{subtask_kv},\n"
+        f"        name={change.name!r}{desc_kv}{subtask_kv}{avatar_kv},\n"
         f"    )"
     )
 
 
 def _emit_update_issue_type(change: Any, allow_lockout: bool = False) -> str:
-    return _render_update(
-        "update_issuetype",
-        alias=change.alias,
-        name=change.name,
-        description=change.description,
-    )
+    kwargs = [f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    if change.avatar is not None:
+        kwargs.append(f"avatar={change.avatar!r}")
+    return _kwargs_call("op.update_issuetype", kwargs)
 
 
 def _emit_delete_issue_type(change: Any, allow_lockout: bool = False) -> str:

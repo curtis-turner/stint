@@ -63,6 +63,9 @@ class IssueTypeMeta(StintMeta):
             raise ConfigurationError(f"IssueType {name!r} is missing __alias__")
         if getattr(cls, "__title__", None) is None:
             cls.__title__ = name
+        avatar = getattr(cls, "__avatar__", None)
+        if avatar is not None and (not isinstance(avatar, int) or isinstance(avatar, bool) or avatar <= 0):
+            raise ConfigurationError(f"IssueType {name!r}: __avatar__ must be a positive Jira avatar id")
         cls.__custom_field_map__ = _extract_and_validate_custom_fields(cls)
         # Attach a `c` accessor so users can build queries with class-level
         # field references (e.g. ``Bug.c.severity == "S1"``). Imported lazily
@@ -344,6 +347,11 @@ class IssueType(BaseModel, metaclass=IssueTypeMeta):
       data plane then refuses an insert without a ``parent`` before sending
       the request (Jira rejects a parentless sub-task create anyway, but the
       guard fails early with a clear message).
+    - ``__avatar__``: optional Jira issue-type avatar id. When omitted, the
+      live avatar stays unmanaged. Company-managed create ignores
+      ``avatarId`` on POST, so stint creates the type and then PUTs the
+      declared id. Team-managed create and layout writes send the declared
+      id.
 
     Pydantic-typed attributes declare the data-plane fields. The same class is
     used both as a schema-plane object (declaring what issuetype to provision
@@ -379,3 +387,5 @@ class IssueType(BaseModel, metaclass=IssueTypeMeta):
     # from the alias). Used by the insert payload builder to refuse a
     # parentless create before the request is sent.
     __subtask__: typing.ClassVar[bool] = False
+    # Jira issue-type avatar id. None leaves the live avatar unmanaged.
+    __avatar__: typing.ClassVar[int | None] = None

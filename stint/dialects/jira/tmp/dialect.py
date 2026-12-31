@@ -480,84 +480,89 @@ class TmpDialect(AutomationRuleClient):
         to detect option drift; the `fieldOptions` sub-selection is the same
         shape already confirmed live on create_field/edit_field's responses).
 
-        Relay-paginated on the wire (`pageInfo.hasNextPage`), but cursor
-        pagination past the first page was never exercised live, so a
-        truncated result fails loud here rather than silently under-reporting
-        fields to reconcile against -- raise `page_size` or add cursor
-        support (with a fresh live capture to confirm the `after` argument)
-        before relying on this for a project with more fields than that.
+        Relay-paginated on the wire (`first`/`after`, `pageInfo.hasNextPage`
+        and `endCursor`; confirmed live). Pages until the connection ends.
+        A repeated or missing cursor fails loud rather than looping or
+        silently under-reporting. ``fieldOptions`` has no cursor arguments
+        on this gateway, so a truncated option list still fails loud.
         """
-        query = f"""
-        query StintTmpFieldEnumeration {{
-          jira {{
-            jiraProjectByKey(cloudId: {_gql_str(cloud_id)}, key: {_gql_str(project_key)}) {{
-              projectWithVisibleIssueTypeIds {{
-                fieldAssociationWithIssueTypes(first: {int(page_size)}) {{
-                  edges {{
-                    node {{
-                      field {{ fieldId name scope typeKey description }}
-                      fieldOptions {{
-                        edges {{ node {{ optionId value color @optIn(to: "JiraColorfulSingleSelect")
-                       {{ colorKey }} }} }}
-                        pageInfo {{ hasNextPage }}
+        associations: list[TmpFieldAssociation] = []
+        after: str | None = None
+        seen_cursors: set[str] = set()
+        while True:
+            after_arg = f", after: {_gql_str(after)}" if after is not None else ""
+            query = f"""
+            query StintTmpFieldEnumeration {{
+              jira {{
+                jiraProjectByKey(cloudId: {_gql_str(cloud_id)}, key: {_gql_str(project_key)}) {{
+                  projectWithVisibleIssueTypeIds {{
+                    fieldAssociationWithIssueTypes(first: {int(page_size)}{after_arg}) {{
+                      edges {{
+                        node {{
+                          field {{ fieldId name scope typeKey description }}
+                          fieldOptions {{
+                            edges {{ node {{ optionId value color @optIn(to: "JiraColorfulSingleSelect")
+                           {{ colorKey }} }} }}
+                            pageInfo {{ hasNextPage }}
+                          }}
+                        }}
                       }}
+                      pageInfo {{ hasNextPage endCursor }}
                     }}
                   }}
-                  pageInfo {{ hasNextPage }}
                 }}
               }}
             }}
-          }}
-        }}
-        """
-        data = await self._graphql.query(
-            FIELDS_GATEWAY_PATH,
-            query=query,
-            operation_name="StintTmpFieldEnumeration",
-            extra_headers=_FIELD_ENUMERATION_HEADERS,
-        )
-        project = data.get("jira", {}).get("jiraProjectByKey")
-        if not isinstance(project, dict):
-            raise TmpApiError(
-                f"field enumeration returned no project for key {project_key!r} -- "
-                "unknown project key, or the token cannot see it"
+            """
+            data = await self._graphql.query(
+                FIELDS_GATEWAY_PATH,
+                query=query,
+                operation_name="StintTmpFieldEnumeration",
+                extra_headers=_FIELD_ENUMERATION_HEADERS,
             )
-        conn = project["projectWithVisibleIssueTypeIds"]["fieldAssociationWithIssueTypes"]
-        if conn["pageInfo"].get("hasNextPage"):
-            raise TmpApiError(
-                f"field enumeration for {project_key!r} has more than {page_size} fields; "
-                "cursor pagination is not implemented -- see enumerate_fields docstring"
-            )
-        associations: list[TmpFieldAssociation] = []
-        for edge in conn["edges"]:
-            node = edge["node"]
-            type_key = str(node["field"].get("typeKey", ""))
-            options_conn = node.get("fieldOptions") or {}
-            options: tuple[TmpFieldOption, ...] = ()
-            if _tmp_field_has_options(type_key):
-                page_info = options_conn.get("pageInfo")
-                if not isinstance(page_info, dict):
-                    raise TmpApiError(
-                        f"field options for {node['field'].get('fieldId', '')!r} returned no pageInfo: "
-                        f"{str(options_conn)[:200]!r}"
-                    )
-                if page_info.get("hasNextPage"):
-                    raise TmpApiError(
-                        f"field options for {node['field'].get('fieldId', '')!r} have more values than the "
-                        "gateway returned (pageInfo.hasNextPage); cursor pagination is not implemented"
-                    )
-                options = tuple(_parse_field_option(option["node"]) for option in (options_conn.get("edges") or []))
-            associations.append(
-                TmpFieldAssociation(
-                    field_id=str(node["field"]["fieldId"]),
-                    name=str(node["field"].get("name", "")),
-                    scope=str(node["field"].get("scope", "")),
-                    type_key=type_key,
-                    description=str(node["field"].get("description", "")),
-                    options=options,
+            project = data.get("jira", {}).get("jiraProjectByKey")
+            if not isinstance(project, dict):
+                raise TmpApiError(
+                    f"field enumeration returned no project for key {project_key!r} -- "
+                    "unknown project key, or the token cannot see it"
                 )
-            )
-        return associations
+            conn = project["projectWithVisibleIssueTypeIds"]["fieldAssociationWithIssueTypes"]
+            for edge in conn["edges"]:
+                associations.append(self._parse_enumerated_field(edge["node"]))
+            page_info = conn.get("pageInfo") or {}
+            if not page_info.get("hasNextPage"):
+                return associations
+            cursor = page_info.get("endCursor")
+            if not cursor or str(cursor) in seen_cursors:
+                raise TmpApiError(f"field enumeration for {project_key!r} reported hasNextPage without a new endCursor")
+            seen_cursors.add(str(cursor))
+            after = str(cursor)
+
+    def _parse_enumerated_field(self, node: dict[str, Any]) -> TmpFieldAssociation:
+        type_key = str(node["field"].get("typeKey", ""))
+        options_conn = node.get("fieldOptions") or {}
+        options: tuple[TmpFieldOption, ...] = ()
+        if _tmp_field_has_options(type_key):
+            page_info = options_conn.get("pageInfo")
+            if not isinstance(page_info, dict):
+                raise TmpApiError(
+                    f"field options for {node['field'].get('fieldId', '')!r} returned no pageInfo: "
+                    f"{str(options_conn)[:200]!r}"
+                )
+            if page_info.get("hasNextPage"):
+                raise TmpApiError(
+                    f"field options for {node['field'].get('fieldId', '')!r} have more values than the "
+                    "gateway returned (pageInfo.hasNextPage); fieldOptions has no cursor arguments"
+                )
+            options = tuple(_parse_field_option(option["node"]) for option in (options_conn.get("edges") or []))
+        return TmpFieldAssociation(
+            field_id=str(node["field"]["fieldId"]),
+            name=str(node["field"].get("name", "")),
+            scope=str(node["field"].get("scope", "")),
+            type_key=type_key,
+            description=str(node["field"].get("description", "")),
+            options=options,
+        )
 
     def _layout_key(self, project_id: str, issuetype_id: int) -> tuple[str, int]:
         return (str(project_id), int(issuetype_id))
@@ -636,7 +641,8 @@ class TmpDialect(AutomationRuleClient):
                 raise TmpApiError(
                     f"layout {result.get('id')!r} container {i} ({container['containerType']!r}) "
                     "has more items than the gateway returned (pageInfo.hasNextPage); "
-                    "cursor pagination is not implemented -- see read_layout docstring"
+                    "the layout connection rejects cursor arguments, so a truncated "
+                    "read cannot be completed -- see read_layout docstring"
                 )
         configuration_items = cfg["metadata"]["configuration"]["items"]
         if not isinstance(configuration_items.get("pageInfo"), dict):
@@ -647,8 +653,8 @@ class TmpDialect(AutomationRuleClient):
         if configuration_items["pageInfo"].get("hasNextPage"):
             raise TmpApiError(
                 f"layout {result.get('id')!r} configuration has more items than the gateway "
-                "returned (pageInfo.hasNextPage); cursor pagination is not implemented -- "
-                "see read_layout docstring"
+                "returned (pageInfo.hasNextPage); the layout connection rejects cursor "
+                "arguments, so a truncated read cannot be completed -- see read_layout docstring"
             )
 
         owner_node = next(
@@ -914,6 +920,7 @@ class TmpDialect(AutomationRuleClient):
                 description=str(it.get("description", "")),
                 subtask=bool(it.get("subtask", False)),
                 project_scoped=True,
+                avatar_id=str(it.get("avatarId") or ""),
             )
             for it in raw
         ]

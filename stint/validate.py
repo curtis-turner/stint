@@ -149,11 +149,11 @@ def validate() -> list[str]:
     # this loop catches schemes constructed with a mutated registry for
     # tests, and doubles as the documented "stint validate rejects unknown
     # permission keys" rule.
-    from stint.schema.permissions import KNOWN_PERMISSION_KEYS
+    from stint.schema.permissions import is_permission_key
 
     for alias, scheme in registry.permission_schemes.items():
         for permission in getattr(scheme, "grants", {}) or {}:
-            if permission not in KNOWN_PERMISSION_KEYS:
+            if not is_permission_key(permission):
                 problems.append(f"PermissionScheme {alias!r} grants unknown permission key {permission!r}.")
 
     # Every Workflow referenced by a WorkflowScheme (default or mappings)

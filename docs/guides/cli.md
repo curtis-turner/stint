@@ -12,7 +12,7 @@ $ stint --help
 |---|---|
 | `stint validate` | Run schema-level checks on a Python schema module. **No network calls.** |
 | `stint doctor` | Read-only permission preflight: print which stint operations the authenticated account can do (verified live against `/mypermissions` and the rule API), so a permission gap surfaces before a run, not as a 403 mid-run. See [permissions](permissions.md). |
-| `stint check` | Runtime schema check: compare declared projects against the live tenant (one reflect per run, plus createmeta per project, read-only). Nested reads cover state ids and declared names. Non-zero exit on errors. Degrades to createmeta-only when the token lacks Administer Jira. |
+| `stint check` | Runtime schema check: compare declared projects against the live tenant (one reflect per run, plus createmeta per project, read-only). Nested reads cover state ids and declared names. Non-zero exit on errors. Degrades to createmeta-only when the token lacks Administer Jira. Team-managed: `--dialect jira_cloud_tmp --project-key KEY`. |
 | `stint stamp` | Brownfield: populate the state file by matching schema declarations to *existing* Jira objects (read-only, no writes). Nested reads cover state ids and declared names. `--revision` must name a migration in `--migrations-dir`. |
 | `stint reflect` | Reflect the whole tenant into a snapshot (`ServerInfoSnapshot`-shaped) and print it as YAML (default) or JSON. Useful for the [autogen](migrations.md) diff to work with. |
 | `stint revision` | Create a new migration file: empty skeleton, `--merge` to join heads, or `--autogenerate` to diff the schema against a live environment. |
@@ -87,3 +87,5 @@ The same call is available to a running service, so it can fail fast at startup 
 report = await engine.check(MyProject, state)
 report.raise_for_errors()  # ConfigurationError naming every problem
 ```
+
+Team-managed projects use the same command with `--dialect jira_cloud_tmp --project-key KEY`. That path reflects one project, plans the same reconcile `stint apply --dry-run` would print, and reports every planned change as an error. `--project-key` is required for the team-managed dialect and rejected for company-managed.

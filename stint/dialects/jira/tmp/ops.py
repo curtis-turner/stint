@@ -175,13 +175,16 @@ async def tmp_upsert_worktype(ctx: TmpApplyContext, desired: TmpDesiredWorkType)
             ctx.state.worktypes[desired.alias] = wt.id
             ctx.persist()
             return
-    result = await ctx.dialect.create_worktype(
-        project_id=ctx.project.project_id,
-        project_uuid=ctx.project.project_uuid,
-        name=desired.name,
-        description=desired.description,
-        external_uuid=_worktype_external_uuid(ctx.project.project_uuid, desired.alias),
-    )
+    create_kwargs: dict[str, Any] = {
+        "project_id": ctx.project.project_id,
+        "project_uuid": ctx.project.project_uuid,
+        "name": desired.name,
+        "description": desired.description,
+        "external_uuid": _worktype_external_uuid(ctx.project.project_uuid, desired.alias),
+    }
+    if desired.avatar_id is not None:
+        create_kwargs["avatar_id"] = int(desired.avatar_id)
+    result = await ctx.dialect.create_worktype(**create_kwargs)
     ctx.state.worktypes[desired.alias] = result.id
     ctx.persist()
 
@@ -298,7 +301,7 @@ async def tmp_set_layout(
             id=current.owner.id,
             name=desired.name,
             description=desired.description,
-            avatar_id=current.owner.avatar_id,
+            avatar_id=desired.avatar_id if desired.avatar_id is not None else current.owner.avatar_id,
             icon_url=current.owner.icon_url,
         ),
         items=tuple(new_items),

@@ -146,6 +146,8 @@ def test_control_field_guard_registers_and_validates():
     with pytest.raises(RegistryError, match="allowed_writers is required"):
         ControlFieldGuard(alias="bad", allowed_writers=[])
     with pytest.raises(RegistryError, match="unsupported on_violation"):
+        ControlFieldGuard(alias="bad", allowed_writers=[User("svc@example.com")], on_violation=["revert", "sms"])
+    with pytest.raises(RegistryError, match="webhook_url"):
         ControlFieldGuard(alias="bad", allowed_writers=[User("svc@example.com")], on_violation=["revert", "webhook"])
     with pytest.raises(RegistryError, match="must include 'revert'"):
         ControlFieldGuard(alias="bad", allowed_writers=[User("svc@example.com")], on_violation=["comment"])

@@ -48,6 +48,7 @@ class DesiredIssueType:
     name: str
     description: str
     subtask: bool = False
+    avatar: str | None = None
 
 
 @dataclass(frozen=True)
@@ -568,6 +569,7 @@ def build_desired_snapshot(
             name=getattr(it_cls, "__title__", alias),
             description=getattr(it_cls, "__description__", "") or "",
             subtask=getattr(it_cls, "__subtask__", False),
+            avatar=(str(avatar) if (avatar := getattr(it_cls, "__avatar__", None)) is not None else None),
         )
 
     # ── Screens ──────────────────────────────────────────────────────

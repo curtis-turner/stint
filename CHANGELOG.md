@@ -8,6 +8,11 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `IssueType.__avatar__` declares a Jira avatar id. Company-managed create PUTs the id after POST, because Cloud ignores `avatarId` on create. Team-managed create and layout writes send the declared id. Omitting `__avatar__` leaves the live avatar unmanaged.
+- `ControlFieldGuard.on_violation` accepts `notify` and `webhook`. Notify emails `notify_to` (`initiator` by default). Webhook POSTs an empty body to `webhook_url`.
+- Permission schemes accept app-defined `appKey__permission` keys. `stint check` rejects a declared key that `GET /permissions` does not list.
+- Team-managed field enumeration pages with `first`/`after`. `stint check --dialect jira_cloud_tmp --project-key` reports team-managed drift.
+- `stint check` pins a labels guard's live advancedFields restore form and warns that runtime restore is still build-dependent.
 - `Screen(tabs=[ScreenTab(...)])` declares named screen tabs. Autogenerate diffs tabs by name, adds missing tabs, and maps the existing `fields=` form onto one implicit tab. Dropping a declared screen field or an undeclared named tab emits `remove_screen_tab_field` / `remove_screen_tab` when revision runs with `--allow-delete`; without that flag the extra membership stays a warning. The first declared tab still reuses Jira's default tab (`Field Tab` or `General`); a later named tab is added beside it.
 - Dropping a declared `Role` deletes it from Jira when revision runs with `--allow-delete`. If grants, security members, workflow restricts, or project actors still use the role, declare `RoleReplacement(dropped=..., migrate_to=...)` so apply sends Jira's `swap` and those references move to the remaining role. Revision refuses the delete while the schema still names the dropped role, and apply refuses a live in-use role that has no replacement.
 

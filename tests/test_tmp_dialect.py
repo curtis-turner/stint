@@ -285,7 +285,10 @@ def _field_node(field_id: str, name: str, scope: str, type_key: str, options: li
     }
 
 
-def _enumeration_response(edges: list[dict], *, has_next_page: bool = False) -> dict:
+def _enumeration_response(edges: list[dict], *, has_next_page: bool = False, end_cursor: str | None = None) -> dict:
+    page_info: dict[str, object] = {"hasNextPage": has_next_page}
+    if end_cursor is not None:
+        page_info["endCursor"] = end_cursor
     return {
         "data": {
             "jira": {
@@ -293,7 +296,7 @@ def _enumeration_response(edges: list[dict], *, has_next_page: bool = False) -> 
                     "projectWithVisibleIssueTypeIds": {
                         "fieldAssociationWithIssueTypes": {
                             "edges": edges,
-                            "pageInfo": {"hasNextPage": has_next_page},
+                            "pageInfo": page_info,
                         }
                     }
                 }
@@ -372,9 +375,30 @@ async def test_enumerate_fields_ignores_missing_options_on_non_option_types():
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_enumerate_fields_raises_loud_on_truncation():
+async def test_enumerate_fields_paginates_when_truncated():
+    first = _field_node("customfield_1", "One", "PROJECT", "text")
+    second = _field_node("customfield_2", "Two", "PROJECT", "text")
+    page1 = _enumeration_response([first], has_next_page=True, end_cursor="c1")
+    page2 = _enumeration_response([second], has_next_page=False)
+    respx.post(GATEWAY_URL).mock(side_effect=[httpx.Response(200, json=page1), httpx.Response(200, json=page2)])
+    fields = await _dialect().enumerate_fields(cloud_id="cid", project_key="VM", page_size=1)
+    assert [field.field_id for field in fields] == ["customfield_1", "customfield_2"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_enumerate_fields_raises_when_cursor_missing():
     respx.post(GATEWAY_URL).mock(return_value=httpx.Response(200, json=_enumeration_response([], has_next_page=True)))
-    with pytest.raises(TmpApiError, match="cursor pagination is not implemented"):
+    with pytest.raises(TmpApiError, match="endCursor"):
+        await _dialect().enumerate_fields(cloud_id="cid", project_key="VM", page_size=1)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_enumerate_fields_raises_when_cursor_repeats():
+    page = _enumeration_response([], has_next_page=True, end_cursor="same")
+    respx.post(GATEWAY_URL).mock(return_value=httpx.Response(200, json=page))
+    with pytest.raises(TmpApiError, match="endCursor"):
         await _dialect().enumerate_fields(cloud_id="cid", project_key="VM", page_size=1)
 
 
