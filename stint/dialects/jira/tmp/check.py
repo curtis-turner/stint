@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from stint.check import CheckReport
+from stint.check import CheckReport, check_declared_catalogs_from_client
 from stint.dialects.jira.tmp.desired import build_tmp_desired
 from stint.dialects.jira.tmp.reconcile import find_untracked_fields, plan_tmp, plan_tmp_automation, sort_tmp_changes
 from stint.dialects.jira.tmp.state import TmpState, from_project_state
@@ -56,4 +56,5 @@ async def check_tmp_project(
         report.warnings.append(
             f"untracked field {untracked.field_id} ({untracked.name!r}) is on the project and not in schema"
         )
+    await check_declared_catalogs_from_client(getattr(engine, "client", None), report)
     return report

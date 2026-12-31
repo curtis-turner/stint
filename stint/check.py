@@ -11,7 +11,8 @@ Findings split by severity:
 
 - **errors** — the declared schema cannot work against this tenant as-is:
   a declared custom field or option is missing, an issuetype is gone or not
-  on the project, a field is not on the create screen.
+  on the project, a field is not on the create screen, a declared priority
+  or resolution name is missing from the tenant catalog.
 - **warnings** — drift worth knowing about but not fatal: extra options on
   the tenant, renamed issuetype/field descriptions.
 
@@ -38,6 +39,7 @@ from stint.fields import (
     jira_system_field_id,
 )
 from stint.holders import HolderKind, holder_kind_key, is_holder_kind
+from stint.registry import registry
 from stint.roles import casefold_role_index, held_role_ids, role_named
 from stint.schema.permissions import ProjectRole
 from stint.schema.roles import Group, User
@@ -153,6 +155,11 @@ async def check_project(
     await _check_guards(dialect, project_cls, state, snapshot, report)
     await _check_workflows(dialect, project_cls, state, snapshot, report)
     await _report_schema_drift(dialect, project_cls, snapshot, state, report)
+    _check_declared_catalog_names(
+        priorities=snapshot.priorities,
+        resolutions=snapshot.resolutions,
+        report=report,
+    )
     return report
 
 
@@ -226,6 +233,118 @@ async def _check_createmeta_only(
         f"membership, screens, schemes, roles, guard health and workflow lockout are "
         f"NOT verified with this token."
     )
+    await _check_declared_catalogs_from_dialect(dialect, report)
+
+
+def _declared_catalog_needed() -> bool:
+    return bool(registry.priorities or registry.resolutions)
+
+
+def _live_catalog_names(catalog: Any) -> dict[str, str]:
+    """Casefolded live name -> the tenant's spelling."""
+    names: dict[str, str] = {}
+    for item in (catalog or {}).values():
+        name = str(getattr(item, "name", "") or "")
+        if name:
+            names[name.casefold()] = name
+    return names
+
+
+def _check_declared_catalog_names(
+    *,
+    priorities: Any,
+    resolutions: Any,
+    report: CheckReport,
+) -> None:
+    """Error when a declared priority or resolution name is missing.
+
+    Matching is exact: issue writes send ``{"name": ...}``, so a case-only
+    drift is still a missing name. Priority schemes (Premium) are out of
+    scope; this compares against the global catalog.
+    """
+    _check_one_catalog(
+        kind="priority",
+        declared=registry.priorities,
+        live=_live_catalog_names(priorities),
+        report=report,
+    )
+    _check_one_catalog(
+        kind="resolution",
+        declared=registry.resolutions,
+        live=_live_catalog_names(resolutions),
+        report=report,
+    )
+
+
+def _check_one_catalog(
+    *,
+    kind: str,
+    declared: dict[str, Any],
+    live: dict[str, str],
+    report: CheckReport,
+) -> None:
+    live_exact = set(live.values())
+    live_listed = ", ".join(sorted(live_exact)) or "(none)"
+    for item in declared.values():
+        name = str(getattr(item, "name", "") or "")
+        if name in live_exact:
+            continue
+        folded = live.get(name.casefold())
+        if folded is not None:
+            report.errors.append(f"declared {kind} {name!r} is not on the tenant; live spelling is {folded!r}")
+            continue
+        report.errors.append(f"declared {kind} {name!r} does not exist on the tenant; live {kind} names: {live_listed}")
+
+
+async def _check_declared_catalogs_from_dialect(dialect: Any, report: CheckReport) -> None:
+    """Read the catalogs when tenant reflection was skipped.
+
+    ``GET /priority`` and ``GET /resolution`` need permission to access
+    Jira, not Administer Jira, so a degraded check can still verify
+    declared names.
+    """
+    if not _declared_catalog_needed():
+        return
+    reflect_priorities = getattr(dialect, "reflect_priorities", None)
+    reflect_resolutions = getattr(dialect, "reflect_resolutions", None)
+    if reflect_priorities is None or reflect_resolutions is None:
+        report.infos.append("priority and resolution catalogs were not verified: this dialect cannot list them")
+        return
+    try:
+        priorities = await reflect_priorities()
+        resolutions = await reflect_resolutions()
+    except PermissionError as exc:
+        report.infos.append(f"priority and resolution catalogs were not verified ({exc})")
+        return
+    _check_declared_catalog_names(priorities=priorities, resolutions=resolutions, report=report)
+
+
+async def check_declared_catalogs_from_client(client: Any, report: CheckReport) -> None:
+    """Team-managed check: list the same catalogs through the HTTP client."""
+    if not _declared_catalog_needed():
+        return
+    if client is None:
+        report.infos.append("priority and resolution catalogs were not verified: no HTTP client is available")
+        return
+    try:
+        raw_priorities = await client.get_json("/rest/api/3/priority")
+        raw_resolutions = await client.get_json("/rest/api/3/resolution")
+    except PermissionError as exc:
+        report.infos.append(f"priority and resolution catalogs were not verified ({exc})")
+        return
+    from stint.dialects.jira.cloud.catalogs import _parse_named_catalog
+    from stint.exceptions import ReflectionError
+    from stint.state.snapshot import PrioritySnapshot, ResolutionSnapshot
+
+    try:
+        priorities = _parse_named_catalog(raw_priorities, path="/rest/api/3/priority", snapshot_cls=PrioritySnapshot)
+        resolutions = _parse_named_catalog(
+            raw_resolutions, path="/rest/api/3/resolution", snapshot_cls=ResolutionSnapshot
+        )
+    except ReflectionError as exc:
+        report.errors.append(str(exc))
+        return
+    _check_declared_catalog_names(priorities=priorities, resolutions=resolutions, report=report)
 
 
 def _check_field_configurations(

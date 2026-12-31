@@ -78,6 +78,7 @@ from stint.schema.permissions import (
     ProjectRole,
     Reporter,
 )
+from stint.schema.priorities import Priority, Resolution
 from stint.schema.roles import Group, Role, RoleReplacement, User
 from stint.schema.security import SecurityLevel, SecurityLevelMember, SecurityScheme
 from stint.schema.workflows import Permission, Status, Transition, Workflow, WorkflowScheme
@@ -139,6 +140,7 @@ __all__ = [
     "Permission",
     "PermissionError",
     "PermissionScheme",
+    "Priority",
     "Project",
     "ProjectLead",
     "ProjectPickerField",
@@ -148,6 +150,7 @@ __all__ = [
     "ReflectionError",
     "RegistryError",
     "Reporter",
+    "Resolution",
     "Role",
     "RoleReplacement",
     "Screen",

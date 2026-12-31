@@ -15,6 +15,7 @@ from stint.schema.permissions import (
     ProjectRole,
     Reporter,
 )
+from stint.schema.priorities import Priority, Resolution
 from stint.schema.project import Project
 from stint.schema.roles import Group, User
 from stint.schema.screen import Screen, ScreenScheme, ScreenTab
@@ -30,10 +31,12 @@ __all__ = [
     "IssueType",
     "Permission",
     "PermissionScheme",
+    "Priority",
     "Project",
     "ProjectLead",
     "ProjectRole",
     "Reporter",
+    "Resolution",
     "Screen",
     "ScreenScheme",
     "ScreenTab",

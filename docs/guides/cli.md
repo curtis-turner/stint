@@ -70,7 +70,7 @@ $ stint upgrade --env prod
 
 `stint check` answers the question `stint validate` cannot: does the tenant STILL match the code, right now? It reflects the tenant once per run (plus the create-metadata endpoint for each declared project — nothing written). Nested reads — field contexts and options, screen tabs, project roles, permission bindings, and security-scheme members — cover state ids and declared names. Catalog listings stay tenant-wide. It reports:
 
-- **errors** — a declared field or option is missing, an issuetype is gone or not on the project, a field is not on the create screen;
+- **errors** — a declared field or option is missing, an issuetype is gone or not on the project, a field is not on the create screen, a declared `Priority` or `Resolution` name is missing from the tenant catalog;
 - **warnings** — extra options on the tenant, renamed issuetype/field descriptions.
 
 ```console

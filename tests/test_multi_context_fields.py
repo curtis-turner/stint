@@ -1111,6 +1111,9 @@ async def test_reflect_custom_fields_uses_first_context_when_none_is_global():
         return_value=httpx.Response(200, json=_paginated([{"id": "2", "value": "P0"}]))
     )
     stub_field_context_nested_reads(respx.mock, CLOUD_ROOT)
+    from tests._stubs import stub_priority_and_resolution_catalogs
+
+    stub_priority_and_resolution_catalogs(respx.mock, CLOUD_ROOT)
     async with _engine() as eng:
         snap = await eng.reflect()
     assert snap.custom_fields["customfield_9"].options == {"P0": "2"}

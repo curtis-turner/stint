@@ -430,6 +430,24 @@ class AutomationRuleSnapshot:
 
 
 @dataclass(frozen=True)
+class PrioritySnapshot:
+    """One live issue priority from ``GET /rest/api/3/priority``."""
+
+    id: str
+    name: str
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class ResolutionSnapshot:
+    """One live issue resolution from ``GET /rest/api/3/resolution``."""
+
+    id: str
+    name: str
+    description: str = ""
+
+
+@dataclass(frozen=True)
 class ComponentSnapshot:
     """One live project component."""
 
@@ -495,3 +513,7 @@ class Snapshot:
     # diff match by (project key, name).
     components: dict[str, ComponentSnapshot] = field(default_factory=dict)
     versions: dict[str, VersionSnapshot] = field(default_factory=dict)
+    # Tenant-global catalogs keyed by Jira id. Check matches declared
+    # Priority / Resolution names against these; stint does not write them.
+    priorities: dict[str, PrioritySnapshot] = field(default_factory=dict)
+    resolutions: dict[str, ResolutionSnapshot] = field(default_factory=dict)

@@ -44,6 +44,7 @@ def stub_project_roles_and_permission_schemes(mock: respx.MockRouter, root: str)
         return_value=httpx.Response(200, json={"permissionSchemes": []})
     )
     stub_project_components_and_versions(mock, root)
+    stub_priority_and_resolution_catalogs(mock, root)
 
 
 def stub_field_context_nested_reads(mock: respx.MockRouter, root: str) -> None:
@@ -67,6 +68,13 @@ def stub_project_components_and_versions(mock: respx.MockRouter, root: str) -> N
     empty = httpx.Response(200, json=paginated([]))
     mock.get(url__regex=rf"^{esc}/project/[^/]+/component($|\?)").mock(return_value=empty)
     mock.get(url__regex=rf"^{esc}/project/[^/]+/version($|\?)").mock(return_value=empty)
+    stub_priority_and_resolution_catalogs(mock, root)
+
+
+def stub_priority_and_resolution_catalogs(mock: respx.MockRouter, root: str) -> None:
+    """Empty stubs for the tenant priority and resolution catalogs."""
+    mock.get(f"{root}/priority").mock(return_value=httpx.Response(200, json=[]))
+    mock.get(f"{root}/resolution").mock(return_value=httpx.Response(200, json=[]))
 
 
 def stub_workflows(mock: respx.MockRouter, root: str) -> None:
@@ -82,3 +90,4 @@ def stub_workflows(mock: respx.MockRouter, root: str) -> None:
     )
     mock.get(f"{root}/workflowscheme").mock(return_value=httpx.Response(200, json=paginated([])))
     mock.get(f"{root}/workflowscheme/project").mock(return_value=httpx.Response(200, json=paginated([])))
+    stub_priority_and_resolution_catalogs(mock, root)
