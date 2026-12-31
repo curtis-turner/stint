@@ -371,8 +371,10 @@ VersionReplacement(dropped="v1", migrate_to="v2")
 ```
 
 Apply sends that target as Jira's `moveIssuesTo` (components) or
-`removeAndSwap` (versions). With no replacement, revision warns and leaves
-an in-use object in place; apply refuses the delete if issues still use it.
+`removeAndSwap` (versions). Version delete always uses `removeAndSwap`,
+including when no replacement is set. With no replacement, revision warns
+and leaves an in-use object in place; apply refuses the delete if issues
+still use it.
 
 ## Project roles
 

@@ -448,7 +448,7 @@ async def test_dialect_reflects_and_writes_components_and_versions():
         return_value=httpx.Response(200, json={"issuesFixedCount": 1, "issuesAffectedCount": 2})
     )
     respx.post(f"{CLOUD_ROOT}/version/21/removeAndSwap").mock(return_value=httpx.Response(200, json={}))
-    respx.delete(f"{CLOUD_ROOT}/version/22").mock(return_value=httpx.Response(204))
+    respx.post(f"{CLOUD_ROOT}/version/22/removeAndSwap").mock(return_value=httpx.Response(200, json={}))
 
     engine = _cloud_engine()
     async with engine:
@@ -542,7 +542,7 @@ async def test_ops_create_adopt_update_release_and_delete():
     respx.get(f"{CLOUD_ROOT}/version/20/relatedIssueCounts").mock(
         return_value=httpx.Response(200, json={"issuesFixedCount": 0, "issuesAffectedCount": 0})
     )
-    respx.delete(f"{CLOUD_ROOT}/version/20").mock(return_value=httpx.Response(204))
+    respx.post(f"{CLOUD_ROOT}/version/20/removeAndSwap").mock(return_value=httpx.Response(200, json={}))
     respx.get(url__regex=rf"{CLOUD_ROOT}/user/search.*").mock(
         return_value=httpx.Response(200, json=[{"accountId": "acc-1", "emailAddress": "ada@example.com"}])
     )

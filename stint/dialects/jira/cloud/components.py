@@ -263,6 +263,7 @@ class ComponentsMixin(CloudDialectBase):
         return int(payload.get("issuesFixedCount") or 0) + int(payload.get("issuesAffectedCount") or 0)
 
     async def delete_version(self, version_id: str, *, move_issues_to: str | None = None) -> None:
+        body: dict[str, int] = {}
         if move_issues_to:
             try:
                 target = int(move_issues_to)
@@ -270,12 +271,11 @@ class ComponentsMixin(CloudDialectBase):
                 raise ConfigurationError(
                     f"delete_version: replacement id {move_issues_to!r} is not a Jira version id"
                 ) from exc
-            await self.client.post_json(
-                f"{self.api_root}/version/{version_id}/removeAndSwap",
-                json={"moveFixIssuesTo": target, "moveAffectedIssuesTo": target},
-            )
-            return
-        await self.client.delete(f"{self.api_root}/version/{version_id}")
+            body = {"moveFixIssuesTo": target, "moveAffectedIssuesTo": target}
+        await self.client.post_json(
+            f"{self.api_root}/version/{version_id}/removeAndSwap",
+            json=body,
+        )
 
 
 def _one_named_id(kind: str, project_key: str, name: str, matches: list[str]) -> str | None:
