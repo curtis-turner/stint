@@ -249,6 +249,15 @@ class DesiredPermissionScheme:
 
 
 @dataclass(frozen=True)
+class DesiredNotificationScheme:
+    alias: str
+    name: str
+    description: str
+    # (event_id, notification_type, declared parameter), declaration order
+    notifications: tuple[tuple[str, str, str], ...]
+
+
+@dataclass(frozen=True)
 class DesiredWorkflowStatus:
     """One declared status on a workflow (tenant-global by name).
 
@@ -354,6 +363,7 @@ class DesiredProject:
     lead_role: str | None = None  # project role name the lead is added to (CMP only)
     roles: tuple[DesiredRoleActors, ...] = ()  # declared __roles__, declaration order
     automation_rule_scheme: str | None = None  # alias
+    notification_scheme: str | None = None  # alias
 
 
 @dataclass
@@ -381,6 +391,7 @@ class DesiredSnapshot:
     component_replacements: dict[str, str] = field(default_factory=dict)
     version_replacements: dict[str, str] = field(default_factory=dict)
     permission_schemes: dict[str, DesiredPermissionScheme] = field(default_factory=dict)
+    notification_schemes: dict[str, DesiredNotificationScheme] = field(default_factory=dict)
     workflows: dict[str, DesiredWorkflow] = field(default_factory=dict)
     workflow_schemes: dict[str, DesiredWorkflowScheme] = field(default_factory=dict)
     automation_rules: dict[str, DesiredAutomationRule] = field(default_factory=dict)
@@ -419,6 +430,7 @@ class _Scope:
     field_configurations: frozenset[str]  # aliases
     security_schemes: frozenset[str]  # aliases
     permission_schemes: frozenset[str]  # aliases
+    notification_schemes: frozenset[str]  # aliases
     workflows: frozenset[str]  # aliases
     workflow_schemes: frozenset[str]  # aliases
     automation_rules: frozenset[str]  # aliases
@@ -455,6 +467,7 @@ def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
             field_configurations=frozenset(reg.field_configurations),
             security_schemes=frozenset(reg.security_schemes),
             permission_schemes=frozenset(reg.permission_schemes),
+            notification_schemes=frozenset(reg.notification_schemes),
             workflows=frozenset(reg.workflows),
             workflow_schemes=frozenset(reg.workflow_schemes),
             automation_rules=frozenset(reg.automation_rules),
@@ -521,6 +534,12 @@ def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
         if (scheme := getattr(proj_cls, "__permission_scheme__", None)) is not None
     }
     permission_schemes |= {alias for alias, scheme in reg.permission_schemes.items() if _declared_in_module(scheme)}
+    notification_schemes = {
+        scheme.alias
+        for proj_cls in projects.values()
+        if (scheme := getattr(proj_cls, "__notification_scheme__", None)) is not None
+    }
+    notification_schemes |= {alias for alias, scheme in reg.notification_schemes.items() if _declared_in_module(scheme)}
     # Workflows reach the scope like permission schemes: referenced by a
     # scoped Project's __workflow_scheme__ (via the scheme's default and
     # mappings), and declared-but-not-yet-wired in the schema module.
@@ -577,6 +596,7 @@ def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
         field_configurations=frozenset(fc.alias for fc in fcs),
         security_schemes=frozenset(security_schemes),
         permission_schemes=frozenset(permission_schemes),
+        notification_schemes=frozenset(notification_schemes),
         workflows=frozenset(workflows),
         workflow_schemes=frozenset(workflow_schemes),
         automation_rules=frozenset(automation_rules),
@@ -700,6 +720,7 @@ def build_desired_snapshot(
     # ── Projects + derived IssueTypeScheme / ITSS / FCS / security ───
     security_scheme_of_project: dict[str, str] = {}
     permission_scheme_of_project: dict[str, str] = {}
+    notification_scheme_of_project: dict[str, str] = {}
     workflow_scheme_of_project: dict[str, str] = {}
     automation_scheme_of_project: dict[str, str] = {}
     for project_key, proj_cls in scope.projects.items():
@@ -707,6 +728,8 @@ def build_desired_snapshot(
             security_scheme_of_project[project_key] = linked.alias
         if (linked_perm := getattr(proj_cls, "__permission_scheme__", None)) is not None:
             permission_scheme_of_project[project_key] = linked_perm.alias
+        if (linked_note := getattr(proj_cls, "__notification_scheme__", None)) is not None:
+            notification_scheme_of_project[project_key] = linked_note.alias
         if (linked_flow := getattr(proj_cls, "__workflow_scheme__", None)) is not None:
             workflow_scheme_of_project[project_key] = linked_flow.alias
         if (linked_auto := getattr(proj_cls, "__automation_rule_scheme__", None)) is not None:
@@ -729,6 +752,7 @@ def build_desired_snapshot(
             field_configuration_scheme=fcs_alias,
             security_scheme=security_scheme_of_project.get(project_key),
             permission_scheme=permission_scheme_of_project.get(project_key),
+            notification_scheme=notification_scheme_of_project.get(project_key),
             workflow_scheme=workflow_scheme_of_project.get(project_key),
             automation_rule_scheme=automation_scheme_of_project.get(project_key),
             lead_role=getattr(proj_cls, "__lead_role__", None),
@@ -839,6 +863,17 @@ def build_desired_snapshot(
                 for holder in holders
             ),
             project=bound_project or scheme.project,
+        )
+
+    # ── Notification schemes ─────────────────────────────────────────
+    for alias, scheme in reg.notification_schemes.items():
+        if alias not in scope.notification_schemes:
+            continue
+        desired.notification_schemes[alias] = DesiredNotificationScheme(
+            alias=alias,
+            name=scheme.name or alias,
+            description=scheme.description or "",
+            notifications=tuple(scheme.declared_notifications()),
         )
 
     # ── Workflows + workflow schemes ─────────────────────────────────

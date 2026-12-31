@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING
 from stint.autogen.desired import (
     DesiredSnapshot,
 )
+from stint.autogen.diff.notifications import live_notification_uses_role
 from stint.holders import HolderKind, holder_kind_key, is_holder_kind
 from stint.roles import casefold_role_index, role_named
+from stint.schema.notifications import notification_type_key
 
 if TYPE_CHECKING:
     from stint.state.file import StateFile
@@ -243,6 +245,12 @@ def _declared_role_references(
         for _name, kind, declared in rule.refs:
             if kind.casefold() in {"role", "projectrole"} and _role_names_match(declared, alias, live_name):
                 refs.append(f"automation_rule {rule.alias!r} ref")
+    for scheme in desired.notification_schemes.values():
+        for _event_id, notification_type, parameter in scheme.notifications:
+            if notification_type_key(notification_type) == "projectrole" and _role_names_match(
+                parameter, alias, live_name
+            ):
+                refs.append(f"notification_scheme {scheme.alias!r} recipient")
     return refs
 
 
@@ -273,7 +281,7 @@ def _live_role_in_use(snapshot: Snapshot, role_id: str, live_name: str | None) -
             actors = role_named(project.roles, live_name)
             if actors:
                 return True
-    return False
+    return live_notification_uses_role(snapshot, role_id)
 
 
 def _diff_role_objects(

@@ -22,6 +22,7 @@ from stint.state.snapshot import (
     IssueTypeSchemeSnapshot,
     IssueTypeScreenSchemeSnapshot,
     IssueTypeSnapshot,
+    NotificationSchemeSnapshot,
     PermissionSchemeSnapshot,
     ProjectSnapshot,
     ScreenSchemeSnapshot,
@@ -246,7 +247,7 @@ _TOLERABLE_PARAMETER_ERROR_FRAGMENTS = (
 
 # The result tuple of reflect()'s concurrent stage gather, in await order.
 # An explicit alias because typeshed's typed gather overloads stop at six
-# positional args: fifteen stages collapse to a union of all their result
+# positional args: sixteen stages collapse to a union of all their result
 # types and the unpacking cannot infer itself. A stage return-type change
 # must update this alias and the unpacking in reflect() together.
 _ReflectedTenant: TypeAlias = tuple[
@@ -262,6 +263,7 @@ _ReflectedTenant: TypeAlias = tuple[
     dict[str, FieldConfigurationSchemeSnapshot],
     dict[str, SecuritySchemeSnapshot],
     dict[str, PermissionSchemeSnapshot],
+    dict[str, NotificationSchemeSnapshot],
     tuple[dict[str, str], dict[str, str]],
     tuple[dict[str, StatusSnapshot], dict[str, WorkflowSnapshot]],
     dict[str, WorkflowSchemeSnapshot],

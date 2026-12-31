@@ -7,6 +7,13 @@ from here.
 from stint.schema.components import Component, ComponentReplacement, Version, VersionReplacement
 from stint.schema.field_config import FieldConfiguration
 from stint.schema.issuetype import IssueType
+from stint.schema.notifications import (
+    AllWatchers,
+    ComponentLead,
+    CurrentAssignee,
+    CurrentUser,
+    NotificationScheme,
+)
 from stint.schema.permissions import (
     ApplicationRole,
     Assignee,
@@ -22,13 +29,18 @@ from stint.schema.screen import Screen, ScreenScheme, ScreenTab
 from stint.schema.workflows import Permission, Status, Transition, Workflow, WorkflowScheme
 
 __all__ = [
+    "AllWatchers",
     "ApplicationRole",
     "Assignee",
     "Component",
+    "ComponentLead",
     "ComponentReplacement",
+    "CurrentAssignee",
+    "CurrentUser",
     "FieldConfiguration",
     "Group",
     "IssueType",
+    "NotificationScheme",
     "Permission",
     "PermissionScheme",
     "Priority",

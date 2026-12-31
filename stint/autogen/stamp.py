@@ -29,8 +29,10 @@ from typing import TYPE_CHECKING, Any
 from stint.autogen.desired import build_desired_snapshot
 from stint.autogen.spec import OBJECT_SPECS
 from stint.roles import casefold_role_index
+from stint.schema.notifications import notification_type_key
 from stint.state.file import (
     AutomationRuleMapping,
+    NotificationSchemeMapping,
     PermissionSchemeMapping,
     ProjectMapping,
     ProjectOwnedMapping,
@@ -74,6 +76,7 @@ def stamp(
     _stamp_projects(state, snapshot_to_use, desired, report)
     _stamp_project_roles(state, snapshot_to_use, desired, report)
     _stamp_permission_schemes(state, snapshot_to_use, desired, report)
+    _stamp_notification_schemes(state, snapshot_to_use, desired, report)
     _stamp_security_schemes(state, snapshot_to_use, desired, report)
     _stamp_workflows(state, snapshot_to_use, desired, report)
     _stamp_workflow_schemes(state, snapshot_to_use, desired, report)
@@ -355,6 +358,33 @@ def _stamp_permission_schemes(state, snapshot, desired, report) -> None:
         desired.permission_schemes,
         report,
         "permission_scheme",
+        record,
+    )
+
+
+def _stamp_notification_schemes(state, snapshot, desired, report) -> None:
+    def record(alias: str, match: Any) -> None:
+        notifications = [
+            {"event": item.event_id, "type": item.notification_type, "parameter": item.parameter}
+            for item in match.notifications
+        ]
+        notification_ids = {
+            f"{item.event_id}|{notification_type_key(item.notification_type)}|{item.parameter}": item.id
+            for item in match.notifications
+            if item.id
+        }
+        state.notification_schemes[alias] = NotificationSchemeMapping(
+            id=match.id,
+            notifications=notifications,
+            notification_ids=notification_ids,
+        )
+
+    _stamp_named(
+        state.notification_schemes,
+        snapshot.notification_schemes.values(),
+        desired.notification_schemes,
+        report,
+        "notification_scheme",
         record,
     )
 

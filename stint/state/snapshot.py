@@ -131,6 +131,7 @@ class ProjectSnapshot:
     field_configuration_scheme_id: str | None = None
     issue_security_scheme_id: str | None = None
     permission_scheme_id: str | None = None
+    notification_scheme_id: str | None = None
     # Bound workflow scheme id; "" when the project is on the Default
     # Workflow Scheme (which has no id in Jira).
     workflow_scheme_id: str = ""
@@ -268,6 +269,26 @@ class PermissionSchemeSnapshot:
     name: str
     description: str = ""
     grants: tuple[PermissionGrantSnapshot, ...] = ()
+
+
+@dataclass(frozen=True)
+class NotificationSnapshot:
+    """One recipient on one notification-scheme event."""
+
+    id: str
+    event_id: str
+    notification_type: str
+    parameter: str = ""
+
+
+@dataclass(frozen=True)
+class NotificationSchemeSnapshot:
+    """A Jira notification scheme with its event recipients."""
+
+    id: str
+    name: str
+    description: str = ""
+    notifications: tuple[NotificationSnapshot, ...] = ()
 
 
 @dataclass
@@ -493,6 +514,7 @@ class Snapshot:
     field_configuration_schemes: dict[str, FieldConfigurationSchemeSnapshot] = field(default_factory=dict)
     security_schemes: dict[str, SecuritySchemeSnapshot] = field(default_factory=dict)
     permission_schemes: dict[str, PermissionSchemeSnapshot] = field(default_factory=dict)
+    notification_schemes: dict[str, NotificationSchemeSnapshot] = field(default_factory=dict)
     # Workflows keyed by name (the Cloud bulk APIs reference workflows by
     # name; ids exist but names are the stable handle across schemes).
     workflows: dict[str, WorkflowSnapshot] = field(default_factory=dict)

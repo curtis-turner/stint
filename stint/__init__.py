@@ -70,6 +70,13 @@ from stint.schema import FieldConfiguration, IssueType, Project, Screen, ScreenS
 from stint.schema.automation import AutomationRule, AutomationRuleScheme, ControlFieldGuard
 from stint.schema.components import Component, ComponentReplacement, Version, VersionReplacement
 from stint.schema.issuetype import TimeTracking
+from stint.schema.notifications import (
+    AllWatchers,
+    ComponentLead,
+    CurrentAssignee,
+    CurrentUser,
+    NotificationScheme,
+)
 from stint.schema.permissions import (
     ApplicationRole,
     Assignee,
@@ -97,6 +104,7 @@ __version__ = "0.41.2"
 
 __all__ = [
     "APITokenAuth",
+    "AllWatchers",
     "ApplicationRole",
     "Assignee",
     "AsyncSession",
@@ -109,6 +117,7 @@ __all__ = [
     "CheckboxesField",
     "CommitResult",
     "Component",
+    "ComponentLead",
     "ComponentReplacement",
     "ConfigurationError",
     "ConflictError",
@@ -116,6 +125,8 @@ __all__ = [
     "ControlFieldGuard",
     "ControlFieldViolationError",
     "ControlFieldWrite",
+    "CurrentAssignee",
+    "CurrentUser",
     "CustomField",
     "CustomFieldSnapshot",
     "DateField",
@@ -134,6 +145,7 @@ __all__ = [
     "MultiUserField",
     "MultiVersionField",
     "NotFoundError",
+    "NotificationScheme",
     "NumberField",
     "PATAuth",
     "PartialCommitError",

@@ -13,6 +13,7 @@ from typing import Any
 from stint.exceptions import ConfigurationError
 from stint.fields import CustomField
 from stint.registry import registry
+from stint.schema.notifications import notification_type_key
 from stint.schema.permissions import ProjectRole
 
 
@@ -98,6 +99,12 @@ def validate() -> list[str]:
                 f"project hint is {ps.project!r}; expected None or {key!r}."
             )
 
+        ns = getattr(project_cls, "__notification_scheme__", None)
+        if ns is not None and getattr(ns, "alias", "") not in registry.notification_schemes:
+            problems.append(
+                f"Project {key!r} references NotificationScheme {getattr(ns, 'alias', None)!r} which is not registered."
+            )
+
         # Every Project's __workflow_scheme__ is registered and its optional
         # ``project=`` hint names this project (or is unset).
         ws = getattr(project_cls, "__workflow_scheme__", None)
@@ -142,6 +149,17 @@ def validate() -> list[str]:
                             f"schema does not declare in __roles__; the role must exist "
                             f"in Jira (or be declared here) for the grant to hold anyone."
                         )
+        if ns is not None and declared_role_names:
+            for _event_id, notification_type, parameter in ns.declared_notifications():
+                if (
+                    notification_type_key(notification_type) == "projectrole"
+                    and parameter.lower() not in declared_role_names
+                ):
+                    problems.append(
+                        f"Project {key!r}: notification scheme {ns.alias!r} notifies "
+                        f"ProjectRole {parameter!r}, which the schema does not declare in __roles__; "
+                        f"the role must exist in Jira (or be declared here) for the recipient to hold anyone."
+                    )
 
     # 10. Unknown permission keys in declared PermissionSchemes are already
     # rejected at declaration time (PermissionScheme.__post_init__ re-raises

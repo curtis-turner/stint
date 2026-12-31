@@ -2,7 +2,7 @@
 
 Populated by class definition (the IssueType / Project metaclasses) and by
 direct instantiation (CustomField, Screen, ScreenScheme, FieldConfiguration,
-SecurityScheme, Workflow, PermissionScheme, AutomationRule, and the rest).
+SecurityScheme, Workflow, PermissionScheme, NotificationScheme, AutomationRule, and the rest).
 It is one process-wide singleton by design: validation, autogeneration,
 ``check``, and the audit all compare against the same declared set, and the
 test suite resets it between cases (``registry.reset()``).
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from stint.fields import CustomField
     from stint.schema.field_config import FieldConfiguration
     from stint.schema.issuetype import IssueType
+    from stint.schema.notifications import NotificationScheme
     from stint.schema.permissions import PermissionScheme
     from stint.schema.project import Project
     from stint.schema.screen import Screen, ScreenScheme
@@ -84,7 +85,7 @@ def _declaring_module() -> str:
 
 @dataclass(frozen=True)
 class RegistryKind:
-    """One registry table. The 12 copies of register_* walk this row."""
+    """One registry table. The copies of register_* walk this row."""
 
     attr: str
     kind: str
@@ -130,6 +131,12 @@ REGISTRY_KINDS: tuple[RegistryKind, ...] = (
         missing=lambda _obj: "PermissionScheme declaration requires a non-empty alias",
     ),
     RegistryKind(
+        attr="notification_schemes",
+        kind="NotificationScheme",
+        alias_of=_alias_attr,
+        missing=lambda _obj: "NotificationScheme declaration requires a non-empty alias",
+    ),
+    RegistryKind(
         attr="workflows",
         kind="Workflow",
         alias_of=_alias_attr,
@@ -171,6 +178,7 @@ class Registry:
         self.field_configurations: dict[str, FieldConfiguration] = {}
         self.security_schemes: dict[str, SecurityScheme] = {}
         self.permission_schemes: dict[str, PermissionScheme] = {}
+        self.notification_schemes: dict[str, NotificationScheme] = {}
         self.workflows: dict[str, Workflow] = {}
         self.workflow_schemes: dict[str, WorkflowSchemeDeclaration] = {}
         # Automation rules and their schemes. Rule values are AutomationRule /
@@ -234,6 +242,11 @@ class Registry:
         """Register a schema-declared ``PermissionScheme`` (from its
         ``__post_init__``; reflection-built snapshots never touch the registry)."""
         self._register(REGISTRY_KIND_BY_ATTR["permission_schemes"], scheme)
+
+    def register_notification_scheme(self, scheme: NotificationScheme) -> None:
+        """Register a schema-declared ``NotificationScheme`` (from its
+        ``__post_init__``; reflection-built snapshots never touch the registry)."""
+        self._register(REGISTRY_KIND_BY_ATTR["notification_schemes"], scheme)
 
     def register_workflow(self, workflow: Workflow) -> None:
         """Register a schema-declared ``Workflow`` (from its ``__post_init__``;

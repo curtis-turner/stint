@@ -394,6 +394,55 @@ class PermissionSchemeMapping:
 
 
 @dataclass
+class NotificationSchemeMapping:
+    """One alias -> Jira notification-scheme binding, plus resolved recipients.
+
+    ``notifications`` records each applied recipient as
+    ``{"event": "1", "type": "Group", "parameter": "jira-administrators"}``.
+    The parameter is what Jira stores (accountId, group name, or role id).
+    ``notification_ids`` maps ``event|type|parameter`` to Jira's notification
+    id, which removal needs.
+    """
+
+    id: str
+    notifications: list[dict[str, str]] = field(default_factory=list)
+    notification_ids: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return _drop_empty(
+            {
+                "id": self.id,
+                "notifications": sorted(
+                    self.notifications,
+                    key=lambda item: (item.get("event", ""), item.get("type", ""), item.get("parameter", "")),
+                ),
+                "notification_ids": dict(self.notification_ids),
+            }
+        )
+
+    @classmethod
+    def from_dict(
+        cls, raw: dict[str, Any], *, where: str = "<notification scheme mapping>"
+    ) -> NotificationSchemeMapping:
+        notifications_raw = raw.get("notifications") or []
+        if not isinstance(notifications_raw, list):
+            raise StateFileCorruptError(f"state file is corrupt: {where} notifications must be a list")
+        return cls(
+            id=_required(raw, "id", where),
+            notifications=[
+                {
+                    "event": str(item.get("event", "")),
+                    "type": str(item.get("type", "")),
+                    "parameter": str(item.get("parameter", "")),
+                }
+                for item in notifications_raw
+                if isinstance(item, dict)
+            ],
+            notification_ids={str(k): str(v) for k, v in (raw.get("notification_ids") or {}).items()},
+        )
+
+
+@dataclass
 class WorkflowMapping:
     """One alias -> Jira workflow binding, plus ids the update path needs.
 
@@ -594,6 +643,7 @@ class StateFile:
     field_configuration_schemes: dict[str, SimpleMapping] = field(default_factory=dict)
     security_schemes: dict[str, SecuritySchemeMapping] = field(default_factory=dict)
     permission_schemes: dict[str, PermissionSchemeMapping] = field(default_factory=dict)
+    notification_schemes: dict[str, NotificationSchemeMapping] = field(default_factory=dict)
     workflows: dict[str, WorkflowMapping] = field(default_factory=dict)
     workflow_schemes: dict[str, WorkflowSchemeMapping] = field(default_factory=dict)
     automation_rules: dict[str, AutomationRuleMapping] = field(default_factory=dict)
@@ -621,6 +671,7 @@ class StateFile:
                 "field_configuration_schemes": {a: m.to_dict() for a, m in self.field_configuration_schemes.items()},
                 "security_schemes": {a: m.to_dict() for a, m in self.security_schemes.items()},
                 "permission_schemes": {a: m.to_dict() for a, m in self.permission_schemes.items()},
+                "notification_schemes": {a: m.to_dict() for a, m in self.notification_schemes.items()},
                 "workflows": {a: m.to_dict() for a, m in self.workflows.items()},
                 "workflow_schemes": {a: m.to_dict() for a, m in self.workflow_schemes.items()},
                 "automation_rules": {a: m.to_dict() for a, m in self.automation_rules.items()},
@@ -740,6 +791,10 @@ class StateFile:
             permission_schemes={
                 a: PermissionSchemeMapping.from_dict(d, where=f"mappings.permission_schemes[{a!r}]")
                 for a, d in (m.get("permission_schemes") or {}).items()
+            },
+            notification_schemes={
+                a: NotificationSchemeMapping.from_dict(d, where=f"mappings.notification_schemes[{a!r}]")
+                for a, d in (m.get("notification_schemes") or {}).items()
             },
             workflows={
                 a: WorkflowMapping.from_dict(d, where=f"mappings.workflows[{a!r}]")

@@ -48,6 +48,7 @@ class CloudDialectBase:
     _project_roles_folded: dict[str, dict[str, str]]
     _company_managed_projects_cache: tuple[tuple[str, str], ...] | None
     _permission_scheme_bindings_cache: dict[str, str | None]
+    _notification_scheme_bindings_cache: dict[str, str | None]
     _security_scheme_bindings_cache: dict[str, str | None]
     _default_context_id_cache: dict[str, str | None]
 
@@ -79,6 +80,11 @@ class CloudDialectBase:
         ) -> dict[str, str]: ...
 
         async def _reflect_project_permission_scheme_bindings(
+            self,
+            project_ids: list[str],
+        ) -> dict[str, str]: ...
+
+        async def _reflect_project_notification_scheme_bindings(
             self,
             project_ids: list[str],
         ) -> dict[str, str]: ...

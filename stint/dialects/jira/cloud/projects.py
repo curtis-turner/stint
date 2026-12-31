@@ -101,6 +101,7 @@ class ProjectsMixin(CloudDialectBase):
                 scheme_key="workflowScheme",
             ),
         )
+        notif_map = await self._reflect_project_notification_scheme_bindings(project_ids)
         scoped_projs = [proj for proj in result.values() if proj.id in set(scoped_ids)]
         # Nested role reads stay on scoped projects (state ids + declared
         # keys). return_exceptions keeps one 404 from failing the whole
@@ -127,6 +128,7 @@ class ProjectsMixin(CloudDialectBase):
                 field_configuration_scheme_id=fcs_map.get(proj.id),
                 issue_security_scheme_id=iss_map.get(proj.id),
                 permission_scheme_id=perm_map.get(proj.id),
+                notification_scheme_id=notif_map.get(proj.id),
                 workflow_scheme_id=wf_scheme_map.get(proj.id, ""),
                 roles=roles_map.get(proj.id, {}),
             )
@@ -232,6 +234,7 @@ class ProjectsMixin(CloudDialectBase):
         """Drop the classic-project listing after a create or delete."""
         self._company_managed_projects_cache = None
         self._permission_scheme_bindings_cache.clear()
+        self._notification_scheme_bindings_cache.clear()
         self._security_scheme_bindings_cache.clear()
 
     async def _reflect_project_roles(self, project_id: str) -> dict[str, tuple[RoleActorSnapshot, ...]]:
@@ -1074,6 +1077,12 @@ class ProjectsMixin(CloudDialectBase):
                 for entry in (entries or [])
                 if isinstance(entry, dict)
             ]
+        if kind == "notification_scheme":
+            found_schemes: list[tuple[str, str]] = []
+            async for entry in common.paginate(self.client, f"{self.api_root}/notificationscheme"):
+                if isinstance(entry, dict):
+                    found_schemes.append((str(entry.get("id", "")), str(entry.get("name", ""))))
+            return found_schemes
         paths = {
             "screen": "/screens",
             "screen_scheme": "/screenscheme",

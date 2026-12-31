@@ -9,6 +9,7 @@ import pytest
 
 from stint.autogen.diff import (
     AddCustomFieldOption,
+    AddNotification,
     AddPermissionGrant,
     AddProjectRoleActor,
     AddScreenTab,
@@ -33,6 +34,7 @@ from stint.autogen.diff import (
     CreateIssueType,
     CreateIssueTypeScheme,
     CreateIssueTypeScreenScheme,
+    CreateNotificationScheme,
     CreatePermissionScheme,
     CreateProject,
     CreateProjectRole,
@@ -51,6 +53,7 @@ from stint.autogen.diff import (
     DeleteIssueType,
     DeleteIssueTypeScheme,
     DeleteIssueTypeScreenScheme,
+    DeleteNotificationScheme,
     DeletePermissionScheme,
     DeleteProject,
     DeleteProjectRole,
@@ -61,6 +64,7 @@ from stint.autogen.diff import (
     DeleteWorkflowScheme,
     ReleaseVersion,
     RemoveCustomFieldOption,
+    RemoveNotification,
     RemovePermissionGrant,
     RemoveProjectRoleActor,
     RemoveScreenTab,
@@ -76,6 +80,7 @@ from stint.autogen.diff import (
     SetProjectIssueSecurityScheme,
     SetProjectIssueTypeScheme,
     SetProjectIssueTypeScreenScheme,
+    SetProjectNotificationScheme,
     SetProjectPermissionScheme,
     SetProjectWorkflowScheme,
     UpdateAutomationRule,
@@ -88,6 +93,7 @@ from stint.autogen.diff import (
     UpdateIssueType,
     UpdateIssueTypeScheme,
     UpdateIssueTypeScreenScheme,
+    UpdateNotificationScheme,
     UpdatePermissionScheme,
     UpdateProject,
     UpdateProjectRole,
@@ -745,6 +751,20 @@ def _one_of_each_change() -> list[Change]:
             holder_parameter="old",
         ),
         DeletePermissionScheme(alias="perm"),
+        CreateNotificationScheme(
+            alias="notes",
+            name="Notes",
+            description="d",
+            notifications=(("1", "Group", "jira-administrators"),),
+        ),
+        CreateNotificationScheme(alias="bare", name="Bare", description="", notifications=()),
+        UpdateNotificationScheme(alias="notes", name="Notes2", description="d2"),
+        AddNotification(scheme="notes", event="1", notification_type="CurrentAssignee", parameter=""),
+        AddNotification(scheme="notes", event="1", notification_type="Group", parameter="ops"),
+        RemoveNotification(scheme="notes", event="1", notification_type="Group", parameter="old"),
+        RemoveNotification(scheme="notes", event="2", notification_type="Reporter", parameter=""),
+        DeleteNotificationScheme(alias="notes"),
+        SetProjectNotificationScheme(project_alias="TRK", scheme_alias="notes"),
     ]
 
 

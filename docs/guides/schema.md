@@ -514,6 +514,53 @@ Grant policy (explicit, no silent default):
 `stint validate` cross-checks `ProjectRole` holders against the project's
 declared `__roles__` so a typo'd role name doesn't grant to nobody.
 
+## Notification schemes
+
+A notification scheme says who hears about an issue event. Company-managed
+projects bind one with `Project.__notification_scheme__`. Team-managed
+projects have no classic notification scheme.
+
+```python
+from stint import (
+    AllWatchers,
+    CurrentAssignee,
+    Group,
+    NotificationScheme,
+    ProjectRole,
+    Reporter,
+    User,
+)
+
+tracker_notifications = NotificationScheme(
+    alias="tracker_notifications",
+    name="Tracker Notification Scheme",
+    events={
+        "IssueCreated": [CurrentAssignee(), Reporter(), ProjectRole("Administrators")],
+        "IssueAssigned": [CurrentAssignee(), AllWatchers()],
+        "IssueCommented": [Group("jira-administrators"), User("svc@example.com")],
+    },
+)
+
+
+class Tracker(Project):
+    __notification_scheme__ = tracker_notifications
+```
+
+Standard events are `IssueCreated`, `IssueUpdated`, `IssueAssigned`,
+`IssueResolved`, `IssueClosed`, `IssueCommented`, `IssueCommentEdited`,
+`IssueReopened`, `IssueDeleted`, `IssueMoved`, `WorkLogged`, `WorkStarted`,
+`WorkStopped`, `WorklogUpdated`, `WorklogDeleted`, `GenericEvent`, and
+`CommentDeleted`.
+
+Recipient types: `User`, `Group`, `ProjectRole`, `Reporter`, `ProjectLead`,
+`CurrentAssignee`, `CurrentUser`, `ComponentLead`, and `AllWatchers`.
+Email-address and custom-field recipients are reflected and left unmanaged.
+
+Declared recipients are added when missing. Undeclared managed recipients
+are removed only with `--allow-delete`. The project binding uses the same
+task-polling pattern as issue-security association: a task response is
+polled, and a synchronous project response is treated as done.
+
 ## Workflows and workflow schemes
 
 "Regular users can't move this to Done" is a *transition condition*: restrict

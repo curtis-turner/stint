@@ -71,6 +71,25 @@ async def _await_security_task(dialect: CmpDialect, task: Any) -> None:
     await _await_task(dialect, task, "security-scheme association")
 
 
+async def _await_notification_task(dialect: CmpDialect, task: Any) -> None:
+    """Poll a notification-scheme bind only when Jira returned a task.
+
+    A synchronous project PUT returns the project body, which has ``self``
+    and ``key`` and no ``status``. ``_await_task`` treats a body with
+    ``self`` and no status as a broken task, so a project response must
+    return here instead of being polled.
+    """
+    if not isinstance(task, dict) or not task:
+        return
+    if task.get("status") or task.get("location"):
+        await _await_task(dialect, task, "notification-scheme association")
+        return
+    if "key" in task:
+        return
+    if task.get("self"):
+        await _await_task(dialect, task, "notification-scheme association")
+
+
 # ── Workflows / workflow schemes ─────────────────────────────────────
 async def _await_workflow_task(dialect: CmpDialect, task: Any, what: str) -> dict[str, Any]:
     """Poll a workflow-family task bean to a terminal state, bounded."""
@@ -82,6 +101,7 @@ __all__ = [
     "_TASK_IN_PROGRESS",
     "_TASK_POLL_TIMEOUT",
     "_TASK_TERMINAL_FAILURE",
+    "_await_notification_task",
     "_await_security_task",
     "_await_task",
     "_await_workflow_task",
