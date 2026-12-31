@@ -1744,7 +1744,7 @@ def test_diff_role_does_not_delete_and_renames_by_alias():
     result = diff(desired=desired, snapshot=snapshot, state=state, allow_delete=True)
     updates = [c for c in result.changes if isinstance(c, UpdateProjectRole)]
     assert [(c.alias, c.name, c.description) for c in updates] == [("agents", "Agents", "Customer facing")]
-    assert any("orphan" in warning and "not auto-managed" in warning for warning in result.warnings)
+    assert any("orphan" in warning and "not in Jira" in warning for warning in result.warnings)
 
 
 def test_role_name_must_be_unique():

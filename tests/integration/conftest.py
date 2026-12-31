@@ -14,6 +14,7 @@ from tests.integration.credentials import (
     load_credentials,
     missing_required_env,
 )
+from tests.integration.retry import install_live_429_retry
 
 
 @pytest.fixture
@@ -29,5 +30,6 @@ async def engine(jira_credentials: JiraCredentials) -> AsyncIterator[Engine]:
         jira_credentials.engine_url,
         auth=APITokenAuth(email=jira_credentials.email, token=jira_credentials.token),
     )
+    install_live_429_retry(eng)
     async with eng:
         yield eng

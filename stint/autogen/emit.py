@@ -57,6 +57,7 @@ from stint.autogen.diff import (
     DeleteIssueTypeScreenScheme,
     DeletePermissionScheme,
     DeleteProject,
+    DeleteProjectRole,
     DeleteScreen,
     DeleteScreenScheme,
     DeleteWorkflow,
@@ -365,6 +366,9 @@ _PHASE: dict[type, int] = {
     DeleteFieldConfiguration: 85,
     DeleteIssueType: 86,
     DeleteCustomField: 87,
+    # Role delete runs after grant, member, actor, and restrict removals so
+    # a swap only moves references the schema no longer declares.
+    DeleteProjectRole: 90,
 }
 
 
@@ -898,6 +902,13 @@ def _emit_update_project_role(change: Any, allow_lockout: bool = False) -> str:
     return _kwargs_call("op.update_project_role", kwargs)
 
 
+def _emit_delete_project_role(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.migrate_to:
+        kwargs.append(f"migrate_to={change.migrate_to!r}")
+    return _kwargs_call("op.delete_project_role", kwargs)
+
+
 def _emit_add_project_role_actor(change: Any, allow_lockout: bool = False) -> str:
     return (
         f"    await op.add_project_role_actor(\n"
@@ -1213,6 +1224,7 @@ _RENDERERS: dict[type, Any] = {
     CreateProjectRole: _emit_create_project_role,
     AdoptProjectRole: _emit_adopt_project_role,
     UpdateProjectRole: _emit_update_project_role,
+    DeleteProjectRole: _emit_delete_project_role,
     AddProjectRoleActor: _emit_add_project_role_actor,
     RemoveProjectRoleActor: _emit_remove_project_role_actor,
     CreatePermissionScheme: _emit_create_permission_scheme,

@@ -13,7 +13,7 @@ from stint.exceptions import TransportError
 BASE = "https://acme.atlassian.net"
 
 
-def _client(*, max_retries: int = 3) -> JiraHTTPClient:
+def _client(*, max_retries: int = 5) -> JiraHTTPClient:
     return JiraHTTPClient(
         BASE,
         auth=APITokenAuth(email="user@acme.com", token="api-tok"),
@@ -159,11 +159,12 @@ async def test_unwrap_error_statuses_and_non_json_success():
     respx.get(f"{BASE}/400").mock(return_value=httpx.Response(400, json={"errorMessages": ["bad"]}))
     respx.get(f"{BASE}/409").mock(return_value=httpx.Response(409, json={"errorMessages": ["conflict"]}))
     respx.get(f"{BASE}/422").mock(return_value=httpx.Response(422, json={"errorMessages": ["unmapped"]}))
+    respx.get(f"{BASE}/429").mock(return_value=httpx.Response(429, json={"errorMessages": ["slow down"]}))
     respx.get(f"{BASE}/html").mock(return_value=httpx.Response(200, text="<html>portal</html>"))
     respx.get(f"{BASE}/bytes").mock(return_value=httpx.Response(200, content=b"abc"))
     respx.delete(f"{BASE}/gone").mock(return_value=httpx.Response(204))
     respx.post(f"{BASE}/files").mock(return_value=httpx.Response(200, json={"id": "att"}))
-    async with _client() as client:
+    async with _client(max_retries=0) as client:
         with pytest.raises(AuthenticationError):
             await client.get_json("/401")
         with pytest.raises(PermissionError):
@@ -181,6 +182,9 @@ async def test_unwrap_error_statuses_and_non_json_success():
         with pytest.raises(TransportError) as unmapped:
             await client.get_json("/422")
         assert unmapped.value.status_code == 422
+        with pytest.raises(TransportError, match="Jira rate-limited the request") as limited:
+            await client.get_json("/429")
+        assert limited.value.status_code == 429
         with pytest.raises(TransportError, match="non-JSON"):
             await client.get_json("/html")
         assert await client.get_bytes("/bytes") == b"abc"

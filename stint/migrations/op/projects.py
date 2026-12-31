@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from stint.exceptions import ConfigurationError, NotFoundError
+from stint.exceptions import ConfigurationError, ConflictError, NotFoundError
 from stint.holders import HolderKind, canonical_holder_kind, is_holder_kind
 from stint.lockout import (
     DEFAULT_ROLE_GUARD_PERMISSIONS,
 )
 from stint.migrations.context import MigrationContext, get_context
+from stint.migrations.exceptions import MigrationError
 from stint.migrations.op._guards import (
     _guard_role_removal,
 )
@@ -219,6 +220,57 @@ async def update_project_role(
         name = live_name if name is None else name
         description = live_description if description is None else description
     await ctx.engine.dialect.update_project_role(mapping.id, name=name, description=description)
+
+
+async def delete_project_role(*, alias: str, migrate_to: str = "") -> None:
+    """Delete a tracked role. Idempotent: no-op when absent from state.
+
+    ``migrate_to`` is a remaining role's alias, name, or id. When set,
+    Jira's ``swap`` moves grants, security members, workflow restricts,
+    and actors onto that role. When unset, Jira refuses the delete if
+    the role is still in use (409); that refusal asks for a replacement
+    instead of stripping access the schema does not own.
+    """
+    ctx = get_context()
+    mapping = ctx.state.project_roles.get(alias)
+    if mapping is None:
+        return
+    swap_id = ""
+    if migrate_to:
+        swap_id = await _resolve_role_migrate_to(ctx, migrate_to)
+        if swap_id == mapping.id:
+            raise ConfigurationError(f"delete_project_role: role {alias!r} cannot migrate onto itself")
+    try:
+        await _delete_tracked(
+            ctx.state.project_roles,
+            alias,
+            ctx.persist,
+            lambda stored: ctx.engine.dialect.delete_project_role(stored.id, swap=swap_id or None),
+        )
+    except ConflictError as exc:
+        if migrate_to:
+            raise
+        raise MigrationError(
+            f"delete_project_role: role {alias!r} is still in use and no replacement was "
+            f"declared. Set RoleReplacement(dropped={alias!r}, migrate_to=...) to a remaining "
+            f"role so those references move, then re-run with --allow-delete."
+        ) from exc
+
+
+async def _resolve_role_migrate_to(ctx: Any, migrate_to: str) -> str:
+    """Role id for a replacement alias, live name, or raw id."""
+    mapped = ctx.state.project_roles.get(migrate_to)
+    if mapped is not None:
+        return mapped.id
+    for stored in ctx.state.project_roles.values():
+        if stored.id == migrate_to:
+            return stored.id
+    found = await _live_role_id(ctx, migrate_to)
+    if found:
+        return found
+    raise ConfigurationError(
+        f"delete_project_role: migrate_to {migrate_to!r} is not a tracked role alias or a live role name."
+    )
 
 
 # ── Project role actors (__roles__) ──────────────────────────────────
@@ -550,6 +602,7 @@ __all__ = [
     "create_project_role",
     "delete_issuetype_scheme",
     "delete_project",
+    "delete_project_role",
     "remove_project_role_actor",
     "set_project_field_configuration_scheme",
     "set_project_issuetype_scheme",

@@ -181,6 +181,9 @@ class Registry:
         # Tenant-global project roles stint creates or adopts. Distinct from
         # the ProjectRole holder used inside grants.
         self.roles: dict[str, Any] = {}
+        # dropped alias/name -> RoleReplacement. Declared after the Role is
+        # removed so autogenerate can emit delete with a swap target.
+        self.role_replacements: dict[str, Any] = {}
 
     def _register(self, spec: RegistryKind, obj: Any) -> None:
         alias = spec.alias_of(obj)
@@ -265,11 +268,29 @@ class Registry:
         self.roles[alias] = role
         role._declared_module = module
 
+    def register_role_replacement(self, replacement: Any) -> None:
+        """Register a ``RoleReplacement``. The dropped key is unique."""
+        dropped = str(getattr(replacement, "dropped", "")).strip()
+        if not dropped:
+            raise RegistryError("RoleReplacement requires a non-empty dropped role")
+        module = _declaring_module()
+        known = self.role_replacements.get(dropped)
+        if known is not None and known is not replacement:
+            _check_replace_on_reload(
+                kind="RoleReplacement",
+                alias=dropped,
+                known=known,
+                incoming_module=module,
+            )
+        self.role_replacements[dropped] = replacement
+        replacement._declared_module = module
+
     def reset(self) -> None:
         """Used by tests to isolate state."""
         for spec in REGISTRY_KINDS:
             getattr(self, spec.attr).clear()
         self.roles.clear()
+        self.role_replacements.clear()
 
 
 registry = Registry()

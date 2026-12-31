@@ -307,8 +307,24 @@ Apply creates the role with no default actors. If the name already exists
 (Jira seeds `Administrators`), autogenerate emits `adopt_project_role`
 rather than create. A create adopts a live role only when a pending marker
 from a prior create attempt is already in state. An empty description
-is left alone, so adopting a seeded role does not clear its text. Deletion
-is not emitted. A role the schema drops stays in Jira.
+is left alone, so adopting a seeded role does not clear its text.
+
+A role the schema drops stays in Jira until revision runs with
+`--allow-delete`. Drop every declared grant, security member, restrict,
+`__roles__` entry, and automation writer that still names it first.
+If Jira still uses the role, declare the remaining role that inherits
+those references:
+
+```python
+from stint import Role, RoleReplacement
+
+Role(alias="admins", name="Administrators")
+RoleReplacement(dropped="service_desk", migrate_to="admins")
+```
+
+Apply sends that target as Jira's `swap`. With no replacement, revision
+warns and leaves an in-use role in place; apply refuses the delete if
+Jira reports the role is still in use.
 
 ## Project role actors (`__roles__`)
 

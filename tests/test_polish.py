@@ -711,18 +711,19 @@ async def test_retry_on_503_then_success():
 @pytest.mark.asyncio
 @respx.mock
 async def test_retry_gives_up_after_max_retries():
-    """4 consecutive 429s (default max_retries=3) → TransportError."""
+    """6 consecutive 429s (default max_retries=5) → TransportError."""
     respx.get(f"{CLOUD_ROOT}/serverInfo").mock(
         return_value=httpx.Response(429, headers={"Retry-After": "0"}),
     )
     engine = _engine()
     try:
-        with pytest.raises(TransportError):
+        with pytest.raises(TransportError, match="Jira rate-limited the request") as exc_info:
             await engine.detect()
+        assert exc_info.value.status_code == 429
     finally:
         await engine.close()
-    # Original + 3 retries = 4 calls.
-    assert respx.calls.call_count == 4
+    # Original + 5 retries = 6 calls.
+    assert respx.calls.call_count == 6
 
 
 @pytest.mark.asyncio
@@ -794,7 +795,7 @@ async def test_search_jql_read_timeout_is_retried():
         assert exc_info.value.status_code is None
     finally:
         await engine.close()
-    assert respx.calls.call_count == 4
+    assert respx.calls.call_count == 6
 
 
 @pytest.mark.asyncio
@@ -831,8 +832,8 @@ async def test_transport_error_raised_as_transporterror():
         assert "connection refused" in str(exc_info.value)
     finally:
         await engine.close()
-    # Original + 3 retries = 4 attempts.
-    assert respx.calls.call_count == 4
+    # Original + 5 retries = 6 attempts.
+    assert respx.calls.call_count == 6
 
 
 @pytest.mark.asyncio
@@ -886,7 +887,7 @@ async def test_get_read_timeout_is_retried():
             await engine.detect()
     finally:
         await engine.close()
-    assert respx.calls.call_count == 4
+    assert respx.calls.call_count == 6
 
 
 @pytest.mark.asyncio

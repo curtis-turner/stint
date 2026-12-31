@@ -22,6 +22,7 @@ from stint.migrations.loader import load_migrations
 from stint.state.file import StateFile
 from tests.integration.capabilities import CmpFeatures
 from tests.integration.credentials import JiraCredentials
+from tests.integration.retry import LIVE_429_RETRIES, cli_output_is_rate_limited, cli_sleep
 
 CMP_TEMPLATE = "com.pyxis.greenhopper.jira:gh-kanban-template"
 TMP_TEMPLATE = "com.pyxis.greenhopper.jira:gh-simplified-agility-kanban"
@@ -94,6 +95,10 @@ class ThrowawayIds:
     @property
     def role_name(self) -> str:
         return f"stint it role {self.marker}"
+
+    @property
+    def role_keep_name(self) -> str:
+        return f"stint it keep {self.marker}"
 
     @property
     def guard_name(self) -> str:
@@ -183,10 +188,11 @@ def write_cmp_schema(
     lead: str,
     features: CmpFeatures | None = None,
     view_updated: bool = True,
+    drop_role: bool = False,
 ) -> None:
     """Write a company-managed schema that stint revision/upgrade can apply."""
     chosen = features or CmpFeatures()
-    path.write_text(_cmp_schema_source(ids, lead=lead, features=chosen, view_updated=view_updated))
+    path.write_text(_cmp_schema_source(ids, lead=lead, features=chosen, view_updated=view_updated, drop_role=drop_role))
 
 
 def write_tmp_schema(
@@ -264,14 +270,29 @@ def run_stint(
     env["STINT_JIRA_URL"] = credentials.url
     env["STINT_JIRA_EMAIL"] = credentials.email
     env["STINT_JIRA_TOKEN"] = credentials.token
-    completed = subprocess.run(
-        [sys.executable, "-m", "stint.cli.main", *args],
-        check=False,
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=_CLI_TIMEOUT_S,
-    )
+    attempt = 0
+    while True:
+        completed = subprocess.run(
+            [sys.executable, "-m", "stint.cli.main", *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=_CLI_TIMEOUT_S,
+        )
+        output = (completed.stdout or "") + "\n" + (completed.stderr or "")
+        if completed.returncode == 0 or not cli_output_is_rate_limited(output):
+            break
+        if attempt >= LIVE_429_RETRIES:
+            raise AssertionError(
+                "stint "
+                + " ".join(args[:2])
+                + " failed after Jira rate-limited the request\n"
+                + _redact(completed.stdout, credentials)
+                + _redact(completed.stderr, credentials)
+            )
+        cli_sleep(min(2.0 * (2**attempt), 60.0))
+        attempt += 1
     if check and completed.returncode != 0:
         raise AssertionError(
             "stint "
@@ -434,6 +455,7 @@ async def cleanup_cmp_objects(engine: Engine, ids: ThrowawayIds, state_path: Pat
     for field_name in ids.cmp_field_names():
         await delete_named(engine, "custom_field", field_name, engine.dialect.delete_custom_field)
     await _delete_role_named(engine, ids.role_name)
+    await _delete_role_named(engine, ids.role_keep_name)
     await _delete_statuses(engine, ids)
     await cleanup_project_prefixed_objects(engine, ids.key)
 
@@ -484,8 +506,7 @@ async def _cleanup_cmp_from_state(engine: Engine, state_path: Path) -> None:
     for mapping in state.custom_fields.values():
         await delete_quietly(lambda m=mapping: dialect.delete_custom_field(m.id))
     for mapping in state.project_roles.values():
-        role_id = mapping.id
-        await delete_quietly(lambda i=role_id: engine.client.delete(f"/rest/api/3/role/{i}"))
+        await _delete_role_id(engine, mapping.id)
 
 
 async def cleanup_project_prefixed_objects(engine: Engine, project_key: str) -> None:
@@ -601,17 +622,54 @@ async def _delete_workflow_named(engine: Engine, name: str) -> None:
             await delete_quietly(lambda i=workflow_id: engine.dialect.delete_workflow(i))
 
 
-async def _delete_role_named(engine: Engine, name: str) -> None:
+async def _global_roles(engine: Engine) -> list[dict[str, Any]]:
     try:
         payload = await engine.client.get_json("/rest/api/3/role")
     except StintError:
-        return
+        return []
+    if isinstance(payload, dict):
+        values = payload.get("values")
+        payload = values if isinstance(values, list) else []
     if not isinstance(payload, list):
+        return []
+    return [entry for entry in payload if isinstance(entry, dict)]
+
+
+async def _administrators_role_id(engine: Engine) -> str | None:
+    for entry in await _global_roles(engine):
+        if str(entry.get("name") or "").casefold() == "administrators" and entry.get("id"):
+            return str(entry["id"])
+    return None
+
+
+async def _delete_role_id(engine: Engine, role_id: str) -> None:
+    """Delete a throwaway role, swapping onto Administrators when Jira says it is in use."""
+    try:
+        await engine.dialect.delete_project_role(role_id)
         return
-    for entry in payload:
-        if isinstance(entry, dict) and entry.get("name") == name and entry.get("id"):
-            role_id = str(entry["id"])
-            await delete_quietly(lambda i=role_id: engine.client.delete(f"/rest/api/3/role/{i}"))
+    except NotFoundError:
+        return
+    except PermissionError:
+        return
+    except ConflictError:
+        swap = await _administrators_role_id(engine)
+        if not swap or swap == role_id:
+            return
+        try:
+            await engine.dialect.delete_project_role(role_id, swap=swap)
+        except (NotFoundError, ConflictError, PermissionError):
+            return
+
+
+async def _delete_role_named(engine: Engine, name: str) -> None:
+    for entry in await _global_roles(engine):
+        if entry.get("name") == name and entry.get("id"):
+            await _delete_role_id(engine, str(entry["id"]))
+
+
+async def live_role_names(engine: Engine) -> set[str]:
+    """Role names currently on the tenant."""
+    return {str(entry["name"]) for entry in await _global_roles(engine) if entry.get("name")}
 
 
 async def _delete_statuses(engine: Engine, ids: ThrowawayIds) -> None:
@@ -632,13 +690,20 @@ async def _delete_statuses(engine: Engine, ids: ThrowawayIds) -> None:
             await delete_quietly(lambda i=status_id: engine.client.delete(f"/rest/api/3/statuses/{i}"))
 
 
-def _cmp_schema_source(ids: ThrowawayIds, *, lead: str, features: CmpFeatures, view_updated: bool = True) -> str:
+def _cmp_schema_source(
+    ids: ThrowawayIds,
+    *,
+    lead: str,
+    features: CmpFeatures,
+    view_updated: bool = True,
+    drop_role: bool = False,
+) -> str:
     """Render a company-managed throwaway schema for the chosen surfaces."""
     extra = features.extra_fields
     field_block = _cmp_field_block(ids, extra=extra)
     screen_fields = _cmp_screen_fields(extra=extra)
-    imports = _cmp_imports(features)
-    decls = _cmp_scheme_decls(ids, lead=lead, features=features)
+    imports = _cmp_imports(features, drop_role=drop_role)
+    decls = _cmp_scheme_decls(ids, lead=lead, features=features, drop_role=drop_role)
     issue_fields = _cmp_issue_fields(ids, extra=extra)
     project_attrs = _cmp_project_attrs(features)
     return f'''"""Throwaway company-managed schema for the live integration suite."""
@@ -715,7 +780,7 @@ class ThrowawayProject(Project):
 '''
 
 
-def _cmp_imports(features: CmpFeatures) -> str:
+def _cmp_imports(features: CmpFeatures, *, drop_role: bool = False) -> str:
     names = [
         "CustomField",
         "FieldConfiguration",
@@ -751,7 +816,7 @@ def _cmp_imports(features: CmpFeatures) -> str:
             ]
         )
     if features.permissions:
-        names.extend(["PermissionScheme", "ProjectLead", "Reporter", "User"])
+        names.extend(["PermissionScheme", "ProjectLead", "ProjectRole", "Reporter", "User"])
     elif features.automation:
         names.append("User")
     if features.security:
@@ -760,6 +825,8 @@ def _cmp_imports(features: CmpFeatures) -> str:
         names.extend(["Status", "Transition", "Workflow", "WorkflowScheme"])
     if features.roles:
         names.append("Role")
+        if drop_role:
+            names.append("RoleReplacement")
     if features.automation:
         names.extend(["AutomationRuleScheme", "ControlFieldGuard"])
         if "User" not in names:
@@ -863,15 +930,18 @@ def _cmp_screen_fields(*, extra: bool) -> dict[str, str]:
     }
 
 
-def _cmp_scheme_decls(ids: ThrowawayIds, *, lead: str, features: CmpFeatures) -> str:
+def _cmp_scheme_decls(ids: ThrowawayIds, *, lead: str, features: CmpFeatures, drop_role: bool = False) -> str:
     blocks: list[str] = []
     if features.permissions:
+        browse_holders = f"User({lead!r}), ProjectLead(), Reporter()"
+        if features.roles and not drop_role:
+            browse_holders = f"{browse_holders}, ProjectRole({ids.role_name!r})"
         blocks.append(
             f"""permission_scheme = PermissionScheme(
     alias="it_perms",
     name={ids.permission_scheme!r},
     grants={{
-        "BROWSE_PROJECTS": [User({lead!r}), ProjectLead(), Reporter()],
+        "BROWSE_PROJECTS": [{browse_holders}],
         "CREATE_ISSUES": [User({lead!r}), ProjectLead()],
         "EDIT_ISSUES": [User({lead!r}), ProjectLead()],
         "DELETE_ISSUES": [User({lead!r}), ProjectLead()],
@@ -926,14 +996,28 @@ throwaway_wfs = WorkflowScheme(
 """
         )
     if features.roles:
-        blocks.append(
-            f"""throwaway_role = Role(
+        keep = f"""throwaway_keep = Role(
+    alias="it_keep",
+    name={ids.role_keep_name!r},
+    description="Throwaway live-integration replacement role",
+)
+"""
+        if drop_role:
+            blocks.append(
+                keep
+                + """RoleReplacement(dropped="it_role", migrate_to="it_keep")
+"""
+            )
+        else:
+            blocks.append(
+                f"""throwaway_role = Role(
     alias="it_role",
     name={ids.role_name!r},
     description="Throwaway live-integration role",
 )
 """
-        )
+                + keep
+            )
     if features.automation:
         guarded = "severity_cf" if features.extra_fields else "note_cf"
         blocks.append(

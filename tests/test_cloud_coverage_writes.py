@@ -571,6 +571,13 @@ async def test_project_role_issuetype_and_permission_writes():
 
         respx.put(f"{ROOT}/role/9").mock(return_value=httpx.Response(204))
         await dialect.update_project_role("9", name="New", description="d")
+
+        deleted = respx.delete(url__regex=rf"^{ROOT}/role/9").mock(return_value=httpx.Response(204))
+        await dialect.delete_project_role("9")
+        await dialect.delete_project_role("9", swap="2")
+        assert deleted.call_count == 2
+        assert "swap" not in str(deleted.calls[0].request.url)
+        assert "swap=2" in str(deleted.calls[1].request.url)
     finally:
         await _close(dialect)
 

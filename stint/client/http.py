@@ -3,9 +3,11 @@
 Does not know about admin objects or JQL. The dialect calls this for raw GETs.
 
 Retry policy:
-- 429: retried for every method, up to ``max_retries`` times with
-  exponential backoff (0.5s base, doubling). Honors the ``Retry-After``
-  header when present, capped at ``RETRY_AFTER_CAP_SECONDS``.
+- 429: retried for every method, up to ``max_retries`` times (default 5)
+  with exponential backoff (0.5s base, doubling). Honors the ``Retry-After``
+  header when present, capped at ``RETRY_AFTER_CAP_SECONDS``. After the
+  bound is exhausted the caller sees a ``TransportError`` that says Jira
+  rate-limited the request.
 - 503: retried only for idempotent methods (GET/PUT/DELETE) and for a POST
   the caller marked ``idempotent=True`` (JQL search). A 503 can arrive
   *after* the server committed a non-idempotent POST write, so retrying
@@ -159,7 +161,7 @@ class JiraHTTPClient:
         verify_ssl: bool = True,
         timeout: float = 30.0,
         user_agent: str | None = None,
-        max_retries: int = 3,
+        max_retries: int = 5,
         backoff_base: float = 0.5,
         max_concurrency: int | None = None,
     ) -> None:
@@ -434,6 +436,12 @@ class JiraHTTPClient:
             raise ConflictError(
                 f"409 from {url}: {described}",
                 status_code=409,
+                body=full_body,
+            )
+        if status == 429:
+            raise TransportError(
+                f"Jira rate-limited the request (429 from {url}): {described}",
+                status_code=429,
                 body=full_body,
             )
         if 500 <= status < 600:

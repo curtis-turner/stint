@@ -285,6 +285,18 @@ def validate() -> list[str]:
                         f"screen(s) or drop it from fields=."
                     )
 
+    # 12. A RoleReplacement is declared after the Role is dropped. The
+    # migrate_to name may be a remaining declared Role or a live Jira role
+    # the schema does not own (Administrators); apply resolves either.
+    declared_role_keys = {alias.casefold() for alias in registry.roles}
+    declared_role_keys.update(role.name.casefold() for role in registry.roles.values())
+    for dropped, _replacement in registry.role_replacements.items():
+        if dropped.casefold() in declared_role_keys:
+            problems.append(
+                f"RoleReplacement dropped={dropped!r} still matches a declared Role; "
+                f"remove that Role before declaring the replacement."
+            )
+
     return problems
 
 

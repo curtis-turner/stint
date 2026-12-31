@@ -37,6 +37,7 @@ from tests.integration.capabilities import (
 from tests.integration.create_fields import required_create_fields
 from tests.integration.credentials import JiraCredentials
 from tests.integration.orm import exercise_cmp_orm, exercise_tmp_orm, load_throwaway_schema
+from tests.integration.retry import install_live_429_retry
 from tests.integration.throwaway import (
     FOLLOWUP_REVISION,
     TMP_TEMPLATE,
@@ -48,6 +49,7 @@ from tests.integration.throwaway import (
     cli_connection_args,
     ensure_project_version,
     first_visible_group,
+    live_role_names,
     new_throwaway,
     pick_issue_type,
     resolve_lead_account_id,
@@ -81,6 +83,7 @@ async def test_rejected_token_raises_authentication_error(jira_credentials: Jira
         jira_credentials.engine_url,
         auth=APITokenAuth(email=jira_credentials.email, token="stint-integration-invalid-token"),
     )
+    install_live_429_retry(engine)
     async with engine:
         with pytest.raises(AuthenticationError):
             await engine.client.get_json("/rest/api/3/myself")
@@ -417,6 +420,57 @@ async def test_company_managed_project_end_to_end(
             ["check", "--schema", str(schema), "--state", str(state), *connection],
             credentials=jira_credentials,
         )
+        if features.roles:
+            names = await live_role_names(engine)
+            assert ids.role_name in names
+            assert ids.role_keep_name in names
+            await asyncio.to_thread(
+                write_cmp_schema,
+                schema,
+                ids,
+                lead=jira_credentials.email,
+                features=features,
+                view_updated=False,
+                drop_role=True,
+            )
+            run_stint(["validate", "--schema", str(schema)], credentials=jira_credentials)
+            run_stint(
+                [
+                    "revision",
+                    "--autogenerate",
+                    "--allow-delete",
+                    *_cmp_cli_paths(schema, state, migrations),
+                    "-m",
+                    f"drop {ids.role_name} onto {ids.role_keep_name}",
+                    *connection,
+                ],
+                credentials=jira_credentials,
+            )
+            run_stint(
+                [
+                    "upgrade",
+                    "--env",
+                    "integration",
+                    "--state",
+                    str(state),
+                    "--migrations-dir",
+                    str(migrations),
+                    *connection,
+                ],
+                credentials=jira_credentials,
+            )
+            names = await live_role_names(engine)
+            assert ids.role_name not in names
+            assert ids.role_keep_name in names
+            dropped_state = StateFile.load(state)
+            assert "it_role" not in dropped_state.project_roles
+            assert "it_keep" in dropped_state.project_roles
+            run_stint(
+                ["check", "--schema", str(schema), "--state", str(state), *connection],
+                credentials=jira_credentials,
+            )
+        else:
+            note_limit("tenant skipped Role create; live role deletion was not exercised")
         first_revision = applied_revision(migrations)
         account_id = await resolve_lead_account_id(engine)
         guard = getattr(module, "throwaway_guard", None)
@@ -557,6 +611,7 @@ async def test_team_managed_project_end_to_end(
             jira_credentials.tmp_engine_url,
             auth=APITokenAuth(email=jira_credentials.email, token=jira_credentials.token),
         )
+        install_live_429_retry(tmp_engine)
         async with tmp_engine:
             snapshot = await tmp_engine.reflect(project_key=ids.key)
         field_names = {field.name for field in snapshot.snapshot.custom_fields.values()}

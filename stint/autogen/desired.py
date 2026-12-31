@@ -337,6 +337,8 @@ class DesiredSnapshot:
     )
     security_schemes: dict[str, DesiredSecurityScheme] = field(default_factory=dict)
     project_roles: dict[str, DesiredRole] = field(default_factory=dict)
+    # dropped role alias/name -> remaining role alias/name
+    role_replacements: dict[str, str] = field(default_factory=dict)
     permission_schemes: dict[str, DesiredPermissionScheme] = field(default_factory=dict)
     workflows: dict[str, DesiredWorkflow] = field(default_factory=dict)
     workflow_schemes: dict[str, DesiredWorkflowScheme] = field(default_factory=dict)
@@ -665,6 +667,11 @@ def build_desired_snapshot(
             name=role.name,
             description=role.description,
         )
+    replacements = getattr(reg, "role_replacements", {}) or {}
+    for dropped, replacement in replacements.items():
+        if project_module is not None and getattr(replacement, "_declared_module", "") != project_module:
+            continue
+        desired.role_replacements[dropped] = replacement.migrate_to
 
     # ── Security schemes ─────────────────────────────────────────────
     for alias, scheme in reg.security_schemes.items():

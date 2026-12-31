@@ -822,6 +822,17 @@ class ProjectsMixin(CloudDialectBase):
             raise ReflectionError(f"GET /role/{role_id} returned {type(payload).__name__}")
         return str(payload.get("name", "")), str(payload.get("description") or "")
 
+    async def delete_project_role(self, role_id: str, *, swap: str | None = None) -> None:
+        """Delete a tenant-global role.
+
+        ``swap`` is another role's id (Jira's ``swap`` query). Jira requires
+        it when the role is still in use: grants, security members,
+        workflow restricts, and actors move onto the replacement.
+        """
+        params = {"swap": swap} if swap else None
+        await self.client.delete(f"{self.api_root}/role/{role_id}", params=params)
+        self._clear_role_caches()
+
     async def get_global_role_id(self, name: str) -> str:
         """Resolve a project role name to its id via the global ``GET /role``
         listing (cached). Role ids are tenant-global, so a permission-scheme

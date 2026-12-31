@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, replace
+from typing import Any
 
 from stint.engine import Engine
-from stint.exceptions import PermissionError, StintError
+from stint.exceptions import PermissionError, StintError, TransportError
 
 
 @dataclass(frozen=True)
@@ -118,20 +119,28 @@ async def probe_tmp_automation(engine: Engine) -> bool:
     return available
 
 
-async def _can_read(engine: Engine, path: str) -> bool:
+async def _can_read(engine: Any, path: str) -> bool:
     try:
         await engine.client.get_json(path)
+    except TransportError as exc:
+        if exc.status_code == 429:
+            raise
+        return False
     except (PermissionError, StintError):
         return False
     return True
 
 
-async def _can_manage_rules(engine: Engine) -> bool:
+async def _can_manage_rules(engine: Any) -> bool:
     probe = getattr(engine.dialect, "probe_rule_management", None)
     if probe is None:
         return False
     try:
         await probe()
+    except TransportError as exc:
+        if exc.status_code == 429:
+            raise
+        return False
     except (PermissionError, StintError):
         return False
     return True
