@@ -76,7 +76,7 @@ from stint.schema.permissions import (
     ProjectRole,
     Reporter,
 )
-from stint.schema.roles import Group, Role, User
+from stint.schema.roles import Group, Role, RoleReplacement, User
 from stint.schema.security import SecurityLevel, SecurityLevelMember, SecurityScheme
 from stint.schema.workflows import Permission, Status, Transition, Workflow, WorkflowScheme
 from stint.state import (
@@ -144,6 +144,7 @@ __all__ = [
     "RegistryError",
     "Reporter",
     "Role",
+    "RoleReplacement",
     "Screen",
     "ScreenScheme",
     "ScreenTab",

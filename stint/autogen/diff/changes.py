@@ -522,6 +522,19 @@ class UpdateProjectRole(Change):
     description: str | None = None
 
 
+@dataclass
+class DeleteProjectRole(Change):
+    """Delete a tracked role the schema dropped.
+
+    ``migrate_to`` is the remaining role's alias or name when
+    ``RoleReplacement`` names one. Empty means apply deletes the role
+    only when Jira reports it is unused; otherwise the migration fails.
+    """
+
+    alias: str
+    migrate_to: str = ""
+
+
 # Permission schemes
 @dataclass
 class CreatePermissionScheme(Change):
@@ -720,6 +733,7 @@ __all__ = [
     "DeleteIssueTypeScreenScheme",
     "DeletePermissionScheme",
     "DeleteProject",
+    "DeleteProjectRole",
     "DeleteScreen",
     "DeleteScreenScheme",
     "DeleteWorkflow",

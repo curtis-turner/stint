@@ -25,12 +25,14 @@ from stint.autogen.diff.changes import (
     CreatePermissionScheme,
     CreateProjectRole,
     DeletePermissionScheme,
+    DeleteProjectRole,
     DiffResult,
     RemovePermissionGrant,
     RemoveProjectRoleActor,
     UpdatePermissionScheme,
     UpdateProjectRole,
 )
+from stint.lockout import restrict_rule_parameters
 
 
 # ── Permission schemes ───────────────────────────────────────────────
@@ -177,12 +179,115 @@ def _live_role_by_name(snapshot: Snapshot) -> dict[str, tuple[str, str, str]]:
     )
 
 
-def _diff_role_objects(r: DiffResult, desired: DesiredSnapshot, snapshot: Snapshot, state: StateFile) -> None:
-    """Create or adopt declared roles. Never delete.
+def _role_replacement(replacements: dict[str, str], alias: str, live_name: str | None) -> str:
+    """Remaining-role designation for a tracked role the schema dropped."""
+    if not replacements:
+        return ""
+    lowered = {key.casefold(): value for key, value in replacements.items()}
+    for key in (alias, live_name or ""):
+        if not key:
+            continue
+        if key in replacements:
+            return replacements[key]
+        found = lowered.get(key.casefold())
+        if found:
+            return found
+    return ""
 
-    A role the schema drops stays in Jira. Deleting a role id that
-    permission grants, security members, and transition restricts still
-    store is a separate, more dangerous change.
+
+def _role_names_match(declared: str, alias: str, live_name: str | None) -> bool:
+    """True when a declared holder names the dropped role."""
+    folded = declared.casefold()
+    if folded == alias.casefold():
+        return True
+    return bool(live_name and folded == live_name.casefold())
+
+
+def _declared_role_references(
+    desired: DesiredSnapshot,
+    alias: str,
+    live_name: str | None,
+) -> list[str]:
+    """Schema holders that still name a role the schema dropped."""
+    refs: list[str] = []
+    for scheme in desired.permission_schemes.values():
+        for grant in scheme.grants:
+            if is_holder_kind(grant.holder_type, HolderKind.PROJECT_ROLE) and _role_names_match(
+                grant.holder_parameter, alias, live_name
+            ):
+                refs.append(f"permission_scheme {scheme.alias!r} grant {grant.permission}")
+    for scheme in desired.security_schemes.values():
+        for level in scheme.levels:
+            for member in level.members:
+                if is_holder_kind(member.type, HolderKind.PROJECT_ROLE) and _role_names_match(
+                    member.value, alias, live_name
+                ):
+                    refs.append(f"security_scheme {scheme.alias!r} level {level.name!r}")
+    for workflow in desired.workflows.values():
+        for transition in workflow.transitions:
+            for holder in transition.restrict_to:
+                if is_holder_kind(holder.holder_type, HolderKind.PROJECT_ROLE) and _role_names_match(
+                    holder.holder_parameter, alias, live_name
+                ):
+                    refs.append(f"workflow {workflow.alias!r} transition {transition.name!r}")
+    for project in desired.projects.values():
+        if project.lead_role and _role_names_match(project.lead_role, alias, live_name):
+            refs.append(f"project {project.alias!r} __lead_role__")
+        for role in project.roles:
+            if _role_names_match(role.role_name, alias, live_name):
+                refs.append(f"project {project.alias!r} __roles__")
+    for rule in desired.automation_rules.values():
+        for kind, declared in rule.allowed_writers:
+            if kind.casefold() in {"role", "projectrole"} and _role_names_match(declared, alias, live_name):
+                refs.append(f"automation_rule {rule.alias!r} allowed_writers")
+        for _name, kind, declared in rule.refs:
+            if kind.casefold() in {"role", "projectrole"} and _role_names_match(declared, alias, live_name):
+                refs.append(f"automation_rule {rule.alias!r} ref")
+    return refs
+
+
+def _live_role_in_use(snapshot: Snapshot, role_id: str, live_name: str | None) -> bool:
+    """True when reflection still stores this role id or name."""
+    for scheme in (snapshot.permission_schemes or {}).values():
+        for grant in scheme.grants:
+            if is_holder_kind(grant.holder_type, HolderKind.PROJECT_ROLE) and grant.holder_parameter == role_id:
+                return True
+    for scheme in (snapshot.security_schemes or {}).values():
+        for level in scheme.levels:
+            for member in level.members:
+                if not is_holder_kind(member.type, HolderKind.PROJECT_ROLE):
+                    continue
+                parameter = member.parameter or member.name
+                if parameter == role_id or (live_name and parameter.casefold() == live_name.casefold()):
+                    return True
+    for workflow in (snapshot.workflows or {}).values():
+        for transition in workflow.transitions:
+            params = restrict_rule_parameters(transition.conditions)
+            if not params:
+                continue
+            role_ids = {part.strip() for part in str(params.get("roleIds", "")).split(",") if part.strip()}
+            if role_id in role_ids:
+                return True
+    if live_name:
+        for project in (snapshot.projects or {}).values():
+            actors = role_named(project.roles, live_name)
+            if actors:
+                return True
+    return False
+
+
+def _diff_role_objects(
+    r: DiffResult,
+    desired: DesiredSnapshot,
+    snapshot: Snapshot,
+    state: StateFile,
+    allow_delete: bool = False,
+) -> None:
+    """Create, adopt, rename, or delete declared roles.
+
+    A dropped role is deleted only with ``allow_delete``. Declared holders
+    that still name it block the delete. Live grants, security members,
+    restricts, and actors need a ``RoleReplacement`` so Jira can swap.
     """
     live = _live_role_by_name(snapshot)
     id_to_name = {role_id: name for name, role_id in (snapshot.project_roles or {}).items()}
@@ -203,7 +308,7 @@ def _diff_role_objects(r: DiffResult, desired: DesiredSnapshot, snapshot: Snapsh
         if live_name is None:
             r.warnings.append(
                 f"project_role {alias!r}: state references id {stored_id!r} but it is not in Jira "
-                "(out-of-band delete?). Role deletion is not auto-managed."
+                "(out-of-band delete?)."
             )
             continue
         name_change = want.name if live_name.casefold() != want.name.casefold() else None
@@ -212,11 +317,48 @@ def _diff_role_objects(r: DiffResult, desired: DesiredSnapshot, snapshot: Snapsh
         if name_change is not None or desc_change is not None:
             r.changes.append(UpdateProjectRole(alias=alias, name=name_change, description=desc_change))
     for alias in sorted(state.project_roles):
-        if alias not in desired.project_roles:
+        if alias in desired.project_roles:
+            continue
+        stored_id = state.project_roles[alias].id
+        live_name = id_to_name.get(stored_id)
+        if live_name is None:
+            r.warnings.append(
+                f"project_role {alias!r}: state references id {stored_id!r} but it is not in Jira "
+                "(out-of-band delete?)."
+            )
+            continue
+        declared_refs = _declared_role_references(desired, alias, live_name)
+        if declared_refs:
+            r.warnings.append(
+                f"project_role {alias!r} is in state but not in the schema, and the schema still "
+                f"names it ({declared_refs[0]}). Drop those holders before deleting the role."
+            )
+            continue
+        migrate_to = _role_replacement(desired.role_replacements, alias, live_name)
+        in_use = _live_role_in_use(snapshot, stored_id, live_name)
+        if not allow_delete:
+            extra = ""
+            if in_use and not migrate_to:
+                extra = (
+                    f" If Jira still uses it, set RoleReplacement(dropped={alias!r}, migrate_to=...) "
+                    "to a remaining role so those references move."
+                )
+            elif migrate_to:
+                extra = f" Apply will swap remaining references to {migrate_to!r}."
             r.warnings.append(
                 f"project_role {alias!r} is in state but not in the schema. "
-                "Left in place: role deletion is not auto-managed."
+                f"Re-run with --allow-delete to remove.{extra}"
             )
+            continue
+        if in_use and not migrate_to:
+            r.warnings.append(
+                f"project_role {alias!r} is still used in Jira and has no RoleReplacement. "
+                f"Set RoleReplacement(dropped={alias!r}, migrate_to=...) to a remaining role "
+                "so grants, security members, restricts, and actors move, then re-run with "
+                "--allow-delete."
+            )
+            continue
+        r.changes.append(DeleteProjectRole(alias=alias, migrate_to=migrate_to))
 
 
 def _diff_project_roles(
@@ -311,11 +453,14 @@ def _resolve_project_key(
 
 
 __all__ = [
+    "_declared_role_references",
     "_diff_permission_schemes",
     "_diff_project_roles",
     "_diff_role_objects",
     "_live_role_by_name",
+    "_live_role_in_use",
     "_project_role_id",
     "_resolve_grant_parameter",
     "_resolve_project_key",
+    "_role_replacement",
 ]

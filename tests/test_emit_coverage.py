@@ -46,6 +46,7 @@ from stint.autogen.diff import (
     DeleteIssueTypeScreenScheme,
     DeletePermissionScheme,
     DeleteProject,
+    DeleteProjectRole,
     DeleteScreen,
     DeleteScreenScheme,
     DeleteWorkflow,
@@ -308,6 +309,7 @@ def test_emit_deletes_updates_adopts_and_lockout_variants():
         CreateProjectRole(alias="desk", name="Desk", description="agents"),
         AdoptProjectRole(alias="admins", name="Administrators", role_id="10002"),
         UpdateProjectRole(alias="agents", name="Agents2", description="front"),
+        DeleteProjectRole(alias="desk", migrate_to="agents"),
         AddProjectRoleActor(project_alias="P", role_name="Agents", actor_type="group", actor_value="ops"),
         RemoveProjectRoleActor(project_alias="P", role_name="Agents", actor_type="group", actor_parameter="ops"),
         CreatePermissionScheme(
@@ -627,6 +629,7 @@ def _one_of_each_change() -> list[Change]:
         CreateProjectRole(alias="agents", name="Agents", description="agents"),
         AdoptProjectRole(alias="admins", name="Administrators", role_id="10002"),
         UpdateProjectRole(alias="agents", name="Agents2", description="front"),
+        DeleteProjectRole(alias="desk"),
         CreatePermissionScheme(
             alias="perm",
             name="Perm",

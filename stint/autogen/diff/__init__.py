@@ -88,6 +88,7 @@ from stint.autogen.diff.changes import (
     DeleteIssueTypeScreenScheme,
     DeletePermissionScheme,
     DeleteProject,
+    DeleteProjectRole,
     DeleteScreen,
     DeleteScreenScheme,
     DeleteWorkflow,
@@ -208,7 +209,7 @@ def diff(
     _diff_projects(r, desired, snapshot, state, allow_delete)
     _diff_security_schemes(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_permission_schemes(r, desired, snapshot, state, allow_delete, member_params=member_params)
-    _diff_role_objects(r, desired, snapshot, state)
+    _diff_role_objects(r, desired, snapshot, state, allow_delete)
     _diff_project_roles(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_workflows(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_workflow_schemes(r, desired, snapshot, state, allow_delete)
@@ -255,6 +256,7 @@ __all__ = [
     "DeleteIssueTypeScreenScheme",
     "DeletePermissionScheme",
     "DeleteProject",
+    "DeleteProjectRole",
     "DeleteScreen",
     "DeleteScreenScheme",
     "DeleteWorkflow",
