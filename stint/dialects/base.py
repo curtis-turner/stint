@@ -358,8 +358,15 @@ class CmpDialect(BaseDialect, Protocol):
 
     # ── Issue types ──────────────────────────────────────────────────
     async def find_issuetype_id_by_name(self, name: str) -> str | None: ...
-    async def create_issuetype(self, *, name: str, description: str = "", subtask: bool = False) -> str: ...
+    async def create_issuetype(
+        self, *, name: str, description: str = "", subtask: bool = False, avatar_id: str | None = None
+    ) -> str: ...
     async def delete_issuetype(self, issuetype_id: str) -> None: ...
     async def update_issuetype(
-        self, issuetype_id: str, *, name: str | None = None, description: str | None = None
+        self,
+        issuetype_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        avatar_id: str | None = None,
     ) -> None: ...

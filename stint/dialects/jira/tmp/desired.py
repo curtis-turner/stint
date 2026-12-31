@@ -52,6 +52,7 @@ class TmpDesiredWorkType:
     name: str
     description: str = ""
     field_aliases: tuple[str, ...] = ()  # in declared (Annotated) attribute order
+    avatar_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -120,6 +121,7 @@ def build_tmp_desired(project_cls: type[Project]) -> TmpDesired:
             name=it.__title__,
             description=getattr(it, "__description__", None) or "",
             field_aliases=tuple(field_aliases),
+            avatar_id=(str(avatar) if (avatar := getattr(it, "__avatar__", None)) is not None else None),
         )
     project_module = getattr(project_cls, "_declared_module", "") or project_cls.__module__
     wired = _wired_field_aliases()

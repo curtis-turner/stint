@@ -194,6 +194,7 @@ class Bug(IssueType):
     __alias__ = "bug"  # required, stable identity
     __title__ = "Bug"  # defaults to the class name
     __description__ = "Defects in production"
+    __avatar__ = 10303  # optional Jira avatar id; omitted leaves the live avatar unmanaged
     __screen_scheme__ = bug_screen_scheme
     __field_configuration__ = bug_field_config
 
@@ -205,6 +206,7 @@ class Bug(IssueType):
 Rules the metaclass enforces at definition time:
 
 - `__alias__` is required and must be unique (re-declaring from the *same module* replaces — that keeps imports from clobbering; a clash from a different module raises `RegistryError`).
+- `__avatar__` is an optional positive Jira avatar id. Company-managed create ignores `avatarId` on POST, so stint creates the type and then PUTs the declared id. Team-managed create and layout writes send the declared id. `stint check` warns when a declared avatar drifts.
 - Custom-field attributes **must** use `Annotated[T, <CustomField instance>]` so the schema plane can find them.
 - Constraining literals (e.g. `Literal["S1", ...]`) ride along: constructed instances are Pydantic-validated against them.
 
@@ -392,8 +394,10 @@ class Tracker(Project):
 
 Holder types: `ProjectRole(name)`, `Group(name)`, `User(email-or-accountId)`,
 `ApplicationRole(name)` (any logged-in user when unnamed), `Reporter`,
-`Assignee`, `ProjectLead`. Grant keys must be built-in Jira permission keys;
-`stint validate` rejects unknown ones.
+`Assignee`, `ProjectLead`. Grant keys must be built-in Jira project permission
+keys or app-defined `appKey__permission` keys; `stint validate` rejects unknown
+ones. `stint check` also rejects a declared key that `GET /permissions` does
+not list on the tenant.
 
 Grant policy (explicit, no silent default):
 
@@ -577,7 +581,7 @@ guard = ControlFieldGuard(
     # one rule per field (aliases trk_control_guard.<field>).
     fields=[severity_field],
     allowed_writers=[User("svc-automation@example.com"), ProjectRole("Administrators")],
-    on_violation=["revert", "comment"],  # revert, then note it on the issue
+    on_violation=["revert", "comment"],  # also "notify" and "webhook"
 )
 
 # Escape hatch: a rule exported from the Automation UI, with tenant ids
@@ -627,7 +631,9 @@ How the generated guard works:
     silently dead at runtime). The advancedFields form is build-
     dependent — it restored live on one tenant and silently no-ops on
     another — so pin a labels guard per tenant with
-    `scripts/probe_text_labels_restore.py`. The full per-type matrix
+    `scripts/probe_text_labels_restore.py`. `stint check` pins the live
+    rule's advancedFields restore form and warns that runtime restore is
+    still build-dependent. The full per-type matrix
     (every custom and writable system type, probed and round-tripped)
     is in `notes/automation_api_research.md` section 8; date/datetime,
     the multi-value pickers except multiversion, group, and
@@ -730,7 +736,8 @@ and classifies each out-of-band write as reverted (a restore followed) or
 unreverted — the ones a service should alert on.
 
 Team-managed projects get the actor half of that at apply time: `stint
-check` does not run there, so `stint apply` (plan, `--dry-run`, and the
+check --dialect jira_cloud_tmp --project-key KEY` reports planned drift,
+and `stint apply` (plan, `--dry-run`, and the
 real apply) runs a guard-actor precheck — the same permission set
 (`BROWSE_PROJECTS`/`EDIT_ISSUES`/`ADMINISTER_PROJECTS`, verified with
 `POST /permissions/check`), printed as findings with the plan. A missing

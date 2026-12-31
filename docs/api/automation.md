@@ -17,6 +17,9 @@ Two declarations:
   action honors it). The enforcement layer the screen lock cannot provide
   (the REST API ignores screens on edit since the
   override-screen-security deprecation, JRACLOUD-98054).
+  `on_violation` may include `notify` (email `notify_to`: `initiator`,
+  `assignee`, `reporter`, or an address) and `webhook` (`webhook_url`,
+  an http(s) URL). Both actions were accepted live as DISABLED creates.
 
 **The escape hatch is capture, not authoring.** The payload file is an
 export of a rule the Automation UI built — edit it, never write one from

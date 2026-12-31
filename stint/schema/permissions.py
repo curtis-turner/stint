@@ -23,6 +23,7 @@ Live grants that are *not* declared are removed only when the scheme has no
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from stint.exceptions import RegistryError
@@ -38,14 +39,16 @@ __all__ = [
     "ProjectLead",
     "ProjectRole",
     "Reporter",
+    "is_permission_key",
 ]
 
 
 # The built-in Jira permission keys a permission scheme can grant
 # (https://developer.atlassian.com/cloud/jira/platform/rest/v3/ —
-# "Get all permission schemes" > Built-in permissions). validate() rejects
-# grant keys outside this set; app-defined custom permissions are out of
-# scope for now.
+# "Get all permissions"). Global keys such as ADMINISTER stay out: a
+# project permission scheme cannot grant them. App-defined keys use
+# Atlassian's ``appKey__permission`` form (live catalog example:
+# ``com.atlassian.atlas.jira__jira-townsquare-link-unconnected-issue-glance-view-permission``).
 KNOWN_PERMISSION_KEYS: frozenset[str] = frozenset(
     {
         # Administration
@@ -53,9 +56,13 @@ KNOWN_PERMISSION_KEYS: frozenset[str] = frozenset(
         "EDIT_WORKFLOW",
         "EDIT_ISSUE_LAYOUT",
         # Project
+        "ARCHIVE_ISSUES",
         "BROWSE_PROJECTS",
         "MANAGE_SPRINTS_PERMISSION",
+        "MANAGE_VERSIONS",
         "SERVICEDESK_AGENT",
+        "UNARCHIVE_ISSUES",
+        "VIEW_AGGREGATED_DATA",
         "VIEW_DEV_TOOLS",
         "VIEW_READONLY_WORKFLOW",
         # Issue
@@ -93,6 +100,15 @@ KNOWN_PERMISSION_KEYS: frozenset[str] = frozenset(
         "WORK_ON_ISSUES",
     }
 )
+
+# App-defined project permissions: ``<appKey>__<permission>``.
+_APP_PERMISSION_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*__[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def is_permission_key(key: str) -> bool:
+    """True when ``key`` is a built-in project permission or an app-defined key."""
+    return key in KNOWN_PERMISSION_KEYS or bool(_APP_PERMISSION_KEY.fullmatch(key))
+
 
 # Holder types with no ``parameter`` (dynamic, per-issue or all-user grants).
 _PARAMETERLESS_HOLDER_TYPES: frozenset[str] = frozenset(
@@ -204,8 +220,10 @@ class PermissionScheme:
     - ``alias``: stable identifier across tenants (state-file key).
     - ``name``: Jira display name; defaults to the alias.
     - ``grants``: permission key → list of holders. Keys must be built-in
-      Jira permission keys (see ``KNOWN_PERMISSION_KEYS``); unknown keys
-      raise at declaration time.
+      Jira project permission keys (see ``KNOWN_PERMISSION_KEYS``) or
+      app-defined ``appKey__permission`` keys; unknown keys raise at
+      declaration time. ``stint check`` also rejects a declared key the
+      live ``GET /permissions`` catalog does not list.
     - ``copy_from``: optional *name* of an existing Jira permission scheme
       whose grants seed a newly created scheme. Declared grants are then
       added on top; grants inherited from the source scheme are NOT managed
@@ -233,10 +251,11 @@ class PermissionScheme:
         if self.copy_from is not None and not self.copy_from.strip():
             raise RegistryError(f"PermissionScheme {self.alias!r}: copy_from must name an existing scheme")
         for permission, holders in self.grants.items():
-            if permission not in KNOWN_PERMISSION_KEYS:
+            if not is_permission_key(permission):
                 raise RegistryError(
                     f"PermissionScheme {self.alias!r}: unknown permission key {permission!r}. "
-                    f"Use a built-in Jira permission key, e.g. one of: "
+                    f"Use a built-in Jira permission key or an app-defined "
+                    f"'appKey__permission' key, e.g. one of: "
                     f"{', '.join(sorted(KNOWN_PERMISSION_KEYS))}."
                 )
             if not holders:

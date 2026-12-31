@@ -23,6 +23,7 @@ STINT_DUNDERS = frozenset(
         "__description__",
         "__screen_scheme__",
         "__field_configuration__",
+        "__avatar__",
         # Project
         "__key__",
         "__lead__",

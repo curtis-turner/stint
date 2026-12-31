@@ -509,6 +509,7 @@ class ProjectsMixin(CloudDialectBase):
         name: str,
         description: str = "",
         subtask: bool = False,
+        avatar_id: str | None = None,
     ) -> str:
         body: dict[str, Any] = {
             "name": name,
@@ -519,7 +520,12 @@ class ProjectsMixin(CloudDialectBase):
         # A fresh work type won't be in the cached id list; without this,
         # "visible everywhere except X" restrictions silently exclude it. (M11)
         self._work_type_ids_cache = None
-        return _expect_id(result, f"POST {self.api_root}/issuetype")
+        it_id = _expect_id(result, f"POST {self.api_root}/issuetype")
+        # Cloud ignores avatarId on POST /issuetype (live: create always
+        # lands on the default 10300). PUT after create is what sticks.
+        if avatar_id is not None:
+            await self.update_issuetype(it_id, avatar_id=avatar_id)
+        return it_id
 
     async def delete_issuetype(self, issuetype_id: str) -> None:
         await self.client.delete(f"{self.api_root}/issuetype/{issuetype_id}")
@@ -534,8 +540,9 @@ class ProjectsMixin(CloudDialectBase):
         *,
         name: str | None = None,
         description: str | None = None,
+        avatar_id: str | None = None,
     ) -> None:
-        body = _body(name=name, description=description)
+        body = _body(name=name, description=description, avatarId=int(avatar_id) if avatar_id is not None else None)
         if not body:
             return
         await self.client.put_json(

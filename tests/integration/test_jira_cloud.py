@@ -420,6 +420,27 @@ async def test_company_managed_project_end_to_end(
             ["check", "--schema", str(schema), "--state", str(state), *connection],
             credentials=jira_credentials,
         )
+        live_types = await engine.client.get_json("/rest/api/3/issuetype")
+        assert isinstance(live_types, list)
+        declared = next((row for row in live_types if row.get("name") == ids.issue_type_name), None)
+        assert declared is not None
+        assert str(declared.get("avatarId")) == "10303"
+        catalog = await engine.client.get_json("/rest/api/3/permissions")
+        assert isinstance(catalog, dict)
+        permissions = catalog.get("permissions")
+        assert isinstance(permissions, dict)
+        assert "ARCHIVE_ISSUES" in permissions
+        if features.automation:
+            guard_state = StateFile.load(state)
+            mapping = guard_state.automation_rules.get("it_guard")
+            if mapping is None:
+                note_limit("company-managed guard was not recorded; notify/webhook echo skipped")
+            else:
+                rule = await engine.dialect.get_rule(mapping.id)
+                types = [component.get("type") for component in rule.get("components", [])]
+                assert "jira.issue.outgoing.email" in types
+                assert "jira.issue.outgoing.webhook" in types
+                assert str(rule.get("state", "")).upper() == "DISABLED"
         if features.roles:
             names = await live_role_names(engine)
             assert ids.role_name in names
@@ -624,6 +645,40 @@ async def test_team_managed_project_end_to_end(
             credentials=jira_credentials,
         )
         assert ids.field_name in reflected.stdout
+        live_tmp_types = await engine.client.get_json("/rest/api/3/issuetype/project", params={"projectId": project_id})
+        assert isinstance(live_tmp_types, list)
+        declared_tmp = next((row for row in live_tmp_types if row.get("name") == ids.issue_type_name), None)
+        assert declared_tmp is not None
+        assert str(declared_tmp.get("avatarId")) == "10303"
+        run_stint(
+            [
+                "check",
+                "--schema",
+                str(schema),
+                "--project-key",
+                ids.key,
+                "--state",
+                str(state),
+                *connection,
+            ],
+            credentials=jira_credentials,
+        )
+        tmp_state = StateFile.load(state)
+        tmp_mapping = tmp_state.automation_rules.get("it_tmp_guard")
+        if tmp_mapping is None:
+            note_limit("team-managed guard was not recorded; notify/webhook echo skipped")
+        else:
+            tmp_engine = create_tmp_engine(
+                jira_credentials.tmp_engine_url,
+                auth=APITokenAuth(email=jira_credentials.email, token=jira_credentials.token),
+            )
+            install_live_429_retry(tmp_engine)
+            async with tmp_engine:
+                rule = await tmp_engine.dialect.get_rule(tmp_mapping.id)
+            types = [component.get("type") for component in rule.get("components", [])]
+            assert "jira.issue.outgoing.email" in types
+            assert "jira.issue.outgoing.webhook" in types
+            assert str(rule.get("state", "")).upper() == "DISABLED"
         run_stint(
             [
                 "stamp",

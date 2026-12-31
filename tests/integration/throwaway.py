@@ -757,6 +757,7 @@ class ThrowawayType(IssueType):
     __alias__ = {ids.issue_type_alias!r}
     __title__ = {ids.issue_type_name!r}
     __description__ = "Throwaway live-integration issue type"
+    __avatar__ = 10303
     __screen_scheme__ = screen_scheme
     __field_configuration__ = field_config
 
@@ -1028,6 +1029,8 @@ throwaway_wfs = WorkflowScheme(
     allowed_writers=[User({lead!r})],
     actor=User({lead!r}),
     enabled=False,
+    on_violation=["revert", "comment", "notify", "webhook"],
+    webhook_url="https://example.invalid/stint-it-hook",
 )
 throwaway_rules = AutomationRuleScheme(
     alias="it_rules",
@@ -1168,6 +1171,8 @@ tmp_guard = ControlFieldGuard(
     allowed_writers=[User({lead!r})],
     actor=User({lead!r}),
     enabled=False,
+    on_violation=["revert", "comment", "notify", "webhook"],
+    webhook_url="https://example.invalid/stint-it-hook",
 )
 tmp_rules = AutomationRuleScheme(
     alias="it_tmp_rules",
@@ -1200,6 +1205,7 @@ class ThrowawayType(IssueType):
     __alias__ = {ids.issue_type_alias!r}
     __title__ = {ids.issue_type_name!r}
     __description__ = "A task"
+    __avatar__ = 10303
 
     summary: str
 {extra_attrs}

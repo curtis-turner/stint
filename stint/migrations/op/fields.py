@@ -502,6 +502,7 @@ async def create_issuetype(
     name: str,
     description: str = "",
     subtask: bool = False,
+    avatar: str | None = None,
 ) -> str:
     ctx = get_context()
     _require_alias(alias, "create_issuetype")
@@ -523,6 +524,7 @@ async def create_issuetype(
         name=name,
         description=description,
         subtask=subtask,
+        avatar_id=avatar,
     )
     ctx.state.issuetypes[alias] = SimpleMapping(id=it_id)
     _clear_pending(ctx.state, "issuetype", alias)
@@ -546,6 +548,7 @@ async def update_issuetype(
     alias: str,
     name: str | None = None,
     description: str | None = None,
+    avatar: str | None = None,
 ) -> None:
     ctx = get_context()
     mapping = _require_existing("update_issuetype", alias, ctx.state.issuetypes)
@@ -553,6 +556,7 @@ async def update_issuetype(
         mapping.id,
         name=name,
         description=description,
+        avatar_id=avatar,
     )
 
 

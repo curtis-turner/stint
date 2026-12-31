@@ -23,7 +23,7 @@ from stint.autogen.loader import load_schema_module
 from stint.cli.app import app
 from stint.cli.env_config import default_state_path, require_resolved_connection, resolve_connection
 from stint.client.auth import APITokenAuth, Auth, BasicAuth, PATAuth
-from stint.engine import create_engine
+from stint.engine import create_engine, create_tmp_engine, resolve_dialect_name
 from stint.exceptions import ConfigurationError, PermissionError
 from stint.registry import registry
 from stint.state.file import StateFile
@@ -56,6 +56,14 @@ async def check_cmd(
     ] = None,
     token_env: Annotated[str | None, Parameter(help="Env var holding the secret.")] = None,
     user_env: Annotated[str | None, Parameter(help="Env var holding the username/email.")] = None,
+    dialect: Annotated[
+        DialectName | None,
+        Parameter(help="Dialect to use. Overrides any prefix in --url. Read from env config if omitted."),
+    ] = None,
+    project_key: Annotated[
+        str | None,
+        Parameter(help="Project key. Required for --dialect jira_cloud_tmp; rejected for jira_cloud."),
+    ] = None,
     no_verify_ssl: Annotated[
         bool,
         Parameter(negative=(), help="Skip TLS verification. Use only with internal/self-signed instances."),
@@ -76,58 +84,77 @@ async def check_cmd(
         env=env,
         url=url,
         auth=auth,
-        dialect=None,
+        dialect=dialect,
         token_env=token_env,
         user_env=user_env,
         no_verify_ssl=no_verify_ssl,
     )
     url_, auth_ = require_resolved_connection(env=env, url=url_, auth=auth_)
-    if dialect_ == "jira_cloud_tmp":
-        raise SystemExit(
-            "stint check supports company-managed projects only (jira_cloud). For team-managed "
-            "projects, `stint apply --dry-run` prints the guard-actor permission precheck before "
-            "applying."
-        )
     auth_obj = _build_auth(auth_, token_env_ or "STINT_TOKEN", user_env_ or "STINT_USER")
-    engine = create_engine(url_, auth=auth_obj, dialect="jira_cloud", verify_ssl=not no_verify_ssl_)
+    base_url, chosen_dialect = resolve_dialect_name(url_, dialect_)
     state_file = StateFile.load(Path(default_state_path(state, env)))
 
     any_errors = False
-    try:
-        snapshot = None
-        permission_error = None
+    if chosen_dialect == "jira_cloud_tmp":
+        if project_key is None:
+            raise SystemExit("--project-key is required for --dialect jira_cloud_tmp")
+        project_cls = registry.projects.get(project_key)
+        if project_cls is None:
+            raise SystemExit(f"no Project with __key__ {project_key!r} found in schema {schema!r}")
+        tmp_engine = create_tmp_engine(base_url, auth=auth_obj, dialect=chosen_dialect, verify_ssl=not no_verify_ssl_)
         try:
-            snapshot = await engine.reflect(state=state_file)
-        except PermissionError as exc:
-            permission_error = exc
-        for project_cls in registry.projects.values():
-            report = await engine.check(
-                project_cls,
-                state_file,
-                snapshot=snapshot,
-                permission_error=permission_error,
-            )
-            if report.ok and not report.warnings and not report.infos:
-                print(f"{report.project}: OK")
-                continue
-            for info in report.infos:
-                print(f"{report.project}: info: {info}")
-            for warning in report.warnings:
-                print(f"{report.project}: warning: {warning}")
-            for error in report.errors:
-                print(f"{report.project}: error: {error}")
-            if report.ok:
-                extras = len(report.warnings) + len(report.infos)
-                print(f"{report.project}: OK ({extras} finding(s))")
-            else:
-                any_errors = True
-    finally:
-        await engine.close()
+            report = await tmp_engine.check(project_cls, state_file, project_key=project_key)
+            any_errors = _print_check_report(report)
+        finally:
+            await tmp_engine.close()
+    else:
+        if project_key is not None:
+            raise SystemExit("--project-key is only valid for --dialect jira_cloud_tmp")
+        engine = create_engine(base_url, auth=auth_obj, dialect="jira_cloud", verify_ssl=not no_verify_ssl_)
+        try:
+            snapshot = None
+            permission_error = None
+            try:
+                snapshot = await engine.reflect(state=state_file)
+            except PermissionError as exc:
+                permission_error = exc
+            for project_cls in registry.projects.values():
+                report = await engine.check(
+                    project_cls,
+                    state_file,
+                    snapshot=snapshot,
+                    permission_error=permission_error,
+                )
+                if _print_check_report(report):
+                    any_errors = True
+        finally:
+            await engine.close()
 
     if any_errors:
         print("check failed: see errors above.")
         return 1
     return 0
+
+
+def _print_check_report(report: object) -> bool:
+    """Print one CheckReport. Returns True when the report has errors."""
+    from stint.check import CheckReport
+
+    assert isinstance(report, CheckReport)
+    if report.ok and not report.warnings and not report.infos:
+        print(f"{report.project}: OK")
+        return False
+    for info in report.infos:
+        print(f"{report.project}: info: {info}")
+    for warning in report.warnings:
+        print(f"{report.project}: warning: {warning}")
+    for error in report.errors:
+        print(f"{report.project}: error: {error}")
+    if report.ok:
+        extras = len(report.warnings) + len(report.infos)
+        print(f"{report.project}: OK ({extras} finding(s))")
+        return False
+    return True
 
 
 def _build_auth(auth: str, token_env: str, user_env: str) -> Auth:

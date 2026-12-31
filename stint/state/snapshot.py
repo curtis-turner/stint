@@ -73,6 +73,7 @@ class IssueTypeSnapshot:
     description: str = ""
     subtask: bool = False
     project_scoped: bool = False
+    avatar_id: str = ""
 
 
 @dataclass(frozen=True)

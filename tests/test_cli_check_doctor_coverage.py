@@ -337,8 +337,10 @@ def test_check_tmp_dialect_from_env_config(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("STINT_CONFIG_DIR", str(cfg_dir))
     monkeypatch.setenv("STINT_TOKEN", "tok")
-    with pytest.raises(SystemExit, match="company-managed projects only"):
-        main(["check", "--schema", schema, "--env", "prod", "--state", str(tmp_path / "state.yaml")])
+    state_path = tmp_path / "state.yaml"
+    StateFile(env="prod", jira_url=BASE).save(state_path)
+    with pytest.raises(SystemExit, match="--project-key is required"):
+        main(["check", "--schema", schema, "--env", "prod", "--state", str(state_path)])
 
 
 def test_check_auth_modes(tmp_path, monkeypatch):
@@ -539,6 +541,100 @@ def test_check_cli_degraded_reflects_once_for_every_project(tmp_path, monkeypatc
     assert "Administer Jira" in combined
     assert _screens_calls() == 1
     assert rc == 1
+
+
+_TMP_SCHEMA = """
+from typing import ClassVar
+
+from stint import IssueType, Project
+
+class Task(IssueType):
+    __alias__ = "task"
+
+class Team(Project):
+    __key__ = "TEAM"
+    __style__ = "team-managed"
+    __issuetypes__: ClassVar[list] = [Task]
+"""
+
+
+def test_check_cmp_rejects_project_key(tmp_path, monkeypatch):
+    schema = _write_schema(tmp_path)
+    state_path = tmp_path / "state.yaml"
+    StateFile(env="dev", jira_url=BASE).save(state_path)
+    monkeypatch.setenv("STINT_TOKEN", "tok")
+    with pytest.raises(SystemExit, match="only valid for --dialect jira_cloud_tmp"):
+        main(
+            [
+                "check",
+                "--schema",
+                schema,
+                "--state",
+                str(state_path),
+                "--url",
+                f"jira_cloud+{BASE}",
+                "--auth",
+                "pat",
+                "--project-key",
+                "PLAT",
+            ]
+        )
+
+
+def test_check_tmp_unknown_project_key(tmp_path, monkeypatch):
+    schema = _write_schema(tmp_path, _TMP_SCHEMA)
+    state_path = tmp_path / "state.yaml"
+    StateFile(env="dev", jira_url=BASE).save(state_path)
+    monkeypatch.setenv("STINT_TOKEN", "tok")
+    with pytest.raises(SystemExit, match="no Project with __key__"):
+        main(
+            [
+                "check",
+                "--schema",
+                schema,
+                "--state",
+                str(state_path),
+                "--url",
+                f"jira_cloud_tmp+{BASE}",
+                "--auth",
+                "pat",
+                "--project-key",
+                "NOPE",
+            ]
+        )
+
+
+def test_check_tmp_cli_prints_report(tmp_path, monkeypatch, capsys):
+    schema = _write_schema(tmp_path, _TMP_SCHEMA)
+    state_path = tmp_path / "state.yaml"
+    StateFile(env="dev", jira_url=BASE).save(state_path)
+    monkeypatch.setenv("STINT_TOKEN", "tok")
+
+    class _Engine:
+        async def check(self, project_cls, state_file, **kwargs):
+            return CheckReport(project="TEAM")
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("stint.cli.cmd_check.create_tmp_engine", lambda *a, **k: _Engine())
+    rc = main(
+        [
+            "check",
+            "--schema",
+            schema,
+            "--state",
+            str(state_path),
+            "--url",
+            f"jira_cloud_tmp+{BASE}",
+            "--auth",
+            "pat",
+            "--project-key",
+            "TEAM",
+        ]
+    )
+    assert rc == 0
+    assert "TEAM: OK" in capsys.readouterr().out
 
 
 def test_check_defaults_state_from_env(tmp_path, monkeypatch):

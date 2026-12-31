@@ -524,6 +524,7 @@ async def _check_guards(
         applied = any(alias in state.automation_rules for alias in guard_rule_aliases(guard, project_cls))
         if not applied:
             continue  # the diff will create the rule(s); runtime checks apply once it exists
+        _check_labels_restore_pin(guard, project_cls, state, snapshot, report)
         field_ids: dict[str, str] = {}
         for ref in guard.fields:
             mapping = state.custom_fields.get(ref.alias) if isinstance(ref, CustomField) else None
@@ -600,6 +601,60 @@ async def _check_guards(
                 f'Jira only lets a project admin suppress them (audit log: "To discard the user '
                 f'notification either admin or project admin permissions are required"). Give '
                 f"the actor project admin or accept watcher notifications."
+            )
+
+
+def _guard_has_labels_field(guard: Any) -> bool:
+    from stint.fields import CustomField, LabelsField
+
+    if guard.fields is None:
+        return False
+    for ref in guard.fields:
+        if isinstance(ref, CustomField) and ref.type is LabelsField:
+            return True
+        if not isinstance(ref, CustomField) and jira_system_field_id(str(ref)) == "labels":
+            return True
+    return False
+
+
+def _payload_has_labels_restore(payload: Any) -> bool:
+    text = str(payload)
+    return "asJsonStringArray" in text and "advancedFields" in text
+
+
+def _check_labels_restore_pin(
+    guard: Any,
+    project_cls: type[Project],
+    state: Any,
+    snapshot: Any,
+    report: CheckReport,
+) -> None:
+    """Pin the labels restore *shape* from the live rule.
+
+    Runtime restore is build-dependent and needs an executing probe
+    (``scripts/probe_text_labels_restore.py``). Check can still verify
+    that the live rule carries the advancedFields split form stint writes.
+    """
+    from stint.audit import guard_rule_aliases
+
+    if not _guard_has_labels_field(guard):
+        return
+    report.warnings.append(
+        f"project {report.project}: guard {guard.alias!r} restores labels through "
+        f"advancedFields; runtime restore is build-dependent. Pin it with "
+        f"scripts/probe_text_labels_restore.py before trusting the restore."
+    )
+    for alias in guard_rule_aliases(guard, project_cls):
+        mapping = state.automation_rules.get(alias)
+        if mapping is None:
+            continue
+        rule = snapshot.automation_rules.get(mapping.id)
+        if rule is None or rule.unreadable:
+            continue
+        if not _payload_has_labels_restore(rule.payload):
+            report.errors.append(
+                f"project {report.project}: guard {guard.alias!r} live rule {alias!r} "
+                f"does not carry the labels advancedFields restore form"
             )
 
 
@@ -914,6 +969,22 @@ def _declared_workflow(project_cls: type[Project], wf_alias: str):
     return None
 
 
+async def _permission_catalog(dialect: Any) -> set[str] | None:
+    """Live permission keys from ``GET /permissions``, or None when unread."""
+    client = getattr(dialect, "client", None)
+    api_root = getattr(dialect, "api_root", "/rest/api/3")
+    if client is None:
+        return None
+    try:
+        payload = await client.get_json(f"{api_root}/permissions")
+    except StintError:
+        return None
+    permissions = payload.get("permissions") if isinstance(payload, dict) else None
+    if not isinstance(permissions, dict):
+        return None
+    return {str(key) for key in permissions}
+
+
 async def _check_permission_scheme(
     dialect: Any,
     project_cls: type[Project],
@@ -939,6 +1010,14 @@ async def _check_permission_scheme(
             f"project {report.project} is bound to permission scheme {proj_snap.permission_scheme_id!r} "
             f"but the schema binds {scheme.alias!r} ({mapping.id!r})"
         )
+    catalog = await _permission_catalog(dialect)
+    if catalog is not None:
+        for permission in getattr(scheme, "grants", {}) or {}:
+            if permission not in catalog:
+                report.errors.append(
+                    f"permission scheme {scheme.alias!r} grants {permission!r}, which "
+                    f"GET /permissions does not list on this tenant"
+                )
     scheme_snap = snapshot.permission_schemes.get(proj_snap.permission_scheme_id or "")
     if scheme_snap is None:
         return
@@ -1139,6 +1218,11 @@ def _check_issuetype(
     elif it_snap.name != it.__title__:
         report.warnings.append(
             f"{label}: issuetype renamed on the tenant: declared {it.__title__!r}, live {it_snap.name!r}"
+        )
+    declared_avatar = getattr(it, "__avatar__", None)
+    if it_snap is not None and declared_avatar is not None and str(it_snap.avatar_id) != str(declared_avatar):
+        report.warnings.append(
+            f"{label}: issuetype avatar drifted: declared {declared_avatar!r}, live {it_snap.avatar_id!r}"
         )
     if scheme_members is not None and it_mapping.id not in scheme_members:
         report.errors.append(

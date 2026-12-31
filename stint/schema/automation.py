@@ -94,6 +94,8 @@ ACTION_REFRESH_ISSUE = "jira.issue.refresh.issue"
 CONDITION_CONTAINER_BLOCK = "jira.condition.container.block"
 ACTION_EDIT_ISSUE = "jira.issue.edit"
 ACTION_COMMENT = "jira.issue.comment"
+ACTION_EMAIL = "jira.issue.outgoing.email"
+ACTION_WEBHOOK = "jira.issue.outgoing.webhook"
 
 # jira.user.condition: schemaVersion 4 with criteria typed "ID" is a
 # verified shape (schemaVersion 6 with criteria typed "ACCOUNT_ID"/"NAME"
@@ -519,8 +521,8 @@ class ControlFieldGuard:
     - ``on_violation``: ``"revert"`` (restore the previous value,
       notifications off so watchers are not paged twice) and ``"comment"``
       (note the revert on the issue, mentioning the initiator).
-      ``"notify"``/``"webhook"`` are not supported yet — declare a custom
-      AutomationRule for those.
+      ``"notify"`` sends the initiator an email after the revert.
+      ``"webhook"`` POSTs a web request to ``webhook_url``.
     - ``comment``: the revert-comment TEMPLATE (``"comment"`` in
       ``on_violation``). Stint placeholders are single-brace tokens filled
       at payload-build time: ``{field}`` (the field's display name —
@@ -583,6 +585,8 @@ class ControlFieldGuard:
     conditional_comment: bool = False  # EXPERIMENTAL: comment only when the restore did not land
     actor: User | None = None  # "Run rule as"; None = Jira's A4J app actor
     enabled: bool = True
+    notify_to: list[str] = field(default_factory=lambda: ["initiator"])
+    webhook_url: str | None = None
     # Declaring module for scoped autogenerate; recorded by the registry.
     _declared_module: str = field(default="", repr=False, compare=False)
 
@@ -599,18 +603,35 @@ class ControlFieldGuard:
                 f"with no allowed writers reverts every edit, including the service "
                 f"account's. List at least the service account."
             )
-        unknown = [v for v in self.on_violation if v not in ("revert", "comment")]
+        unknown = [v for v in self.on_violation if v not in ("revert", "comment", "notify", "webhook")]
         if unknown:
             raise RegistryError(
                 f"ControlFieldGuard {self.alias!r}: unsupported on_violation entries {unknown}; "
-                f"supported: ['revert', 'comment'] (\"notify\"/\"webhook\" are not wired yet — "
-                f"declare a custom AutomationRule for those)"
+                f"supported: ['revert', 'comment', 'notify', 'webhook']"
             )
         if "revert" not in self.on_violation:
             raise RegistryError(
                 f"ControlFieldGuard {self.alias!r}: on_violation must include 'revert' — "
                 f"a guard that only comments does not restore control fields"
             )
+        if "notify" in self.on_violation:
+            if not self.notify_to:
+                raise RegistryError(
+                    f"ControlFieldGuard {self.alias!r}: on_violation includes 'notify' but notify_to is empty"
+                )
+            allowed_notify = {"initiator", "assignee", "reporter"}
+            for target in self.notify_to:
+                if target not in allowed_notify and "@" not in target:
+                    raise RegistryError(
+                        f"ControlFieldGuard {self.alias!r}: notify_to entries must be "
+                        f"'initiator', 'assignee', 'reporter', or an email address, got {target!r}"
+                    )
+        if "webhook" in self.on_violation:
+            if not self.webhook_url or not str(self.webhook_url).startswith(("https://", "http://")):
+                raise RegistryError(
+                    f"ControlFieldGuard {self.alias!r}: on_violation includes 'webhook' but "
+                    f"webhook_url is missing or is not an http(s) URL"
+                )
         for writer in self.allowed_writers:
             kind, _ = _ref_spec(writer)
             if kind == "system":
@@ -808,6 +829,62 @@ def _custom_field_restore(cf: CustomField) -> Any:
     if cf.type in _STRING_BACKED_FIELD_TYPES:
         return guard_restore_value("text")
     return guard_restore_value("scalar")
+
+
+def _notify_recipient(target: str) -> dict[str, str]:
+    if target in {"initiator", "assignee", "reporter"}:
+        return {"type": "COPY", "value": target}
+    return {"type": "FREE", "value": target}
+
+
+def _notify_email_action(notify_to: list[str], guard_name: str) -> dict[str, Any]:
+    """Send-email action accepted live as ``jira.issue.outgoing.email`` schema 5."""
+    return {
+        "component": "ACTION",
+        "parentId": None,
+        "conditionParentId": None,
+        "schemaVersion": 5,
+        "type": ACTION_EMAIL,
+        "value": {
+            "fromName": "",
+            "replyTo": "",
+            "to": [_notify_recipient(target) for target in notify_to],
+            "cc": [],
+            "bcc": [],
+            "subject": f"{guard_name}: {{{{issue.key}}}}",
+            "body": f"{guard_name} reverted a control-field edit on {{{{issue.key}}}}.",
+            "mimeType": "text/html",
+            "convertLineBreaks": True,
+        },
+        "children": [],
+        "conditions": [],
+        "connectionId": None,
+    }
+
+
+def _webhook_action(url: str) -> dict[str, Any]:
+    """Send-web-request action accepted live as ``jira.issue.outgoing.webhook`` schema 1."""
+    return {
+        "component": "ACTION",
+        "parentId": None,
+        "conditionParentId": None,
+        "schemaVersion": 1,
+        "type": ACTION_WEBHOOK,
+        "value": {
+            "url": url,
+            "urlSecure": False,
+            "headers": [],
+            "sendIssue": True,
+            "contentType": "empty",
+            "customBody": "",
+            "method": "POST",
+            "responseEnabled": False,
+            "continueOnErrorEnabled": False,
+        },
+        "children": [],
+        "conditions": [],
+        "connectionId": None,
+    }
 
 
 def _refresh_issue_action() -> dict[str, Any]:
@@ -1178,6 +1255,10 @@ def build_guard_payload(
                 "connectionId": None,
             }
         )
+    if "notify" in guard.on_violation:
+        actions.append(_notify_email_action(guard.notify_to, guard.name))
+    if "webhook" in guard.on_violation:
+        actions.append(_webhook_action(str(guard.webhook_url)))
 
     components = list(condition_components)
     components.extend(actions)

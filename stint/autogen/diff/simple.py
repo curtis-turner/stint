@@ -66,6 +66,14 @@ def _fcs_mappings(want: Any, actual: Any, state: Any) -> dict[str, Any]:
     return {"mappings": _fcs_mappings_changed(want, actual, state)}
 
 
+def _issuetype_avatar(want: Any, actual: Any, _state: Any) -> dict[str, Any]:
+    if want.avatar is None:
+        return {}
+    if str(actual.avatar_id) != str(want.avatar):
+        return {"avatar": str(want.avatar)}
+    return {"avatar": None}
+
+
 def _its_members(want: Any, actual: Any, state: Any) -> dict[str, Any]:
     desired_ids: list[str] = []
     for it_alias in want.issuetypes:
@@ -115,6 +123,7 @@ _BEFORE_UPDATE: dict[str, Hook] = {
     "field_configuration": _before_update_field_configuration,
 }
 _EXTRA_UPDATE: dict[str, ExtraUpdate] = {
+    "issuetype": _issuetype_avatar,
     "screen_scheme": _screen_scheme_screens,
     "issuetype_scheme": _its_members,
     "issuetype_screen_scheme": _itss_mappings,

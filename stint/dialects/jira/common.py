@@ -334,6 +334,7 @@ def parse_issuetype(payload: dict[str, Any]) -> IssueTypeSnapshot:
         description=str(payload.get("description", "")),
         subtask=bool(payload.get("subtask", False)),
         project_scoped=scope.get("type") == "PROJECT",
+        avatar_id=str(payload.get("avatarId") or ""),
     )
 
 
