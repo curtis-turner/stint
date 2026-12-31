@@ -190,7 +190,7 @@ async def test_remove_parent_option_persists_each_child_before_the_next_delete(t
     state_path = tmp_path / "state.yaml"
     state.save(state_path)
 
-    async def _delete(_field_id: str, option_id: str) -> None:
+    async def _delete(_field_id: str, option_id: str, **_kwargs: object) -> None:
         if option_id == "11":
             raise RuntimeError("second child failed")
 

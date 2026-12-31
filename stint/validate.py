@@ -297,6 +297,22 @@ def validate() -> list[str]:
                 f"remove that Role before declaring the replacement."
             )
 
+    # 13. Custom-field contexts name registered projects and issue types.
+    for cf in registry.custom_fields.values():
+        for ctx in cf.contexts:
+            for project_key in ctx.projects:
+                if project_key not in registry.projects:
+                    problems.append(
+                        f"CustomField {cf.alias!r} context {ctx.alias!r} references project "
+                        f"{project_key!r} which is not registered."
+                    )
+            for issue_alias in ctx.issue_types:
+                if issue_alias not in registry.issuetypes:
+                    problems.append(
+                        f"CustomField {cf.alias!r} context {ctx.alias!r} references issuetype "
+                        f"{issue_alias!r} which is not registered."
+                    )
+
     return problems
 
 

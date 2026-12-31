@@ -1261,14 +1261,17 @@ def _check_issuetype(
                 f"{label}.{attr_name}: custom field {cf.alias!r} ({mapping.id}) does not exist on the tenant"
             )
             continue
+        live_options, live_children, context_label = _live_options_for_check(
+            cf, cf_snap, mapping, report.project, getattr(it, "__alias__", "")
+        )
         if cf.type in _SELECT_STYLES:
-            declared = list(cf.options or [])
-            live = set(cf_snap.options)
+            declared = list(_declared_options_for_check(cf, report.project, getattr(it, "__alias__", "")))
+            live = set(live_options)
             missing = [o for o in declared if o not in live]
             if missing:
                 report.errors.append(
                     f"{label}.{attr_name}: option(s) {missing} missing from field "
-                    f"{cf.name!r} ({mapping.id}); live options: {sorted(live)}"
+                    f"{cf.name!r} ({mapping.id}){context_label}; live options: {sorted(live)}"
                 )
             extra = sorted(live - set(declared))
             if extra:
@@ -1276,15 +1279,16 @@ def _check_issuetype(
                     f"{label}.{attr_name}: field {cf.name!r} has option(s) not declared in the schema: {extra}"
                 )
         if cf.type is CascadingSelectField:
-            for parent, children in cf.child_options.items():
-                live_children = set(cf_snap.child_options.get(parent, ()))
-                missing = [c for c in children if c not in live_children]
+            declared_children = _declared_child_options_for_check(cf, report.project, getattr(it, "__alias__", ""))
+            for parent, children in declared_children.items():
+                live_child_set = set(live_children.get(parent, ()))
+                missing = [c for c in children if c not in live_child_set]
                 if missing:
                     report.errors.append(
                         f"{label}.{attr_name}: child option(s) {missing} missing under parent "
-                        f"{parent!r} of field {cf.name!r} ({mapping.id})"
+                        f"{parent!r} of field {cf.name!r} ({mapping.id}){context_label}"
                     )
-                extra = sorted(live_children - set(children))
+                extra = sorted(live_child_set - set(children))
                 if extra:
                     report.warnings.append(
                         f"{label}.{attr_name}: field {cf.name!r} has child option(s) under "
@@ -1296,6 +1300,57 @@ def _check_issuetype(
             report.errors.append(
                 f"{label}.{attr_name}: field {cf.alias!r} ({mapping.id}) is not on the create screen for this issuetype"
             )
+
+
+def _context_for_issue(cf: CustomField, project_key: str, issue_alias: str) -> Any:
+    """Declared context that applies to this project and issue type, if any."""
+    matches = []
+    for ctx in cf.contexts:
+        if ctx.projects and project_key not in ctx.projects:
+            continue
+        if ctx.issue_types and issue_alias not in ctx.issue_types:
+            continue
+        matches.append(ctx)
+    specific = [ctx for ctx in matches if ctx.projects]
+    if specific:
+        return specific[0]
+    return matches[0] if matches else None
+
+
+def _declared_options_for_check(cf: CustomField, project_key: str, issue_alias: str) -> tuple[str, ...]:
+    ctx = _context_for_issue(cf, project_key, issue_alias)
+    if ctx is None or ctx.options is None:
+        return tuple(cf.options)
+    return tuple(ctx.options)
+
+
+def _declared_child_options_for_check(cf: CustomField, project_key: str, issue_alias: str) -> dict[str, list[str]]:
+    ctx = _context_for_issue(cf, project_key, issue_alias)
+    if ctx is None or ctx.child_options is None:
+        return dict(cf.child_options)
+    return dict(ctx.child_options)
+
+
+def _live_options_for_check(
+    cf: CustomField,
+    cf_snap: Any,
+    mapping: Any,
+    project_key: str,
+    issue_alias: str,
+) -> tuple[Any, Any, str]:
+    ctx = _context_for_issue(cf, project_key, issue_alias)
+    if ctx is None:
+        return cf_snap.options, cf_snap.child_options, ""
+    state_ctx = mapping.contexts.get(ctx.alias)
+    live = None
+    if state_ctx is not None:
+        live = next((item for item in cf_snap.contexts if item.id == state_ctx.id), None)
+    if live is None:
+        named = [item for item in cf_snap.contexts if item.name == ctx.name]
+        live = named[0] if len(named) == 1 else None
+    if live is None:
+        return cf_snap.options, cf_snap.child_options, f" context {ctx.alias!r}"
+    return live.options, live.child_options, f" context {ctx.alias!r}"
 
 
 async def _createmeta_fields(dialect: Any, project_key: str) -> dict[str, set[str]]:

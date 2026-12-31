@@ -156,9 +156,16 @@ class CmpDialect(BaseDialect, Protocol):
     async def create_custom_field(
         self, *, name: str, description: str, type_id: str, searcher_key: str | None = None
     ) -> str: ...
-    async def add_custom_field_option(self, field_id: str, value: str, *, parent_id: str | None = None) -> str: ...
+    async def add_custom_field_option(
+        self, field_id: str, value: str, *, parent_id: str | None = None, context_id: str | None = None
+    ) -> str: ...
     async def add_custom_field_options(
-        self, field_id: str, values: Iterable[str], *, parent_id: str | None = None
+        self,
+        field_id: str,
+        values: Iterable[str],
+        *,
+        parent_id: str | None = None,
+        context_id: str | None = None,
     ) -> dict[str, str]: ...
     async def field_option_maps(self, field_id: str) -> tuple[dict[str, str], dict[str, dict[str, str]]]: ...
     async def find_named_id(self, kind: str, name: str) -> str | None: ...
@@ -166,7 +173,56 @@ class CmpDialect(BaseDialect, Protocol):
     async def update_custom_field(
         self, field_id: str, *, name: str | None = None, description: str | None = None, searcher_key: str | None = None
     ) -> None: ...
-    async def delete_custom_field_option(self, field_id: str, option_id: str) -> None: ...
+    async def delete_custom_field_option(
+        self, field_id: str, option_id: str, *, context_id: str | None = None
+    ) -> None: ...
+    async def list_field_contexts(self, field_id: str) -> list[dict[str, Any]]: ...
+    async def create_field_context(
+        self,
+        field_id: str,
+        *,
+        name: str,
+        description: str = "",
+        project_ids: Iterable[str] = (),
+        issue_type_ids: Iterable[str] = (),
+    ) -> str: ...
+    async def update_field_context(
+        self, field_id: str, context_id: str, *, name: str | None = None, description: str | None = None
+    ) -> None: ...
+    async def delete_field_context(self, field_id: str, context_id: str) -> None: ...
+    async def assign_field_context_projects(
+        self, field_id: str, context_id: str, *, project_ids: Iterable[str]
+    ) -> None: ...
+    async def remove_field_context_projects(
+        self, field_id: str, context_id: str, *, project_ids: Iterable[str]
+    ) -> None: ...
+    async def add_field_context_issue_types(
+        self,
+        field_id: str,
+        context_id: str,
+        *,
+        issue_type_ids: Iterable[str] = (),
+        any_issue_type: bool = False,
+    ) -> None: ...
+    async def remove_field_context_issue_types(
+        self, field_id: str, context_id: str, *, issue_type_ids: Iterable[str]
+    ) -> None: ...
+    async def context_binding_ids(
+        self, field_id: str, context_id: str
+    ) -> tuple[tuple[str, ...], tuple[str, ...], bool]: ...
+    async def field_context_option_maps(
+        self, field_id: str, context_id: str
+    ) -> tuple[dict[str, str], dict[str, dict[str, str]]]: ...
+    async def set_field_context_default(
+        self,
+        field_id: str,
+        context_id: str,
+        *,
+        type_id: str,
+        value: Any,
+        options: dict[str, str] | None = None,
+        child_options: dict[str, dict[str, str]] | None = None,
+    ) -> None: ...
 
     # ── Screens ──────────────────────────────────────────────────────
     async def create_screen(self, *, name: str, description: str = "") -> str: ...

@@ -281,10 +281,11 @@ def _stub_stamp_empty(mock: respx.MockRouter) -> None:
     mock.get(f"{STAMP_ROOT}/issuesecurityschemes").mock(
         return_value=httpx.Response(200, json={"issueSecuritySchemes": []})
     )
-    from tests._stubs import stub_project_roles_and_permission_schemes, stub_workflows
+    from tests._stubs import stub_field_context_nested_reads, stub_project_roles_and_permission_schemes, stub_workflows
 
     stub_project_roles_and_permission_schemes(mock, STAMP_ROOT)
     stub_workflows(mock, STAMP_ROOT)
+    stub_field_context_nested_reads(mock, STAMP_ROOT)
 
 
 # ── apply ────────────────────────────────────────────────────────────

@@ -86,12 +86,9 @@ def _required(raw: dict[str, Any], key: str, where: str) -> Any:
 
 
 @dataclass
-class CustomFieldMapping:
+class CustomFieldContextMapping:
     id: str
-    options: dict[str, str] = field(default_factory=dict)  # option name -> option id
-    # Cascading select only: parent option name -> (child option name -> child
-    # option id). Jira's option list is flat; children are the entries whose
-    # ``optionId`` names a parent option.
+    options: dict[str, str] = field(default_factory=dict)
     child_options: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -104,11 +101,49 @@ class CustomFieldMapping:
         )
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any], *, where: str = "<custom field mapping>") -> CustomFieldMapping:
+    def from_dict(
+        cls, raw: dict[str, Any], *, where: str = "<custom field context mapping>"
+    ) -> CustomFieldContextMapping:
         return cls(
             id=_required(raw, "id", where),
             options=dict(raw.get("options", {})),
             child_options={p: dict(c) for p, c in (raw.get("child_options") or {}).items()},
+        )
+
+
+@dataclass
+class CustomFieldMapping:
+    id: str
+    options: dict[str, str] = field(default_factory=dict)  # option name -> option id
+    # Cascading select only: parent option name -> (child option name -> child
+    # option id). Jira's option list is flat; children are the entries whose
+    # ``optionId`` names a parent option.
+    child_options: dict[str, dict[str, str]] = field(default_factory=dict)
+    contexts: dict[str, CustomFieldContextMapping] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return _drop_empty(
+            {
+                "id": self.id,
+                "options": dict(self.options),
+                "child_options": {p: dict(c) for p, c in self.child_options.items()},
+                "contexts": {alias: mapping.to_dict() for alias, mapping in self.contexts.items()},
+            }
+        )
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any], *, where: str = "<custom field mapping>") -> CustomFieldMapping:
+        contexts_raw = raw.get("contexts") or {}
+        if not isinstance(contexts_raw, dict):
+            raise StateFileCorruptError(f"state file is corrupt: {where}.contexts must be a mapping")
+        return cls(
+            id=_required(raw, "id", where),
+            options=dict(raw.get("options", {})),
+            child_options={p: dict(c) for p, c in (raw.get("child_options") or {}).items()},
+            contexts={
+                alias: CustomFieldContextMapping.from_dict(value, where=f"{where}.contexts[{alias!r}]")
+                for alias, value in contexts_raw.items()
+            },
         )
 
 

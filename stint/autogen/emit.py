@@ -34,6 +34,7 @@ from stint.autogen.diff import (
     ClearDefaultSecurityLevel,
     CreateAutomationRule,
     CreateCustomField,
+    CreateCustomFieldContext,
     CreateFieldConfiguration,
     CreateFieldConfigurationScheme,
     CreateIssueSecurityScheme,
@@ -49,6 +50,7 @@ from stint.autogen.diff import (
     CreateWorkflowScheme,
     DeleteAutomationRule,
     DeleteCustomField,
+    DeleteCustomFieldContext,
     DeleteFieldConfiguration,
     DeleteFieldConfigurationScheme,
     DeleteIssueSecurityScheme,
@@ -71,6 +73,7 @@ from stint.autogen.diff import (
     RemoveSecurityLevelMember,
     SetAutomationRuleScope,
     SetAutomationRuleState,
+    SetCustomFieldContextDefault,
     SetDefaultSecurityLevel,
     SetFieldConfigurationItem,
     SetProjectFieldConfigurationScheme,
@@ -81,6 +84,7 @@ from stint.autogen.diff import (
     SetProjectWorkflowScheme,
     UpdateAutomationRule,
     UpdateCustomField,
+    UpdateCustomFieldContext,
     UpdateFieldConfiguration,
     UpdateFieldConfigurationScheme,
     UpdateIssueSecurityScheme,
@@ -266,6 +270,7 @@ _PHASE: dict[type, int] = {
     # resolve the role by its new name.
     UpdateProjectRole: 44,
     CreateCustomField: 10,
+    CreateCustomFieldContext: 52,
     CreateIssueType: 11,
     CreateFieldConfiguration: 12,
     CreateScreen: 13,
@@ -333,7 +338,9 @@ _PHASE: dict[type, int] = {
     # carry their final shape.
     SetProjectWorkflowScheme: 77,
     UpdateCustomField: 70,
+    UpdateCustomFieldContext: 70,
     AddCustomFieldOption: 71,
+    SetCustomFieldContextDefault: 71,
     RemoveCustomFieldOption: 72,
     UpdateIssueType: 73,
     UpdateScreen: 74,
@@ -365,6 +372,7 @@ _PHASE: dict[type, int] = {
     DeleteScreen: 84,
     DeleteFieldConfiguration: 85,
     DeleteIssueType: 86,
+    DeleteCustomFieldContext: 86,
     DeleteCustomField: 87,
     # Role delete runs after grant, member, actor, and restrict removals so
     # a swap only moves references the schema no longer declares.
@@ -494,20 +502,76 @@ def _emit_update_custom_field(change: Any, allow_lockout: bool = False) -> str:
 
 def _emit_add_custom_field_option(change: Any, allow_lockout: bool = False) -> str:
     parent_kv = f"\n        parent={change.parent!r}," if change.parent is not None else ""
+    context_kv = f"\n        context={change.context!r}," if change.context is not None else ""
     return (
         f"    await op.add_custom_field_option(\n"
         f"        field_alias={change.field_alias!r},\n"
-        f"        value={change.value!r},{parent_kv}\n"
+        f"        value={change.value!r},{parent_kv}{context_kv}\n"
         f"    )"
     )
 
 
 def _emit_remove_custom_field_option(change: Any, allow_lockout: bool = False) -> str:
     parent_kv = f"\n        parent={change.parent!r}," if change.parent is not None else ""
+    context_kv = f"\n        context={change.context!r}," if change.context is not None else ""
     return (
         f"    await op.remove_custom_field_option(\n"
         f"        field_alias={change.field_alias!r},\n"
-        f"        value={change.value!r},{parent_kv}\n"
+        f"        value={change.value!r},{parent_kv}{context_kv}\n"
+        f"    )"
+    )
+
+
+def _emit_create_custom_field_context(change: Any, allow_lockout: bool = False) -> str:
+    desc_kv = f",\n        description={change.description!r}" if change.description else ""
+    projects_kv = f",\n        projects={list(change.projects)!r}" if change.projects else ""
+    issues_kv = f",\n        issue_types={list(change.issue_types)!r}" if change.issue_types else ""
+    options_kv = f",\n        options={list(change.options)!r}" if change.options else ""
+    child_kv = (
+        f",\n        child_options={{{', '.join(f'{p!r}: {list(c)!r}' for p, c in change.child_options.items())}}}"
+        if change.child_options
+        else ""
+    )
+    default_kv = f",\n        default={change.default!r}" if change.default is not None else ""
+    type_kv = f",\n        type_id={change.type_id!r}" if change.type_id else ""
+    return (
+        f"    await op.create_custom_field_context(\n"
+        f"        field_alias={change.field_alias!r},\n"
+        f"        alias={change.alias!r},\n"
+        f"        name={change.name!r}{desc_kv}{projects_kv}{issues_kv}{options_kv}{child_kv}{default_kv}{type_kv},\n"
+        f"    )"
+    )
+
+
+def _emit_update_custom_field_context(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"field_alias={change.field_alias!r}", f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    if change.projects is not None:
+        kwargs.append(f"projects={list(change.projects)!r}")
+    if change.issue_types is not None:
+        kwargs.append(f"issue_types={list(change.issue_types)!r}")
+    return _kwargs_call("op.update_custom_field_context", kwargs)
+
+
+def _emit_delete_custom_field_context(change: Any, allow_lockout: bool = False) -> str:
+    return (
+        f"    await op.delete_custom_field_context(\n"
+        f"        field_alias={change.field_alias!r},\n"
+        f"        alias={change.alias!r},\n"
+        f"    )"
+    )
+
+
+def _emit_set_custom_field_context_default(change: Any, allow_lockout: bool = False) -> str:
+    context_kv = f",\n        context={change.context!r}" if change.context is not None else ""
+    return (
+        f"    await op.set_custom_field_context_default(\n"
+        f"        field_alias={change.field_alias!r},\n"
+        f"        value={change.value!r},\n"
+        f"        type_id={change.type_id!r}{context_kv},\n"
         f"    )"
     )
 
@@ -1186,6 +1250,10 @@ _RENDERERS: dict[type, Any] = {
     AddCustomFieldOption: _emit_add_custom_field_option,
     RemoveCustomFieldOption: _emit_remove_custom_field_option,
     DeleteCustomField: _emit_delete_custom_field,
+    CreateCustomFieldContext: _emit_create_custom_field_context,
+    UpdateCustomFieldContext: _emit_update_custom_field_context,
+    DeleteCustomFieldContext: _emit_delete_custom_field_context,
+    SetCustomFieldContextDefault: _emit_set_custom_field_context_default,
     CreateIssueType: _emit_create_issue_type,
     UpdateIssueType: _emit_update_issue_type,
     DeleteIssueType: _emit_delete_issue_type,

@@ -31,6 +31,18 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
+class DesiredFieldContext:
+    alias: str
+    name: str
+    description: str
+    projects: tuple[str, ...]
+    issue_types: tuple[str, ...]
+    options: tuple[str, ...]
+    child_options: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    default: Any = None
+
+
+@dataclass(frozen=True)
 class DesiredCustomField:
     alias: str
     name: str
@@ -40,6 +52,8 @@ class DesiredCustomField:
     searcher_key: str = ""
     # Cascading select: parent option value -> child option values (ordered).
     child_options: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    contexts: tuple[DesiredFieldContext, ...] = ()
+    default: Any = None
 
 
 @dataclass(frozen=True)
@@ -558,6 +572,23 @@ def build_desired_snapshot(
             options=tuple(cf.options),
             searcher_key=cf.type.searcher_key,
             child_options={p: tuple(c) for p, c in cf.child_options.items()},
+            contexts=tuple(
+                DesiredFieldContext(
+                    alias=ctx.alias,
+                    name=ctx.name,
+                    description=ctx.description,
+                    projects=tuple(ctx.projects),
+                    issue_types=tuple(ctx.issue_types),
+                    options=tuple(cf.options if ctx.options is None else ctx.options),
+                    child_options={
+                        p: tuple(c)
+                        for p, c in (cf.child_options if ctx.child_options is None else ctx.child_options).items()
+                    },
+                    default=ctx.default,
+                )
+                for ctx in cf.contexts
+            ),
+            default=cf.default,
         )
 
     # ── Issue types ──────────────────────────────────────────────────

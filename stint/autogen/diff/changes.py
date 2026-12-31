@@ -46,6 +46,8 @@ class AddCustomFieldOption(Change):
     value: str
     # Cascading child option: the parent option VALUE it hangs under.
     parent: str | None = None
+    # Named FieldContext alias. None means the global/default context.
+    context: str | None = None
 
 
 @dataclass
@@ -54,11 +56,50 @@ class RemoveCustomFieldOption(Change):
     value: str
     # Cascading child option: the parent option VALUE it hangs under.
     parent: str | None = None
+    context: str | None = None
 
 
 @dataclass
 class DeleteCustomField(Change):
     alias: str
+
+
+@dataclass
+class CreateCustomFieldContext(Change):
+    field_alias: str
+    alias: str
+    name: str
+    description: str = ""
+    projects: tuple[str, ...] = ()
+    issue_types: tuple[str, ...] = ()
+    options: tuple[str, ...] = ()
+    child_options: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    default: Any = None
+    type_id: str = ""
+
+
+@dataclass
+class UpdateCustomFieldContext(Change):
+    field_alias: str
+    alias: str
+    name: str | None = None
+    description: str | None = None
+    projects: tuple[str, ...] | None = None
+    issue_types: tuple[str, ...] | None = None
+
+
+@dataclass
+class DeleteCustomFieldContext(Change):
+    field_alias: str
+    alias: str
+
+
+@dataclass
+class SetCustomFieldContextDefault(Change):
+    field_alias: str
+    value: Any
+    type_id: str
+    context: str | None = None
 
 
 # Issue types
@@ -712,6 +753,7 @@ __all__ = [
     "ClearDefaultSecurityLevel",
     "CreateAutomationRule",
     "CreateCustomField",
+    "CreateCustomFieldContext",
     "CreateFieldConfiguration",
     "CreateFieldConfigurationScheme",
     "CreateIssueSecurityScheme",
@@ -727,6 +769,7 @@ __all__ = [
     "CreateWorkflowScheme",
     "DeleteAutomationRule",
     "DeleteCustomField",
+    "DeleteCustomFieldContext",
     "DeleteFieldConfiguration",
     "DeleteFieldConfigurationScheme",
     "DeleteIssueSecurityScheme",
@@ -750,6 +793,7 @@ __all__ = [
     "RemoveSecurityLevelMember",
     "SetAutomationRuleScope",
     "SetAutomationRuleState",
+    "SetCustomFieldContextDefault",
     "SetDefaultSecurityLevel",
     "SetFieldConfigurationItem",
     "SetProjectFieldConfigurationScheme",
@@ -760,6 +804,7 @@ __all__ = [
     "SetProjectWorkflowScheme",
     "UpdateAutomationRule",
     "UpdateCustomField",
+    "UpdateCustomFieldContext",
     "UpdateFieldConfiguration",
     "UpdateFieldConfigurationScheme",
     "UpdateIssueSecurityScheme",

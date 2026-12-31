@@ -15,6 +15,7 @@ from stint import (
     PermissionError,
     create_engine,
 )
+from tests._stubs import stub_field_context_nested_reads as _stub_field_context_nested_reads
 from tests._stubs import stub_project_roles_and_permission_schemes as _stub_project_roles_and_permission_schemes
 from tests._stubs import stub_workflows as _stub_workflows
 
@@ -79,6 +80,7 @@ def _stub_empty_admin(mock: respx.MockRouter, root: str = CLOUD_ROOT) -> None:
     _stub_project_roles_and_permission_schemes(mock, root)
     # Workflows / statuses / workflow schemes (part of reflection).
     _stub_workflows(mock, root)
+    _stub_field_context_nested_reads(mock, root)
 
 
 # ── reflect(): custom fields ──────────────────────────────────────────
@@ -137,10 +139,13 @@ async def test_reflect_captures_custom_fields_with_options():
             ),
         )
     )
-    # Select-field options are fetched per field through the default context.
-    # Text field is skipped.
+    # Every scoped custom field lists contexts; select-style fields also
+    # fetch options under each context.
     respx.get(f"{CLOUD_ROOT}/field/customfield_10042/context").mock(
         return_value=httpx.Response(200, json=_paginated([{"id": "ctx-1"}]))
+    )
+    respx.get(f"{CLOUD_ROOT}/field/customfield_10043/context").mock(
+        return_value=httpx.Response(200, json=_paginated([{"id": "ctx-text", "isGlobalContext": True}]))
     )
     respx.get(f"{CLOUD_ROOT}/field/customfield_10042/context/ctx-1/option").mock(
         return_value=httpx.Response(

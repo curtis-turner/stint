@@ -67,14 +67,20 @@ def _stub_empty_jira(mock, *, roles: bool = True):
     mock.get(f"{BASE}/_edge/tenant_info").mock(return_value=httpx.Response(200, json={"cloudId": CLOUD_ID}))
     mock.get(f"{AUTOMATION_ROOT}/rule/summary").mock(return_value=httpx.Response(200, json={"links": {}, "data": []}))
     if roles:
-        from tests._stubs import stub_project_roles_and_permission_schemes, stub_workflows
+        from tests._stubs import (
+            stub_field_context_nested_reads,
+            stub_project_roles_and_permission_schemes,
+            stub_workflows,
+        )
 
         stub_project_roles_and_permission_schemes(mock, CLOUD_ROOT)
         stub_workflows(mock, CLOUD_ROOT)
+        stub_field_context_nested_reads(mock, CLOUD_ROOT)
     else:
-        from tests._stubs import stub_workflows
+        from tests._stubs import stub_field_context_nested_reads, stub_workflows
 
         stub_workflows(mock, CLOUD_ROOT)
+        stub_field_context_nested_reads(mock, CLOUD_ROOT)
 
 
 @respx.mock
