@@ -342,7 +342,10 @@ class IssueType(BaseModel, metaclass=IssueTypeMeta):
     - ``__title__``: Jira display name. Optional. Defaults to the class name.
     - ``__description__``: optional Jira description.
     - ``__screen_scheme__``: optional ScreenScheme reference (CMP only).
-    - ``__field_configuration__``: optional FieldConfiguration reference (CMP only).
+    - ``__field_configuration__``: optional FieldConfiguration reference.
+      Company-managed projects provision it as a Jira field configuration.
+      Team-managed projects use ``required`` as the work-type layout
+      required set; ``hidden`` is rejected.
     - ``__subtask__``: optional boolean. Set True on sub-task issue types; the
       data plane then refuses an insert without a ``parent`` before sending
       the request (Jira rejects a parentless sub-task create anyway, but the

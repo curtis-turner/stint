@@ -511,20 +511,38 @@ def test_project_metaclass_rejects_tmp_with_screen_scheme():
             __issuetypes__: ClassVar[list] = [_Bug]
 
 
-def test_project_metaclass_rejects_tmp_with_field_configuration():
+def test_project_metaclass_accepts_tmp_with_required_field_configuration():
     from stint import FieldConfiguration, IssueType, Project
 
-    fc = FieldConfiguration(alias="fc", name="FC", required=["Summary"])
+    fc = FieldConfiguration(alias="fc_tmp_required", name="FC", required=["Summary"])
 
     class _Bug(IssueType):
-        __alias__ = "bug"
+        __alias__ = "bug_tmp_required"
         __field_configuration__ = fc
         summary: str
 
-    with pytest.raises(ConfigurationError, match=r"team-managed.*FieldConfiguration"):
+    class _Ok(Project):
+        __key__ = "TMPFC"
+        __style__ = "team-managed"
+        __issuetypes__: ClassVar[list] = [_Bug]
+
+    assert _Ok.__issuetypes__ == [_Bug]
+
+
+def test_project_metaclass_rejects_tmp_with_hidden_field_configuration():
+    from stint import FieldConfiguration, IssueType, Project
+
+    fc = FieldConfiguration(alias="fc_tmp_hidden", name="FC", hidden=["Summary"])
+
+    class _Bug(IssueType):
+        __alias__ = "bug_tmp_hidden"
+        __field_configuration__ = fc
+        summary: str
+
+    with pytest.raises(ConfigurationError, match=r"team-managed.*hidden"):
 
         class _Bad(Project):
-            __key__ = "BAD"
+            __key__ = "BADHID"
             __style__ = "team-managed"
             __issuetypes__: ClassVar[list] = [_Bug]
 

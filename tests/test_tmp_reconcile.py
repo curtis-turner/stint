@@ -1015,9 +1015,9 @@ async def test_tmp_set_layout_appends_harvested_item_instead_of_copying_sibling_
 
 @pytest.mark.asyncio
 async def test_tmp_set_layout_does_not_copy_sibling_required_flag():
-    """TMP schema cannot declare a field required. A sibling item's
-    required flag belongs to that work type; copying it would make the
-    new field required on this layout."""
+    """A sibling item's required flag belongs to that work type.
+    Copying it would make the new field required on this layout when
+    this work type did not declare required."""
     sibling_layout = TmpLayout(
         layout_id="layout-sibling",
         owner=TmpLayoutOwner(id="10008", name="Other", description="", avatar_id="1", icon_url="x"),

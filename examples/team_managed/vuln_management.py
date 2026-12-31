@@ -5,10 +5,11 @@ Demonstrates the team-managed (TMP) path, which is a separate dialect from
 the company-managed schema in platform.py:
 
 - CustomField declarations work the same as CMP (select + text fields).
-- IssueType with plain data-plane fields only -- no __screen_scheme__ or
-  __field_configuration__. Team-managed projects don't have reusable
-  screens/schemes; ProjectMeta rejects a team-managed Project whose
-  issuetypes reference either.
+- IssueType with plain data-plane fields. Team-managed projects don't
+  have reusable screens/schemes; ProjectMeta rejects a team-managed
+  Project whose issuetypes reference a ScreenScheme. An optional
+  __field_configuration__ supplies the work-type required set; hidden
+  fields are rejected.
 - Project with __style__ = "team-managed".
 - A ControlFieldGuard bound with __automation_rule_scheme__: the
   detect-and-revert rule that revokes out-of-band writes to the control

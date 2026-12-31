@@ -1,4 +1,10 @@
-"""FieldConfiguration declarations (company-managed only)."""
+"""FieldConfiguration declarations.
+
+Company-managed projects provision these as Jira field configurations.
+Team-managed projects have no field-configuration object; a work type
+may still bind one so ``required`` can drive the issue-layout required
+flag. ``hidden`` is company-managed only.
+"""
 
 from __future__ import annotations
 

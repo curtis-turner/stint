@@ -67,11 +67,18 @@ These are required for shipping TMP support:
 ## Scope
 
 In: projects (created in the Jira UI), work types, project-scoped
-custom fields and select options, and field-to-work-type association.
+custom fields and select options, field-to-work-type association,
+declared field order, and required flags.
 
 Out: workflows, statuses, and transitions. Company-managed stint does
 not manage those on TMP either. Cascading select is rejected at plan
-time. Field required flags and layout order are not declarable today.
+time. Hidden fields are not a team-managed layout flag.
+
+Work-type field order is the `IssueType` attribute order. Bind
+`__field_configuration__` with a `required` list to mark layout fields
+required. Team-managed projects do not create a Jira field
+configuration object. Omit the field configuration to leave live
+required flags unmanaged.
 
 TMP writes have no downgrade. `stint apply --dry-run` is the preview.
 `stint check --dialect jira_cloud_tmp --project-key KEY` is the read-only
