@@ -189,6 +189,21 @@ class PendingCreate:
 
 
 @dataclass
+class ProjectOwnedMapping:
+    """A project-scoped object: Jira id plus the owning project key."""
+
+    id: str
+    project: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return _drop_empty({"id": self.id, "project": self.project})
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any], *, where: str = "<project-owned mapping>") -> ProjectOwnedMapping:
+        return cls(id=_required(raw, "id", where), project=str(raw.get("project") or ""))
+
+
+@dataclass
 class SimpleMapping:
     """For objects with no sub-mappings: issuetypes, screen schemes,
     issuetype screen schemes, field config schemes."""
@@ -585,6 +600,8 @@ class StateFile:
     # Tenant-global project roles stint created or adopted. Alias -> id.
     # Actor membership stays on ProjectMapping.role_actors.
     project_roles: dict[str, SimpleMapping] = field(default_factory=dict)
+    components: dict[str, ProjectOwnedMapping] = field(default_factory=dict)
+    versions: dict[str, ProjectOwnedMapping] = field(default_factory=dict)
     tmp_projects: dict[str, TmpProjectState] = field(default_factory=dict)  # project alias -> TMP state
 
     def to_yaml(self) -> str:
@@ -608,6 +625,8 @@ class StateFile:
                 "workflow_schemes": {a: m.to_dict() for a, m in self.workflow_schemes.items()},
                 "automation_rules": {a: m.to_dict() for a, m in self.automation_rules.items()},
                 "project_roles": {a: m.to_dict() for a, m in self.project_roles.items()},
+                "components": {a: m.to_dict() for a, m in self.components.items()},
+                "versions": {a: m.to_dict() for a, m in self.versions.items()},
                 "tmp_projects": {a: m.to_dict() for a, m in self.tmp_projects.items()},
             }
         )
@@ -737,6 +756,14 @@ class StateFile:
             project_roles={
                 a: SimpleMapping.from_dict(d, where=f"mappings.project_roles[{a!r}]")
                 for a, d in (m.get("project_roles") or {}).items()
+            },
+            components={
+                a: ProjectOwnedMapping.from_dict(d, where=f"mappings.components[{a!r}]")
+                for a, d in (m.get("components") or {}).items()
+            },
+            versions={
+                a: ProjectOwnedMapping.from_dict(d, where=f"mappings.versions[{a!r}]")
+                for a, d in (m.get("versions") or {}).items()
             },
             tmp_projects={
                 a: TmpProjectState.from_dict(d, where=f"mappings.tmp_projects[{a!r}]")

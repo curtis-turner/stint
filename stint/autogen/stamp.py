@@ -33,6 +33,7 @@ from stint.state.file import (
     AutomationRuleMapping,
     PermissionSchemeMapping,
     ProjectMapping,
+    ProjectOwnedMapping,
     SecuritySchemeMapping,
     SimpleMapping,
     WorkflowMapping,
@@ -78,6 +79,8 @@ def stamp(
     _stamp_workflow_schemes(state, snapshot_to_use, desired, report)
     _stamp_automation_rules(state, snapshot_to_use, desired, report)
     _stamp_custom_field_contexts(state, snapshot_to_use, desired, report)
+    _stamp_components(state, snapshot_to_use, desired, report)
+    _stamp_versions(state, snapshot_to_use, desired, report)
     return report
 
 
@@ -158,6 +161,55 @@ def _stamp_project_roles(state, snapshot, desired, report) -> None:
             continue
         state.project_roles[alias] = SimpleMapping(id=role_id)
         report.matched.append(("project_role", alias, role_id))
+
+
+def _stamp_project_owned(
+    *,
+    kind: str,
+    desired_items: dict[str, Any],
+    live_items: dict[str, Any],
+    state_table: dict[str, Any],
+    report: StampReport,
+) -> None:
+    by_project_name: dict[tuple[str, str], list[Any]] = {}
+    for item in live_items.values():
+        by_project_name.setdefault((item.project_key, item.name.casefold()), []).append(item)
+    for alias, want in desired_items.items():
+        matches = by_project_name.get((want.project, want.name.casefold()), [])
+        if not matches:
+            report.unmatched.append((kind, alias))
+            continue
+        if len(matches) > 1:
+            report.skipped.append((kind, alias, f"multiple live {kind}s named {want.name!r} on {want.project!r}"))
+            continue
+        match = matches[0]
+        if alias in state_table:
+            existing = state_table[alias]
+            if existing.id != match.id:
+                report.skipped.append((kind, alias, f"state already maps to {existing.id!r}, Jira has {match.id!r}"))
+            continue
+        state_table[alias] = ProjectOwnedMapping(id=match.id, project=want.project)
+        report.matched.append((kind, alias, match.id))
+
+
+def _stamp_components(state, snapshot, desired, report) -> None:
+    _stamp_project_owned(
+        kind="component",
+        desired_items=desired.components,
+        live_items=snapshot.components or {},
+        state_table=state.components,
+        report=report,
+    )
+
+
+def _stamp_versions(state, snapshot, desired, report) -> None:
+    _stamp_project_owned(
+        kind="version",
+        desired_items=desired.versions,
+        live_items=snapshot.versions or {},
+        state_table=state.versions,
+        report=report,
+    )
 
 
 def _index_by_name(entries: Iterable[Any]) -> dict[str, list[Any]]:

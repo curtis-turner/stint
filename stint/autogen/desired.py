@@ -181,6 +181,28 @@ class DesiredSecurityScheme:
 
 
 @dataclass(frozen=True)
+class DesiredComponent:
+    alias: str
+    name: str
+    project: str
+    description: str
+    lead: str
+    assignee_type: str
+
+
+@dataclass(frozen=True)
+class DesiredVersion:
+    alias: str
+    name: str
+    project: str
+    description: str
+    start_date: str
+    release_date: str
+    released: bool
+    archived: bool
+
+
+@dataclass(frozen=True)
 class DesiredRole:
     """A declared ``Role``: the object, not the per-project actors."""
 
@@ -354,6 +376,10 @@ class DesiredSnapshot:
     project_roles: dict[str, DesiredRole] = field(default_factory=dict)
     # dropped role alias/name -> remaining role alias/name
     role_replacements: dict[str, str] = field(default_factory=dict)
+    components: dict[str, DesiredComponent] = field(default_factory=dict)
+    versions: dict[str, DesiredVersion] = field(default_factory=dict)
+    component_replacements: dict[str, str] = field(default_factory=dict)
+    version_replacements: dict[str, str] = field(default_factory=dict)
     permission_schemes: dict[str, DesiredPermissionScheme] = field(default_factory=dict)
     workflows: dict[str, DesiredWorkflow] = field(default_factory=dict)
     workflow_schemes: dict[str, DesiredWorkflowScheme] = field(default_factory=dict)
@@ -398,6 +424,8 @@ class _Scope:
     automation_rules: frozenset[str]  # aliases
     automation_rule_schemes: frozenset[str]  # aliases
     project_roles: frozenset[str]  # Role aliases
+    components: frozenset[str]
+    versions: frozenset[str]
 
 
 def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
@@ -432,6 +460,8 @@ def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
             automation_rules=frozenset(reg.automation_rules),
             automation_rule_schemes=frozenset(reg.automation_rule_schemes),
             project_roles=frozenset(reg.roles),
+            components=frozenset(reg.components),
+            versions=frozenset(reg.versions),
         )
     projects = {k: cls for k, cls in reg.projects.items() if cls.__module__ == project_module}
     it_classes = [it for cls in projects.values() for it in getattr(cls, "__issuetypes__", [])]
@@ -527,6 +557,17 @@ def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
     # scope even when no project references the name yet (M5). A grant that
     # merely mentions ProjectRole does not create a Role.
     project_roles = {alias for alias, role in reg.roles.items() if _declared_in_module(role)}
+    scoped_keys = set(projects)
+    components = {
+        alias
+        for alias, component in reg.components.items()
+        if _declared_in_module(component) or str(getattr(component, "project", "")) in scoped_keys
+    }
+    versions = {
+        alias
+        for alias, version in reg.versions.items()
+        if _declared_in_module(version) or str(getattr(version, "project", "")) in scoped_keys
+    }
     return _Scope(
         projects=projects,
         issuetypes=frozenset(getattr(it, "__alias__", "") for it in it_classes),
@@ -541,6 +582,8 @@ def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
         automation_rules=frozenset(automation_rules),
         automation_rule_schemes=frozenset(automation_rule_schemes),
         project_roles=frozenset(project_roles),
+        components=frozenset(components),
+        versions=frozenset(versions),
     )
 
 
@@ -705,6 +748,40 @@ def build_desired_snapshot(
         if project_module is not None and getattr(replacement, "_declared_module", "") != project_module:
             continue
         desired.role_replacements[dropped] = replacement.migrate_to
+
+    # ── Components and versions ──────────────────────────────────────
+    for alias, component in reg.components.items():
+        if alias not in scope.components:
+            continue
+        desired.components[alias] = DesiredComponent(
+            alias=alias,
+            name=component.name,
+            project=str(component.project),
+            description=component.description,
+            lead=component.lead,
+            assignee_type=component.assignee_type,
+        )
+    for alias, version in reg.versions.items():
+        if alias not in scope.versions:
+            continue
+        desired.versions[alias] = DesiredVersion(
+            alias=alias,
+            name=version.name,
+            project=str(version.project),
+            description=version.description,
+            start_date=version.start_date,
+            release_date=version.release_date,
+            released=version.released,
+            archived=version.archived,
+        )
+    for dropped, replacement in (getattr(reg, "component_replacements", {}) or {}).items():
+        if project_module is not None and getattr(replacement, "_declared_module", "") != project_module:
+            continue
+        desired.component_replacements[dropped] = replacement.migrate_to
+    for dropped, replacement in (getattr(reg, "version_replacements", {}) or {}).items():
+        if project_module is not None and getattr(replacement, "_declared_module", "") != project_module:
+            continue
+        desired.version_replacements[dropped] = replacement.migrate_to
 
     # ── Security schemes ─────────────────────────────────────────────
     for alias, scheme in reg.security_schemes.items():

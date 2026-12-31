@@ -43,6 +43,7 @@ def stub_project_roles_and_permission_schemes(mock: respx.MockRouter, root: str)
     mock.get(url__regex=rf"^{esc}/permissionscheme($|\?)").mock(
         return_value=httpx.Response(200, json={"permissionSchemes": []})
     )
+    stub_project_components_and_versions(mock, root)
 
 
 def stub_field_context_nested_reads(mock: respx.MockRouter, root: str) -> None:
@@ -58,6 +59,14 @@ def stub_field_context_nested_reads(mock: respx.MockRouter, root: str) -> None:
     mock.get(url__regex=rf"^{esc}/field/[^/]+/context/issuetypemapping($|\?)").mock(return_value=empty)
     mock.get(url__regex=rf"^{esc}/field/[^/]+/context/defaultValues($|\?)").mock(return_value=empty)
     mock.get(url__regex=rf"^{esc}/field/[^/]+/context/defaultValue($|\?)").mock(return_value=empty)
+
+
+def stub_project_components_and_versions(mock: respx.MockRouter, root: str) -> None:
+    """Empty stubs for per-project component and version reflect reads."""
+    esc = re.escape(root)
+    empty = httpx.Response(200, json=paginated([]))
+    mock.get(url__regex=rf"^{esc}/project/[^/]+/component($|\?)").mock(return_value=empty)
+    mock.get(url__regex=rf"^{esc}/project/[^/]+/version($|\?)").mock(return_value=empty)
 
 
 def stub_workflows(mock: respx.MockRouter, root: str) -> None:

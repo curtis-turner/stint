@@ -11,6 +11,7 @@ from stint import APITokenAuth, create_engine
 from stint.client.http import JiraHTTPClient
 from stint.dialects.jira.cloud import JiraCloudDialect
 from tests._stubs import stub_field_context_nested_reads as _stub_field_context_nested_reads
+from tests._stubs import stub_project_components_and_versions as _stub_project_components_and_versions
 from tests._stubs import stub_project_roles_and_permission_schemes as _stub_project_roles_and_permission_schemes
 from tests._stubs import stub_workflows as _stub_workflows
 
@@ -77,6 +78,7 @@ def _stub_empty(mock: respx.MockRouter) -> None:
     _stub_project_roles_and_permission_schemes(mock, CLOUD_ROOT)
     _stub_workflows(mock, CLOUD_ROOT)
     _stub_field_context_nested_reads(mock, CLOUD_ROOT)
+    _stub_project_components_and_versions(mock, CLOUD_ROOT)
 
 
 # ── Detection ────────────────────────────────────────────────────────

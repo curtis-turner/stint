@@ -4,6 +4,7 @@ Re-exports the public API surface. Users import from `stint`, which re-exports
 from here.
 """
 
+from stint.schema.components import Component, ComponentReplacement, Version, VersionReplacement
 from stint.schema.field_config import FieldConfiguration
 from stint.schema.issuetype import IssueType
 from stint.schema.permissions import (
@@ -22,6 +23,8 @@ from stint.schema.workflows import Permission, Status, Transition, Workflow, Wor
 __all__ = [
     "ApplicationRole",
     "Assignee",
+    "Component",
+    "ComponentReplacement",
     "FieldConfiguration",
     "Group",
     "IssueType",
@@ -37,6 +40,8 @@ __all__ = [
     "Status",
     "Transition",
     "User",
+    "Version",
+    "VersionReplacement",
     "Workflow",
     "WorkflowScheme",
 ]

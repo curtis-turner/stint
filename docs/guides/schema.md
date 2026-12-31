@@ -1,6 +1,6 @@
 # Schema as code
 
-Everything in the **schema plane** is a Python declaration in your repo. stint imports it, registers every object under its alias, validates cross-references, and turns it into migration operations. There are no decorators: declarativeness comes from base classes with metaclasses (`IssueType`, `Project`), and dataclasses that self-register on construction (`CustomField`, `Screen`, `ScreenScheme`, `FieldConfiguration`, security-scheme types).
+Everything in the **schema plane** is a Python declaration in your repo. stint imports it, registers every object under its alias, validates cross-references, and turns it into migration operations. There are no decorators: declarativeness comes from base classes with metaclasses (`IssueType`, `Project`), and dataclasses that self-register on construction (`CustomField`, `Screen`, `ScreenScheme`, `FieldConfiguration`, `Component`, `Version`, security-scheme types).
 
 ## Custom fields
 
@@ -328,6 +328,51 @@ apply deletes the level only after a search proves no issue uses it.
 
 Wire the scheme to a project with `Project.__security_scheme__` (autogenerate
 emits the associate) or `op.set_project_issue_security_scheme` in a migration.
+
+## Components and versions
+
+Components and versions belong to one project. Issue fields still store
+names; these declarations own the admin objects:
+
+```python
+from stint import Component, Version
+
+Component(
+    alias="api",
+    name="API",
+    project="PLAT",
+    description="Public API",
+    lead="ada@example.com",
+    assignee_type="COMPONENT_LEAD",
+)
+Version(
+    alias="v1",
+    name="1.0",
+    project="PLAT",
+    start_date="2026-01-15",
+    release_date="2026-03-01",
+)
+```
+
+`project` is the project key or the `Project` subclass. Apply creates the
+object after the project exists. If a same-named object is already on that
+project, autogenerate emits `adopt_component` / `adopt_version`. An empty
+component `lead` or version date is left unmanaged.
+
+A component or version the schema drops stays in Jira until revision runs
+with `--allow-delete`. If issues still use it, declare the remaining object
+that inherits those issues:
+
+```python
+from stint import ComponentReplacement, VersionReplacement
+
+ComponentReplacement(dropped="api", migrate_to="platform")
+VersionReplacement(dropped="v1", migrate_to="v2")
+```
+
+Apply sends that target as Jira's `moveIssuesTo` (components) or
+`removeAndSwap` (versions). With no replacement, revision warns and leaves
+an in-use object in place; apply refuses the delete if issues still use it.
 
 ## Project roles
 

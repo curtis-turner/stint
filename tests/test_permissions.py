@@ -1121,6 +1121,9 @@ async def test_reflect_captures_roles_and_permission_schemes():
             ),
         )
     )
+    from tests._stubs import stub_project_components_and_versions
+
+    stub_project_components_and_versions(mock, CLOUD_ROOT)
     for path in (
         "/issuetypescheme/project",
         "/issuetypescreenscheme/project",

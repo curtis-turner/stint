@@ -429,6 +429,36 @@ class AutomationRuleSnapshot:
     unreadable: bool = False
 
 
+@dataclass(frozen=True)
+class ComponentSnapshot:
+    """One live project component."""
+
+    id: str
+    name: str
+    description: str = ""
+    project_key: str = ""
+    project_id: str = ""
+    lead_account_id: str = ""
+    assignee_type: str = "PROJECT_DEFAULT"
+    issue_count: int = 0
+
+
+@dataclass(frozen=True)
+class VersionSnapshot:
+    """One live project version."""
+
+    id: str
+    name: str
+    description: str = ""
+    project_key: str = ""
+    project_id: str = ""
+    start_date: str = ""
+    release_date: str = ""
+    released: bool = False
+    archived: bool = False
+    issue_count: int = 0
+
+
 @dataclass
 class Snapshot:
     """Full reflected state of a Jira instance (subset stint manages)."""
@@ -461,3 +491,7 @@ class Snapshot:
     # a description. A declared Role with an empty description does not
     # treat that as drift.
     project_role_descriptions: dict[str, str] = field(default_factory=dict)
+    # Components and versions keyed by Jira id. Project-scoped; stamp and
+    # diff match by (project key, name).
+    components: dict[str, ComponentSnapshot] = field(default_factory=dict)
+    versions: dict[str, VersionSnapshot] = field(default_factory=dict)

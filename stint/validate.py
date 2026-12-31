@@ -297,6 +297,35 @@ def validate() -> list[str]:
                 f"remove that Role before declaring the replacement."
             )
 
+    # 12b. Components and versions name a registered project. Replacements
+    # are declared after the object is dropped.
+    for component in registry.components.values():
+        if component.project not in registry.projects:
+            problems.append(
+                f"Component {component.alias!r} references project {component.project!r} which is not registered."
+            )
+    for version in registry.versions.values():
+        if version.project not in registry.projects:
+            problems.append(
+                f"Version {version.alias!r} references project {version.project!r} which is not registered."
+            )
+    declared_component_keys = {alias.casefold() for alias in registry.components}
+    declared_component_keys.update(item.name.casefold() for item in registry.components.values())
+    for dropped, _replacement in registry.component_replacements.items():
+        if dropped.casefold() in declared_component_keys:
+            problems.append(
+                f"ComponentReplacement dropped={dropped!r} still matches a declared Component; "
+                f"remove that Component before declaring the replacement."
+            )
+    declared_version_keys = {alias.casefold() for alias in registry.versions}
+    declared_version_keys.update(item.name.casefold() for item in registry.versions.values())
+    for dropped, _replacement in registry.version_replacements.items():
+        if dropped.casefold() in declared_version_keys:
+            problems.append(
+                f"VersionReplacement dropped={dropped!r} still matches a declared Version; "
+                f"remove that Version before declaring the replacement."
+            )
+
     # 13. Custom-field contexts name registered projects and issue types.
     for cf in registry.custom_fields.values():
         for ctx in cf.contexts:

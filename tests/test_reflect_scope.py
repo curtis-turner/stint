@@ -15,7 +15,7 @@ from stint.schema.project import Project
 from stint.schema.screen import Screen
 from stint.schema.security import SecurityLevel, SecurityScheme
 from stint.state.file import CustomFieldMapping, ProjectMapping, ScreenMapping, SecuritySchemeMapping, StateFile
-from tests._stubs import stub_field_context_nested_reads, stub_workflows
+from tests._stubs import stub_field_context_nested_reads, stub_project_components_and_versions, stub_workflows
 from tests.test_dialect import (
     BASE,
     CLOUD_ROOT,
@@ -86,6 +86,7 @@ def _stub_catalog(mock: respx.MockRouter) -> None:
     mock.get(f"{CLOUD_ROOT}/permissionscheme").mock(return_value=httpx.Response(200, json={"permissionSchemes": []}))
     stub_workflows(mock, CLOUD_ROOT)
     stub_field_context_nested_reads(mock, CLOUD_ROOT)
+    stub_project_components_and_versions(mock, CLOUD_ROOT)
 
 
 def _stub_two_of_everything(mock: respx.MockRouter) -> dict[str, Any]:

@@ -578,6 +578,82 @@ class DeleteProjectRole(Change):
     migrate_to: str = ""
 
 
+@dataclass
+class CreateComponent(Change):
+    alias: str
+    name: str
+    project_alias: str
+    description: str = ""
+    lead: str = ""
+    assignee_type: str = "PROJECT_DEFAULT"
+
+
+@dataclass
+class AdoptComponent(Change):
+    alias: str
+    name: str
+    project_alias: str
+    component_id: str
+
+
+@dataclass
+class UpdateComponent(Change):
+    alias: str
+    name: str | None = None
+    description: str | None = None
+    lead: str | None = None
+    assignee_type: str | None = None
+
+
+@dataclass
+class DeleteComponent(Change):
+    alias: str
+    migrate_to: str = ""
+
+
+@dataclass
+class CreateVersion(Change):
+    alias: str
+    name: str
+    project_alias: str
+    description: str = ""
+    start_date: str = ""
+    release_date: str = ""
+    released: bool = False
+    archived: bool = False
+
+
+@dataclass
+class AdoptVersion(Change):
+    alias: str
+    name: str
+    project_alias: str
+    version_id: str
+
+
+@dataclass
+class UpdateVersion(Change):
+    alias: str
+    name: str | None = None
+    description: str | None = None
+    start_date: str | None = None
+    release_date: str | None = None
+    released: bool | None = None
+    archived: bool | None = None
+
+
+@dataclass
+class ReleaseVersion(Change):
+    alias: str
+    release_date: str | None = None
+
+
+@dataclass
+class DeleteVersion(Change):
+    alias: str
+    migrate_to: str = ""
+
+
 # Permission schemes
 @dataclass
 class CreatePermissionScheme(Change):
@@ -746,12 +822,15 @@ __all__ = [
     "AddSecurityLevel",
     "AddSecurityLevelMember",
     "AdoptAutomationRule",
+    "AdoptComponent",
     "AdoptProjectRole",
+    "AdoptVersion",
     "AdoptWorkflow",
     "AdoptWorkflowScheme",
     "Change",
     "ClearDefaultSecurityLevel",
     "CreateAutomationRule",
+    "CreateComponent",
     "CreateCustomField",
     "CreateCustomFieldContext",
     "CreateFieldConfiguration",
@@ -765,9 +844,11 @@ __all__ = [
     "CreateProjectRole",
     "CreateScreen",
     "CreateScreenScheme",
+    "CreateVersion",
     "CreateWorkflow",
     "CreateWorkflowScheme",
     "DeleteAutomationRule",
+    "DeleteComponent",
     "DeleteCustomField",
     "DeleteCustomFieldContext",
     "DeleteFieldConfiguration",
@@ -781,9 +862,11 @@ __all__ = [
     "DeleteProjectRole",
     "DeleteScreen",
     "DeleteScreenScheme",
+    "DeleteVersion",
     "DeleteWorkflow",
     "DeleteWorkflowScheme",
     "DiffResult",
+    "ReleaseVersion",
     "RemoveCustomFieldOption",
     "RemovePermissionGrant",
     "RemoveProjectRoleActor",
@@ -803,6 +886,7 @@ __all__ = [
     "SetProjectPermissionScheme",
     "SetProjectWorkflowScheme",
     "UpdateAutomationRule",
+    "UpdateComponent",
     "UpdateCustomField",
     "UpdateCustomFieldContext",
     "UpdateFieldConfiguration",
@@ -817,6 +901,7 @@ __all__ = [
     "UpdateScreen",
     "UpdateScreenScheme",
     "UpdateSecurityLevel",
+    "UpdateVersion",
     "UpdateWorkflow",
     "UpdateWorkflowScheme",
     "WorkflowTransitionSpec",

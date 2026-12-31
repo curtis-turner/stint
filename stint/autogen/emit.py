@@ -27,12 +27,15 @@ from stint.autogen.diff import (
     AddSecurityLevel,
     AddSecurityLevelMember,
     AdoptAutomationRule,
+    AdoptComponent,
     AdoptProjectRole,
+    AdoptVersion,
     AdoptWorkflow,
     AdoptWorkflowScheme,
     Change,
     ClearDefaultSecurityLevel,
     CreateAutomationRule,
+    CreateComponent,
     CreateCustomField,
     CreateCustomFieldContext,
     CreateFieldConfiguration,
@@ -46,9 +49,11 @@ from stint.autogen.diff import (
     CreateProjectRole,
     CreateScreen,
     CreateScreenScheme,
+    CreateVersion,
     CreateWorkflow,
     CreateWorkflowScheme,
     DeleteAutomationRule,
+    DeleteComponent,
     DeleteCustomField,
     DeleteCustomFieldContext,
     DeleteFieldConfiguration,
@@ -62,8 +67,10 @@ from stint.autogen.diff import (
     DeleteProjectRole,
     DeleteScreen,
     DeleteScreenScheme,
+    DeleteVersion,
     DeleteWorkflow,
     DeleteWorkflowScheme,
+    ReleaseVersion,
     RemoveCustomFieldOption,
     RemovePermissionGrant,
     RemoveProjectRoleActor,
@@ -83,6 +90,7 @@ from stint.autogen.diff import (
     SetProjectPermissionScheme,
     SetProjectWorkflowScheme,
     UpdateAutomationRule,
+    UpdateComponent,
     UpdateCustomField,
     UpdateCustomFieldContext,
     UpdateFieldConfiguration,
@@ -97,6 +105,7 @@ from stint.autogen.diff import (
     UpdateScreen,
     UpdateScreenScheme,
     UpdateSecurityLevel,
+    UpdateVersion,
     UpdateWorkflow,
     UpdateWorkflowScheme,
 )
@@ -299,6 +308,11 @@ _PHASE: dict[type, int] = {
     AddProjectRoleActor: 55,
     RemoveProjectRoleActor: 56,
     CreateProject: 50,
+    # Components and versions need the project row.
+    CreateComponent: 52,
+    AdoptComponent: 52,
+    CreateVersion: 52,
+    AdoptVersion: 52,
     # Rule create resolves project-scoped ARIs from state, so the project
     # row must already exist. Scope updates stay late at 78.
     CreateAutomationRule: 51,
@@ -350,11 +364,18 @@ _PHASE: dict[type, int] = {
     UpdateFieldConfiguration: 77,
     UpdateFieldConfigurationScheme: 77,
     UpdateProject: 78,
+    UpdateComponent: 78,
+    UpdateVersion: 78,
+    ReleaseVersion: 78,
     # DeleteProject runs before the scheme deletes: a project can still be
     # bound to its issuetype/screen-scheme/FC schemes, and Jira rejects
     # deleting a scheme that a project is using -- so untie at 79 instead of
     # sharing 80 with DeleteIssueTypeScheme and losing the tie-break to
     # alphabetical input order. (M4)
+    # Component and version deletes run before DeleteProject so issues can
+    # still move onto a remaining object on the same project.
+    DeleteComponent: 78,
+    DeleteVersion: 78,
     DeleteProject: 79,
     DeleteIssueTypeScheme: 80,
     DeleteIssueTypeScreenScheme: 81,
@@ -976,6 +997,115 @@ def _emit_delete_project_role(change: Any, allow_lockout: bool = False) -> str:
     return _kwargs_call("op.delete_project_role", kwargs)
 
 
+def _emit_create_component(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [
+        f"alias={change.alias!r}",
+        f"name={change.name!r}",
+        f"project_alias={change.project_alias!r}",
+    ]
+    if change.description:
+        kwargs.append(f"description={change.description!r}")
+    if change.lead:
+        kwargs.append(f"lead={change.lead!r}")
+    if change.assignee_type and change.assignee_type != "PROJECT_DEFAULT":
+        kwargs.append(f"assignee_type={change.assignee_type!r}")
+    return _kwargs_call("op.create_component", kwargs)
+
+
+def _emit_adopt_component(change: Any, allow_lockout: bool = False) -> str:
+    return _kwargs_call(
+        "op.adopt_component",
+        [
+            f"alias={change.alias!r}",
+            f"name={change.name!r}",
+            f"project_alias={change.project_alias!r}",
+            f"component_id={change.component_id!r}",
+        ],
+    )
+
+
+def _emit_update_component(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    if change.lead is not None:
+        kwargs.append(f"lead={change.lead!r}")
+    if change.assignee_type is not None:
+        kwargs.append(f"assignee_type={change.assignee_type!r}")
+    return _kwargs_call("op.update_component", kwargs)
+
+
+def _emit_delete_component(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.migrate_to:
+        kwargs.append(f"migrate_to={change.migrate_to!r}")
+    return _kwargs_call("op.delete_component", kwargs)
+
+
+def _emit_create_version(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [
+        f"alias={change.alias!r}",
+        f"name={change.name!r}",
+        f"project_alias={change.project_alias!r}",
+    ]
+    if change.description:
+        kwargs.append(f"description={change.description!r}")
+    if change.start_date:
+        kwargs.append(f"start_date={change.start_date!r}")
+    if change.release_date:
+        kwargs.append(f"release_date={change.release_date!r}")
+    if change.released:
+        kwargs.append("released=True")
+    if change.archived:
+        kwargs.append("archived=True")
+    return _kwargs_call("op.create_version", kwargs)
+
+
+def _emit_adopt_version(change: Any, allow_lockout: bool = False) -> str:
+    return _kwargs_call(
+        "op.adopt_version",
+        [
+            f"alias={change.alias!r}",
+            f"name={change.name!r}",
+            f"project_alias={change.project_alias!r}",
+            f"version_id={change.version_id!r}",
+        ],
+    )
+
+
+def _emit_update_version(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    if change.start_date is not None:
+        kwargs.append(f"start_date={change.start_date!r}")
+    if change.release_date is not None:
+        kwargs.append(f"release_date={change.release_date!r}")
+    if change.released is not None:
+        kwargs.append(f"released={change.released!r}")
+    if change.archived is not None:
+        kwargs.append(f"archived={change.archived!r}")
+    return _kwargs_call("op.update_version", kwargs)
+
+
+def _emit_release_version(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.release_date:
+        kwargs.append(f"release_date={change.release_date!r}")
+    return _kwargs_call("op.release_version", kwargs)
+
+
+def _emit_delete_version(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.migrate_to:
+        kwargs.append(f"migrate_to={change.migrate_to!r}")
+    return _kwargs_call("op.delete_version", kwargs)
+
+
 def _emit_add_project_role_actor(change: Any, allow_lockout: bool = False) -> str:
     return (
         f"    await op.add_project_role_actor(\n"
@@ -1296,6 +1426,15 @@ _RENDERERS: dict[type, Any] = {
     AdoptProjectRole: _emit_adopt_project_role,
     UpdateProjectRole: _emit_update_project_role,
     DeleteProjectRole: _emit_delete_project_role,
+    CreateComponent: _emit_create_component,
+    AdoptComponent: _emit_adopt_component,
+    UpdateComponent: _emit_update_component,
+    DeleteComponent: _emit_delete_component,
+    CreateVersion: _emit_create_version,
+    AdoptVersion: _emit_adopt_version,
+    UpdateVersion: _emit_update_version,
+    ReleaseVersion: _emit_release_version,
+    DeleteVersion: _emit_delete_version,
     AddProjectRoleActor: _emit_add_project_role_actor,
     RemoveProjectRoleActor: _emit_remove_project_role_actor,
     CreatePermissionScheme: _emit_create_permission_scheme,
