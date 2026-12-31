@@ -22,6 +22,7 @@ from stint.dialects.jira.cloud._helpers import (
     _transport_body,
     _unassociated_fields_as_hidden,
 )
+from stint.dialects.jira.cloud.components import ComponentsMixin
 from stint.dialects.jira.cloud.data_plane import DataPlaneMixin
 from stint.dialects.jira.cloud.fields_v2 import FieldsV2Mixin
 from stint.dialects.jira.cloud.permissions import PermissionsMixin
@@ -46,6 +47,7 @@ class JiraCloudDialect(
     FieldsV2Mixin,
     ScreensMixin,
     ProjectsMixin,
+    ComponentsMixin,
     SecurityMixin,
     PermissionsMixin,
     WorkflowsMixin,
@@ -224,6 +226,7 @@ class JiraCloudDialect(
         automation_rules: dict[str, AutomationRuleSnapshot] = {}
         if registry.automation_rules or registry.automation_rule_schemes:
             automation_rules = await self.reflect_automation_rules()
+        components, versions = await self._reflect_components_and_versions(projects, scope, state)
         return Snapshot(
             server_info=info,
             custom_fields=custom_fields,
@@ -243,6 +246,8 @@ class JiraCloudDialect(
             workflows=workflows,
             workflow_schemes=workflow_schemes,
             automation_rules=automation_rules,
+            components=components,
+            versions=versions,
         )
 
 

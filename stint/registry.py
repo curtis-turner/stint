@@ -184,6 +184,11 @@ class Registry:
         # dropped alias/name -> RoleReplacement. Declared after the Role is
         # removed so autogenerate can emit delete with a swap target.
         self.role_replacements: dict[str, Any] = {}
+        # Project-scoped components and versions, plus delete replacements.
+        self.components: dict[str, Any] = {}
+        self.versions: dict[str, Any] = {}
+        self.component_replacements: dict[str, Any] = {}
+        self.version_replacements: dict[str, Any] = {}
 
     def _register(self, spec: RegistryKind, obj: Any) -> None:
         alias = spec.alias_of(obj)
@@ -285,12 +290,87 @@ class Registry:
         self.role_replacements[dropped] = replacement
         replacement._declared_module = module
 
+    def register_component(self, component: Any) -> None:
+        """Register a ``Component``. Names are unique per project."""
+        self._register_project_owned(
+            table=self.components,
+            obj=component,
+            kind="Component",
+        )
+
+    def register_version(self, version: Any) -> None:
+        """Register a ``Version``. Names are unique per project."""
+        self._register_project_owned(
+            table=self.versions,
+            obj=version,
+            kind="Version",
+        )
+
+    def register_component_replacement(self, replacement: Any) -> None:
+        """Register a ``ComponentReplacement``. The dropped key is unique."""
+        self._register_replacement(
+            table=self.component_replacements,
+            replacement=replacement,
+            kind="ComponentReplacement",
+            noun="component",
+        )
+
+    def register_version_replacement(self, replacement: Any) -> None:
+        """Register a ``VersionReplacement``. The dropped key is unique."""
+        self._register_replacement(
+            table=self.version_replacements,
+            replacement=replacement,
+            kind="VersionReplacement",
+            noun="version",
+        )
+
+    def _register_project_owned(self, *, table: dict[str, Any], obj: Any, kind: str) -> None:
+        alias = str(getattr(obj, "alias", "")).strip()
+        if not alias:
+            raise RegistryError(f"{kind} declaration requires a non-empty alias")
+        module = _declaring_module()
+        known = table.get(alias)
+        if known is not None and known is not obj:
+            _check_replace_on_reload(kind=kind, alias=alias, known=known, incoming_module=module)
+        project = str(getattr(obj, "project", ""))
+        name = str(getattr(obj, "name", "")).casefold()
+        for other_alias, other in table.items():
+            if other is obj or other_alias == alias:
+                continue
+            if str(getattr(other, "project", "")) == project and str(getattr(other, "name", "")).casefold() == name:
+                raise RegistryError(
+                    f"{kind} {alias!r} reuses name {obj.name!r} on project {project!r}, "
+                    f"already declared as {other_alias!r}."
+                )
+        table[alias] = obj
+        obj._declared_module = module
+
+    def _register_replacement(self, *, table: dict[str, Any], replacement: Any, kind: str, noun: str) -> None:
+        dropped = str(getattr(replacement, "dropped", "")).strip()
+        if not dropped:
+            raise RegistryError(f"{kind} requires a non-empty dropped {noun}")
+        module = _declaring_module()
+        known = table.get(dropped)
+        if known is not None and known is not replacement:
+            _check_replace_on_reload(
+                kind=kind,
+                alias=dropped,
+                known=known,
+                incoming_module=module,
+            )
+        table[dropped] = replacement
+        replacement._declared_module = module
+
     def reset(self) -> None:
         """Used by tests to isolate state."""
         for spec in REGISTRY_KINDS:
             getattr(self, spec.attr).clear()
         self.roles.clear()
         self.role_replacements.clear()
+        self.components.clear()
+        self.versions.clear()
+        self.component_replacements.clear()
+        self.version_replacements.clear()
 
 
 registry = Registry()

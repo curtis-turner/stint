@@ -1465,6 +1465,7 @@ async def test_schema_drift_formats_changes_and_filters_warnings(monkeypatch):
 async def test_check_resolves_every_declared_user_email_and_skips_foreign_deletes():
     from stint.autogen.desired import (
         DesiredAutomationRule,
+        DesiredComponent,
         DesiredPermissionGrant,
         DesiredPermissionScheme,
         DesiredProject,
@@ -1556,6 +1557,24 @@ async def test_check_resolves_every_declared_user_email_and_skips_foreign_delete
             ),
             "no_actor": DesiredAutomationRule(alias="no_actor", name="No Actor", description="", payload={}),
         },
+        components={
+            "api": DesiredComponent(
+                alias="api",
+                name="API",
+                project="CHKCV",
+                description="",
+                lead="comp@example.com",
+                assignee_type="COMPONENT_LEAD",
+            ),
+            "plain": DesiredComponent(
+                alias="plain",
+                name="Plain",
+                project="CHKCV",
+                description="",
+                lead="",
+                assignee_type="PROJECT_DEFAULT",
+            ),
+        },
     )
 
     class _Resolve:
@@ -1566,6 +1585,7 @@ async def test_check_resolves_every_declared_user_email_and_skips_foreign_delete
                 "grant@example.com": "acct-grant",
                 "rule@example.com": "acct-rule",
                 "actor@example.com": "acct-actor",
+                "comp@example.com": "acct-comp",
             }.get(value, value)
 
         async def resolve_security_level_member(self, *, member_type: str, member_value: str) -> str:
@@ -1578,6 +1598,7 @@ async def test_check_resolves_every_declared_user_email_and_skips_foreign_delete
     assert resolved["grant@example.com"] == "acct-grant"
     assert resolved["rule@example.com"] == "acct-rule"
     assert resolved["actor@example.com"] == "acct-actor"
+    assert resolved["comp@example.com"] == "acct-comp"
 
     class _UserOnly:
         async def resolve_user(self, value: str) -> str:

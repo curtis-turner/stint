@@ -374,7 +374,12 @@ def test_autogenerate_resolves_declared_user_emails(tmp_path, monkeypatch, capsy
 
     def _user_search(request: httpx.Request) -> httpx.Response:
         query = request.url.params.get("query", "")
-        account = "acct-other" if "other@" in query else "acct-svc"
+        if "other@" in query:
+            account = "acct-other"
+        elif "comp@" in query:
+            account = "acct-comp"
+        else:
+            account = "acct-svc"
         return httpx.Response(200, json=[{"accountId": account, "emailAddress": query}])
 
     respx.get(f"{CLOUD_ROOT}/user/search").mock(side_effect=_user_search)
@@ -383,7 +388,16 @@ def test_autogenerate_resolves_declared_user_emails(tmp_path, monkeypatch, capsy
         """
 from typing import Any, ClassVar
 
-from stint import IssueType, PermissionScheme, Project, SecurityLevel, SecurityLevelMember, SecurityScheme, User
+from stint import (
+    Component,
+    IssueType,
+    PermissionScheme,
+    Project,
+    SecurityLevel,
+    SecurityLevelMember,
+    SecurityScheme,
+    User,
+)
 
 scheme = SecurityScheme(
     alias="sec",
@@ -419,6 +433,9 @@ class Tracker(Project):
     }
     __permission_scheme__ = perms
     __security_scheme__ = scheme
+
+Component(alias="api", name="API", project="SEC", lead="comp@example.com")
+Component(alias="web", name="Web", project="SEC", lead="svc@example.com")
 """,
         encoding="utf-8",
     )

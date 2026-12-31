@@ -414,6 +414,56 @@ class CmpDialect(BaseDialect, Protocol):
 
     # ── Issue types ──────────────────────────────────────────────────
     async def find_issuetype_id_by_name(self, name: str) -> str | None: ...
+
+    # ── Components and versions ──────────────────────────────────────
+    async def find_project_component_id(self, project_key: str, name: str) -> str | None: ...
+    async def find_project_version_id(self, project_key: str, name: str) -> str | None: ...
+    async def project_has_component_id(self, project_key: str, component_id: str) -> bool: ...
+    async def project_has_version_id(self, project_key: str, version_id: str) -> bool: ...
+    async def create_component(
+        self,
+        *,
+        project_key: str,
+        name: str,
+        description: str = "",
+        lead_account_id: str = "",
+        assignee_type: str = "PROJECT_DEFAULT",
+    ) -> str: ...
+    async def update_component(
+        self,
+        component_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        lead_account_id: str | None = None,
+        assignee_type: str | None = None,
+    ) -> None: ...
+    async def component_issue_count(self, component_id: str) -> int: ...
+    async def delete_component(self, component_id: str, *, move_issues_to: str | None = None) -> None: ...
+    async def create_version(
+        self,
+        *,
+        project_key: str,
+        name: str,
+        description: str = "",
+        start_date: str = "",
+        release_date: str = "",
+        released: bool = False,
+        archived: bool = False,
+    ) -> str: ...
+    async def update_version(
+        self,
+        version_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        start_date: str | None = None,
+        release_date: str | None = None,
+        released: bool | None = None,
+        archived: bool | None = None,
+    ) -> None: ...
+    async def version_issue_count(self, version_id: str) -> int: ...
+    async def delete_version(self, version_id: str, *, move_issues_to: str | None = None) -> None: ...
     async def create_issuetype(
         self, *, name: str, description: str = "", subtask: bool = False, avatar_id: str | None = None
     ) -> str: ...

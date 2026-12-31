@@ -303,6 +303,9 @@ def _run_autogenerate(
                 for email in declared_users:
                     if email not in resolved:
                         resolved[email] = await engine.dialect.resolve_user(email)
+            for component in desired.components.values():
+                if component.lead and "@" in component.lead and component.lead not in resolved:
+                    resolved[component.lead] = await engine.dialect.resolve_user(component.lead)
             return snapshot, resolved
         finally:
             await engine.close()

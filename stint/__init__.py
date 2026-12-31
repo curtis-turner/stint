@@ -68,6 +68,7 @@ from stint.query import AsyncSession, CommitResult, Session, adf, and_, not_, or
 from stint.registry import registry
 from stint.schema import FieldConfiguration, IssueType, Project, Screen, ScreenScheme, ScreenTab
 from stint.schema.automation import AutomationRule, AutomationRuleScheme, ControlFieldGuard
+from stint.schema.components import Component, ComponentReplacement, Version, VersionReplacement
 from stint.schema.issuetype import TimeTracking
 from stint.schema.permissions import (
     ApplicationRole,
@@ -106,6 +107,8 @@ __all__ = [
     "CascadingSelectField",
     "CheckboxesField",
     "CommitResult",
+    "Component",
+    "ComponentReplacement",
     "ConfigurationError",
     "ConflictError",
     "ControlFieldAuditReport",
@@ -177,7 +180,9 @@ __all__ = [
     "UnsupportedTMPOpError",
     "User",
     "UserField",
+    "Version",
     "VersionField",
+    "VersionReplacement",
     "Workflow",
     "WorkflowScheme",
     "adf",

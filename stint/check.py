@@ -1384,6 +1384,8 @@ _DELETE_REGISTRY_TABLE = {
     "DeleteWorkflowScheme": "workflow_schemes",
     "DeleteAutomationRule": "automation_rules",
     "DeleteProject": "projects",
+    "DeleteComponent": "components",
+    "DeleteVersion": "versions",
 }
 
 
@@ -1432,6 +1434,9 @@ async def _resolve_member_params(dialect: Any, desired: Any) -> dict[str, str]:
         for email in declared_users:
             if email not in resolved:
                 resolved[email] = await resolve_user(email)
+    for component in desired.components.values():
+        if component.lead and "@" in component.lead and component.lead not in resolved:
+            resolved[component.lead] = await resolve_user(component.lead)
     return resolved
 
 
