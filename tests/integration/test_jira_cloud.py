@@ -37,6 +37,7 @@ from tests.integration.capabilities import (
 from tests.integration.create_fields import required_create_fields
 from tests.integration.credentials import JiraCredentials
 from tests.integration.orm import exercise_cmp_orm, exercise_tmp_orm, load_throwaway_schema
+from tests.integration.retry import install_live_429_retry
 from tests.integration.throwaway import (
     FOLLOWUP_REVISION,
     TMP_TEMPLATE,
@@ -82,6 +83,7 @@ async def test_rejected_token_raises_authentication_error(jira_credentials: Jira
         jira_credentials.engine_url,
         auth=APITokenAuth(email=jira_credentials.email, token="stint-integration-invalid-token"),
     )
+    install_live_429_retry(engine)
     async with engine:
         with pytest.raises(AuthenticationError):
             await engine.client.get_json("/rest/api/3/myself")
@@ -609,6 +611,7 @@ async def test_team_managed_project_end_to_end(
             jira_credentials.tmp_engine_url,
             auth=APITokenAuth(email=jira_credentials.email, token=jira_credentials.token),
         )
+        install_live_429_retry(tmp_engine)
         async with tmp_engine:
             snapshot = await tmp_engine.reflect(project_key=ids.key)
         field_names = {field.name for field in snapshot.snapshot.custom_fields.values()}

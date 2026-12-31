@@ -22,6 +22,7 @@ from stint.migrations.loader import load_migrations
 from stint.state.file import StateFile
 from tests.integration.capabilities import CmpFeatures
 from tests.integration.credentials import JiraCredentials
+from tests.integration.retry import LIVE_429_RETRIES, cli_output_is_rate_limited, cli_sleep
 
 CMP_TEMPLATE = "com.pyxis.greenhopper.jira:gh-kanban-template"
 TMP_TEMPLATE = "com.pyxis.greenhopper.jira:gh-simplified-agility-kanban"
@@ -269,14 +270,29 @@ def run_stint(
     env["STINT_JIRA_URL"] = credentials.url
     env["STINT_JIRA_EMAIL"] = credentials.email
     env["STINT_JIRA_TOKEN"] = credentials.token
-    completed = subprocess.run(
-        [sys.executable, "-m", "stint.cli.main", *args],
-        check=False,
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=_CLI_TIMEOUT_S,
-    )
+    attempt = 0
+    while True:
+        completed = subprocess.run(
+            [sys.executable, "-m", "stint.cli.main", *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=_CLI_TIMEOUT_S,
+        )
+        output = (completed.stdout or "") + "\n" + (completed.stderr or "")
+        if completed.returncode == 0 or not cli_output_is_rate_limited(output):
+            break
+        if attempt >= LIVE_429_RETRIES:
+            raise AssertionError(
+                "stint "
+                + " ".join(args[:2])
+                + " failed after Jira rate-limited the request\n"
+                + _redact(completed.stdout, credentials)
+                + _redact(completed.stderr, credentials)
+            )
+        cli_sleep(min(2.0 * (2**attempt), 60.0))
+        attempt += 1
     if check and completed.returncode != 0:
         raise AssertionError(
             "stint "

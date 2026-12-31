@@ -31,7 +31,7 @@ def _client() -> JiraHTTPClient:
 @pytest.mark.asyncio
 @respx.mock
 async def test_http_status_retry_backoff_schedule(monkeypatch: pytest.MonkeyPatch) -> None:
-    """429 without Retry-After sleeps 0.5s, then 1.0s, then 2.0s."""
+    """429 without Retry-After sleeps 0.5s, then 1.0s, 2.0s, 4.0s, and 8.0s."""
     slept: list[float] = []
 
     async def _sleep(delay: float) -> None:
@@ -44,18 +44,20 @@ async def test_http_status_retry_backoff_schedule(monkeypatch: pytest.MonkeyPatc
             httpx.Response(429),
             httpx.Response(429),
             httpx.Response(429),
+            httpx.Response(429),
+            httpx.Response(429),
             httpx.Response(200, json={"ok": True}),
         ]
     )
     async with _client() as client:
         assert await client.get_json("/plain") == {"ok": True}
-    assert slept == [0.5, 1.0, 2.0]
+    assert slept == [0.5, 1.0, 2.0, 4.0, 8.0]
 
 
 @pytest.mark.asyncio
 @respx.mock
 async def test_http_transport_retry_backoff_schedule(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Transport retries use the same 0.5s / 1.0s / 2.0s schedule."""
+    """Transport retries use the same 0.5s / 1.0s / 2.0s / 4.0s / 8.0s schedule."""
     slept: list[float] = []
 
     async def _sleep(delay: float) -> None:
@@ -67,7 +69,7 @@ async def test_http_transport_retry_backoff_schedule(monkeypatch: pytest.MonkeyP
     async with _client() as client:
         with pytest.raises(TransportError):
             await client.get_json("/plain")
-    assert slept == [0.5, 1.0, 2.0]
+    assert slept == [0.5, 1.0, 2.0, 4.0, 8.0]
 
 
 @pytest.mark.asyncio
