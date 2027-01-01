@@ -650,6 +650,9 @@ class StateFile:
     # Tenant-global project roles stint created or adopted. Alias -> id.
     # Actor membership stays on ProjectMapping.role_actors.
     project_roles: dict[str, SimpleMapping] = field(default_factory=dict)
+    # Tenant-global priority and resolution catalogs. Alias -> id.
+    priorities: dict[str, SimpleMapping] = field(default_factory=dict)
+    resolutions: dict[str, SimpleMapping] = field(default_factory=dict)
     components: dict[str, ProjectOwnedMapping] = field(default_factory=dict)
     versions: dict[str, ProjectOwnedMapping] = field(default_factory=dict)
     tmp_projects: dict[str, TmpProjectState] = field(default_factory=dict)  # project alias -> TMP state
@@ -676,6 +679,8 @@ class StateFile:
                 "workflow_schemes": {a: m.to_dict() for a, m in self.workflow_schemes.items()},
                 "automation_rules": {a: m.to_dict() for a, m in self.automation_rules.items()},
                 "project_roles": {a: m.to_dict() for a, m in self.project_roles.items()},
+                "priorities": {a: m.to_dict() for a, m in self.priorities.items()},
+                "resolutions": {a: m.to_dict() for a, m in self.resolutions.items()},
                 "components": {a: m.to_dict() for a, m in self.components.items()},
                 "versions": {a: m.to_dict() for a, m in self.versions.items()},
                 "tmp_projects": {a: m.to_dict() for a, m in self.tmp_projects.items()},
@@ -811,6 +816,14 @@ class StateFile:
             project_roles={
                 a: SimpleMapping.from_dict(d, where=f"mappings.project_roles[{a!r}]")
                 for a, d in (m.get("project_roles") or {}).items()
+            },
+            priorities={
+                a: SimpleMapping.from_dict(d, where=f"mappings.priorities[{a!r}]")
+                for a, d in (m.get("priorities") or {}).items()
+            },
+            resolutions={
+                a: SimpleMapping.from_dict(d, where=f"mappings.resolutions[{a!r}]")
+                for a, d in (m.get("resolutions") or {}).items()
             },
             components={
                 a: ProjectOwnedMapping.from_dict(d, where=f"mappings.components[{a!r}]")

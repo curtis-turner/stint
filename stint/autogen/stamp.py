@@ -16,8 +16,8 @@ Matching strategy:
   - Project:            match by key (more reliable than name)
   - ITSS / FCS:         match by the synthesized name from desired snapshot
                         (e.g. "PLAT Issue Type Screen Scheme")
-  - Permission / security schemes, workflows, workflow schemes, and
-    automation rules: match by name
+  - Permission / security schemes, workflows, workflow schemes,
+    automation rules, priorities, and resolutions: match by name
 """
 
 from __future__ import annotations
@@ -75,6 +75,8 @@ def stamp(
         _stamp_spec(state, snapshot_to_use, desired, report, spec)
     _stamp_projects(state, snapshot_to_use, desired, report)
     _stamp_project_roles(state, snapshot_to_use, desired, report)
+    _stamp_priorities(state, snapshot_to_use, desired, report)
+    _stamp_resolutions(state, snapshot_to_use, desired, report)
     _stamp_permission_schemes(state, snapshot_to_use, desired, report)
     _stamp_notification_schemes(state, snapshot_to_use, desired, report)
     _stamp_security_schemes(state, snapshot_to_use, desired, report)
@@ -164,6 +166,61 @@ def _stamp_project_roles(state, snapshot, desired, report) -> None:
             continue
         state.project_roles[alias] = SimpleMapping(id=role_id)
         report.matched.append(("project_role", alias, role_id))
+
+
+def _stamp_named_catalog(
+    *,
+    kind: str,
+    desired_items: dict[str, Any],
+    live_items: Any,
+    state_table: dict[str, Any],
+    report: StampReport,
+) -> None:
+    """Adopt declared catalog names that already exist. Does not create."""
+    by_fold: dict[str, str] = {}
+    for item in (live_items or {}).values():
+        name = str(getattr(item, "name", "") or "")
+        item_id = str(getattr(item, "id", "") or "")
+        if name and item_id:
+            by_fold[name.casefold()] = item_id
+    for alias, want in desired_items.items():
+        item_id = by_fold.get(want.name.casefold())
+        if item_id is None:
+            report.unmatched.append((kind, alias))
+            continue
+        if alias in state_table:
+            existing = state_table[alias]
+            if existing.id != item_id:
+                report.skipped.append(
+                    (
+                        kind,
+                        alias,
+                        f"state already maps to {existing.id!r}, Jira has {item_id!r}",
+                    )
+                )
+            continue
+        state_table[alias] = SimpleMapping(id=item_id)
+        report.matched.append((kind, alias, item_id))
+
+
+def _stamp_priorities(state, snapshot, desired, report) -> None:
+    _stamp_named_catalog(
+        kind="priority",
+        desired_items=desired.priorities,
+        live_items=snapshot.priorities,
+        state_table=state.priorities,
+        report=report,
+    )
+
+
+def _stamp_resolutions(state, snapshot, desired, report) -> None:
+    _stamp_named_catalog(
+        kind="resolution",
+        desired_items=desired.resolutions,
+        live_items=snapshot.resolutions,
+        state_table=state.resolutions,
+        report=report,
+    )
 
 
 def _stamp_project_owned(

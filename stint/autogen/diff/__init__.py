@@ -49,6 +49,7 @@ from stint.autogen.diff.automation import (
     _rule_payload_comparable,
     _scope_apis,
 )
+from stint.autogen.diff.catalogs import _diff_priorities, _diff_resolutions
 from stint.autogen.diff.changes import (
     AddCustomFieldOption,
     AddNotification,
@@ -60,7 +61,9 @@ from stint.autogen.diff.changes import (
     AddSecurityLevelMember,
     AdoptAutomationRule,
     AdoptComponent,
+    AdoptPriority,
     AdoptProjectRole,
+    AdoptResolution,
     AdoptVersion,
     AdoptWorkflow,
     AdoptWorkflowScheme,
@@ -78,8 +81,10 @@ from stint.autogen.diff.changes import (
     CreateIssueTypeScreenScheme,
     CreateNotificationScheme,
     CreatePermissionScheme,
+    CreatePriority,
     CreateProject,
     CreateProjectRole,
+    CreateResolution,
     CreateScreen,
     CreateScreenScheme,
     CreateVersion,
@@ -138,8 +143,10 @@ from stint.autogen.diff.changes import (
     UpdateIssueTypeScreenScheme,
     UpdateNotificationScheme,
     UpdatePermissionScheme,
+    UpdatePriority,
     UpdateProject,
     UpdateProjectRole,
+    UpdateResolution,
     UpdateScreen,
     UpdateScreenScheme,
     UpdateSecurityLevel,
@@ -232,6 +239,8 @@ def diff(
     _diff_permission_schemes(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_notification_schemes(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_role_objects(r, desired, snapshot, state, allow_delete)
+    _diff_priorities(r, desired, snapshot, state, allow_delete)
+    _diff_resolutions(r, desired, snapshot, state, allow_delete)
     _diff_project_roles(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_components(r, desired, snapshot, state, allow_delete, member_params=member_params)
     _diff_versions(r, desired, snapshot, state, allow_delete)
@@ -252,7 +261,9 @@ __all__ = [
     "AddSecurityLevelMember",
     "AdoptAutomationRule",
     "AdoptComponent",
+    "AdoptPriority",
     "AdoptProjectRole",
+    "AdoptResolution",
     "AdoptVersion",
     "AdoptWorkflow",
     "AdoptWorkflowScheme",
@@ -270,8 +281,10 @@ __all__ = [
     "CreateIssueTypeScreenScheme",
     "CreateNotificationScheme",
     "CreatePermissionScheme",
+    "CreatePriority",
     "CreateProject",
     "CreateProjectRole",
+    "CreateResolution",
     "CreateScreen",
     "CreateScreenScheme",
     "CreateVersion",
@@ -330,8 +343,10 @@ __all__ = [
     "UpdateIssueTypeScreenScheme",
     "UpdateNotificationScheme",
     "UpdatePermissionScheme",
+    "UpdatePriority",
     "UpdateProject",
     "UpdateProjectRole",
+    "UpdateResolution",
     "UpdateScreen",
     "UpdateScreenScheme",
     "UpdateSecurityLevel",
@@ -354,8 +369,10 @@ __all__ = [
     "_diff_itss",
     "_diff_notification_schemes",
     "_diff_permission_schemes",
+    "_diff_priorities",
     "_diff_project_roles",
     "_diff_projects",
+    "_diff_resolutions",
     "_diff_resolve_refs",
     "_diff_role_objects",
     "_diff_screen_schemes",

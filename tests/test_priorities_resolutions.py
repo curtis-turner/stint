@@ -1,4 +1,4 @@
-"""Priority and resolution catalogs: reflect, declare, and check."""
+"""Priority and resolution catalogs: reflect, declare, check, and apply."""
 
 from __future__ import annotations
 
@@ -161,7 +161,7 @@ async def test_reflect_reads_priority_and_resolution_catalogs():
         return_value=httpx.Response(
             200,
             json=[
-                {"id": "1", "name": "High", "description": "Major"},
+                {"id": "1", "name": "High", "description": "Major", "statusColor": "#ff0000"},
                 {"id": "2", "name": ""},
                 "skip",
                 {"name": "NoId"},
@@ -178,6 +178,7 @@ async def test_reflect_reads_priority_and_resolution_catalogs():
         snap = await eng.reflect()
     assert snap.priorities["1"].name == "High"
     assert snap.priorities["1"].description == "Major"
+    assert snap.priorities["1"].status_color == "#ff0000"
     assert list(snap.priorities) == ["1"]
     assert snap.resolutions["10"].name == "Fixed"
 
@@ -400,3 +401,410 @@ def test_reregister_same_priority_instance_is_idempotent():
     high = Priority(name="High")
     registry.register_priority(high)
     assert registry.priorities["High"] is high
+
+
+def test_priority_rejects_invalid_status_color():
+    with pytest.raises(RegistryError, match="invalid status_color"):
+        Priority(name="High", status_color="red")
+
+
+def test_priority_accepts_short_and_long_status_color():
+    short = Priority(name="Low", status_color="#0f0")
+    long = Priority(name="High", status_color=" #FF0000 ")
+    assert short.status_color == "#0f0"
+    assert long.status_color == "#FF0000"
+    assert long.description == ""
+
+
+def test_resolution_strips_description():
+    item = Resolution(name="Fixed", description="  Done  ")
+    assert item.description == "Done"
+
+
+def test_diff_creates_missing_catalog_names_and_adopts_live_ones():
+    from stint.autogen.desired import build_desired_snapshot
+    from stint.autogen.diff import (
+        AdoptPriority,
+        AdoptResolution,
+        CreatePriority,
+        CreateResolution,
+        UpdatePriority,
+        UpdateResolution,
+        diff,
+    )
+
+    Priority(alias="urgent", name="Urgent", description="Now", status_color="#f00")
+    Priority(name="High")
+    Resolution(alias="wont_do", name="Won't Do", description="Skip")
+    Resolution(name="Fixed")
+    desired = build_desired_snapshot()
+    snap = _snapshot(
+        priorities={"1": PrioritySnapshot(id="1", name="High", description="Major", status_color="#ccc")},
+        resolutions={"10": ResolutionSnapshot(id="10", name="Fixed", description="Done")},
+    )
+    result = diff(desired=desired, snapshot=snap, state=_state())
+    creates_p = [c for c in result.changes if isinstance(c, CreatePriority)]
+    adopts_p = [c for c in result.changes if isinstance(c, AdoptPriority)]
+    creates_r = [c for c in result.changes if isinstance(c, CreateResolution)]
+    adopts_r = [c for c in result.changes if isinstance(c, AdoptResolution)]
+    assert [(c.alias, c.name, c.status_color) for c in creates_p] == [("urgent", "Urgent", "#f00")]
+    assert [(c.alias, c.priority_id) for c in adopts_p] == [("High", "1")]
+    assert [(c.alias, c.name) for c in creates_r] == [("wont_do", "Won't Do")]
+    assert [(c.alias, c.resolution_id) for c in adopts_r] == [("Fixed", "10")]
+    assert [c for c in result.changes if isinstance(c, (UpdatePriority, UpdateResolution))] == []
+
+
+def test_diff_updates_tracked_catalog_fields_and_warns_on_drop():
+    from stint.autogen.desired import build_desired_snapshot
+    from stint.autogen.diff import UpdatePriority, UpdateResolution, diff
+    from stint.state.file import SimpleMapping
+
+    Priority(alias="high", name="Highest", description="Top", status_color="#f00")
+    Resolution(alias="fixed", name="Fixed", description="Done")
+    desired = build_desired_snapshot()
+    state = _state()
+    state.priorities["high"] = SimpleMapping(id="1")
+    state.priorities["orphan"] = SimpleMapping(id="9")
+    state.priorities["gone"] = SimpleMapping(id="8")
+    state.resolutions["fixed"] = SimpleMapping(id="10")
+    state.resolutions["old"] = SimpleMapping(id="11")
+    state.resolutions["missing"] = SimpleMapping(id="12")
+    snap = _snapshot(
+        priorities={
+            "1": PrioritySnapshot(id="1", name="High", description="", status_color="#ccc"),
+            "9": PrioritySnapshot(id="9", name="Low"),
+        },
+        resolutions={
+            "10": ResolutionSnapshot(id="10", name="Done", description=""),
+            "11": ResolutionSnapshot(id="11", name="Later"),
+        },
+    )
+    result = diff(desired=desired, snapshot=snap, state=state, allow_delete=True)
+    updates_p = [c for c in result.changes if isinstance(c, UpdatePriority)]
+    updates_r = [c for c in result.changes if isinstance(c, UpdateResolution)]
+    assert [(c.alias, c.name, c.description, c.status_color) for c in updates_p] == [("high", "Highest", "Top", "#f00")]
+    assert [(c.alias, c.name, c.description) for c in updates_r] == [("fixed", "Fixed", "Done")]
+    assert any("priority 'orphan'" in warning and "stays in place" in warning for warning in result.warnings)
+    assert any("priority 'gone'" in warning and "not in Jira" in warning for warning in result.warnings)
+    assert any("resolution 'old'" in warning and "--allow-delete" in warning for warning in result.warnings)
+    assert any("resolution 'missing'" in warning and "not in Jira" in warning for warning in result.warnings)
+    assert not any("delete_priority" in str(c) or "delete_resolution" in str(c) for c in result.changes)
+
+
+def test_diff_adopt_then_updates_declared_fields():
+    from stint.autogen.desired import build_desired_snapshot
+    from stint.autogen.diff import AdoptPriority, AdoptResolution, UpdatePriority, UpdateResolution, diff
+
+    Priority(alias="high", name="High", description="Major", status_color="#f00")
+    Resolution(alias="fixed", name="Fixed", description="Done")
+    desired = build_desired_snapshot()
+    snap = _snapshot(
+        priorities={"1": PrioritySnapshot(id="1", name="high", description="", status_color="#ccc")},
+        resolutions={"10": ResolutionSnapshot(id="10", name="fixed", description="")},
+    )
+    result = diff(desired=desired, snapshot=snap, state=_state())
+    assert any(isinstance(c, AdoptPriority) and c.priority_id == "1" for c in result.changes)
+    assert any(isinstance(c, AdoptResolution) and c.resolution_id == "10" for c in result.changes)
+    assert any(isinstance(c, UpdatePriority) and c.name == "High" for c in result.changes)
+    assert any(isinstance(c, UpdateResolution) and c.name == "Fixed" for c in result.changes)
+
+
+def test_diff_warns_when_tracked_priority_vanished():
+    from stint.autogen.desired import build_desired_snapshot
+    from stint.autogen.diff import diff
+    from stint.state.file import SimpleMapping
+
+    Priority(alias="high", name="High")
+    Resolution(alias="fixed", name="Fixed")
+    desired = build_desired_snapshot()
+    state = _state()
+    state.priorities["high"] = SimpleMapping(id="1")
+    state.resolutions["fixed"] = SimpleMapping(id="10")
+    result = diff(desired=desired, snapshot=_snapshot(), state=state)
+    assert any("priority 'high'" in warning and "not in Jira" in warning for warning in result.warnings)
+    assert any("resolution 'fixed'" in warning and "not in Jira" in warning for warning in result.warnings)
+
+
+def test_diff_leaves_matching_tracked_catalogs_alone():
+    from stint.autogen.desired import build_desired_snapshot
+    from stint.autogen.diff import UpdatePriority, UpdateResolution, diff
+    from stint.state.file import SimpleMapping
+
+    Priority(alias="high", name="High")
+    Resolution(alias="fixed", name="Fixed")
+    desired = build_desired_snapshot()
+    state = _state()
+    state.priorities["high"] = SimpleMapping(id="1")
+    state.resolutions["fixed"] = SimpleMapping(id="10")
+    snap = _snapshot(
+        priorities={
+            "1": PrioritySnapshot(id="1", name="High"),
+            "2": PrioritySnapshot(id="2", name=""),
+        },
+        resolutions={
+            "10": ResolutionSnapshot(id="10", name="Fixed"),
+            "11": ResolutionSnapshot(id="11", name=""),
+        },
+    )
+    result = diff(desired=desired, snapshot=snap, state=state)
+    assert [c for c in result.changes if isinstance(c, (UpdatePriority, UpdateResolution))] == []
+
+
+def test_diff_drop_without_allow_delete_still_keeps_live_entry():
+    from stint.autogen.desired import build_desired_snapshot
+    from stint.autogen.diff import diff
+    from stint.state.file import SimpleMapping
+
+    desired = build_desired_snapshot()
+    state = _state()
+    state.priorities["high"] = SimpleMapping(id="1")
+    snap = _snapshot(priorities={"1": PrioritySnapshot(id="1", name="High")})
+    result = diff(desired=desired, snapshot=snap, state=state)
+    assert any("priority 'high'" in warning and "stays in place" in warning for warning in result.warnings)
+    assert not any("priority 'high'" in warning and "--allow-delete" in warning for warning in result.warnings)
+
+
+def test_stamp_matches_catalog_names_and_reports_conflicts():
+    from stint.autogen.stamp import stamp
+    from stint.state.file import SimpleMapping
+
+    Priority(name="High")
+    Priority(alias="urgent", name="Urgent")
+    Resolution(name="Fixed")
+    Resolution(alias="later", name="Later")
+    state = _state()
+    state.priorities["High"] = SimpleMapping(id="old")
+    snap = _snapshot(
+        priorities={
+            "1": PrioritySnapshot(id="1", name="High"),
+            "2": PrioritySnapshot(id="2", name=""),
+        },
+        resolutions={"10": ResolutionSnapshot(id="10", name="fixed")},
+    )
+    report = stamp(state, snap)
+    assert state.priorities["High"].id == "old"
+    assert ("priority", "High", "state already maps to 'old', Jira has '1'") in report.skipped
+    assert ("priority", "urgent") in report.unmatched
+    assert state.resolutions["Fixed"].id == "10"
+    assert ("resolution", "later") in report.unmatched
+    report_again = stamp(state, snap)
+    assert ("resolution", "Fixed", "10") not in report_again.matched
+
+
+def test_state_round_trips_catalog_mappings():
+    from stint.state.file import SimpleMapping
+
+    state = StateFile(env="dev", jira_url=BASE)
+    state.priorities["high"] = SimpleMapping(id="1")
+    state.resolutions["fixed"] = SimpleMapping(id="10")
+    loaded = StateFile.from_yaml(state.to_yaml())
+    assert loaded.priorities["high"].id == "1"
+    assert loaded.resolutions["fixed"].id == "10"
+
+
+def test_scoped_desired_includes_catalogs_declared_in_the_project_module():
+    from stint.autogen.desired import build_desired_snapshot
+
+    Priority(name="High")
+    Resolution(name="Fixed")
+    desired = build_desired_snapshot(project_module=CatalogPlatform.__module__)
+    assert "High" in desired.priorities
+    assert "Fixed" in desired.resolutions
+    other = build_desired_snapshot(project_module="other.schema")
+    assert other.priorities == {}
+    assert other.resolutions == {}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_dialect_creates_updates_and_reads_catalogs():
+    from stint.dialects.jira.cloud.catalogs import _named_catalog_payload
+    from stint.exceptions import ReflectionError
+    from tests.test_dialect import _cloud_engine as dialect_engine
+
+    created_p = respx.post(f"{CLOUD_ROOT}/priority").mock(return_value=httpx.Response(201, json={"id": "7"}))
+    created_r = respx.post(f"{CLOUD_ROOT}/resolution").mock(return_value=httpx.Response(201, json={"id": "8"}))
+    updated_p = respx.put(f"{CLOUD_ROOT}/priority/7").mock(return_value=httpx.Response(204))
+    updated_r = respx.put(f"{CLOUD_ROOT}/resolution/8").mock(return_value=httpx.Response(204))
+    respx.get(f"{CLOUD_ROOT}/priority/7").mock(
+        return_value=httpx.Response(
+            200, json={"id": "7", "name": "Urgent", "description": "Now", "statusColor": "#f00"}
+        )
+    )
+    respx.get(f"{CLOUD_ROOT}/resolution/8").mock(
+        return_value=httpx.Response(200, json={"id": "8", "name": "Fixed", "description": "Done"})
+    )
+    respx.get(f"{CLOUD_ROOT}/priority").mock(return_value=httpx.Response(200, json=[{"id": "7", "name": "Urgent"}]))
+    respx.get(f"{CLOUD_ROOT}/resolution").mock(return_value=httpx.Response(200, json=[{"id": "8", "name": "Fixed"}]))
+    async with dialect_engine() as eng:
+        dialect = eng.dialect
+        assert await dialect.create_priority(name="Urgent", description="Now", status_color="#f00") == "7"
+        assert await dialect.create_priority(name="Bare") == "7"
+        assert await dialect.create_resolution(name="Fixed", description="Done") == "8"
+        assert await dialect.create_resolution(name="Bare") == "8"
+        await dialect.update_priority("7", name="Urgent", description="Now", status_color="#f00")
+        await dialect.update_priority("7")
+        await dialect.update_resolution("8", name="Fixed", description="Done")
+        assert await dialect.get_priority("7") == ("Urgent", "Now", "#f00")
+        assert await dialect.get_resolution("8") == ("Fixed", "Done")
+        assert await dialect.find_named_id("priority", "Urgent") == "7"
+        assert await dialect.find_named_id("resolution", "Fixed") == "8"
+    respx.get(f"{CLOUD_ROOT}/priority").mock(return_value=httpx.Response(200, json={"no": "list"}))
+    respx.get(f"{CLOUD_ROOT}/resolution").mock(
+        return_value=httpx.Response(200, json=["skip", {"id": "8", "name": "Fixed"}])
+    )
+    async with dialect_engine() as eng:
+        assert await eng.dialect.find_named_id("priority", "Urgent") is None
+        assert await eng.dialect.find_named_id("resolution", "Fixed") == "8"
+    assert created_p.calls[0].request.read()
+    first_priority = created_p.calls[0].request.content
+    assert b"#f00" in first_priority
+    assert b"#808080" in created_p.calls[1].request.content
+    assert b"description" not in created_p.calls[1].request.content
+    assert b"description" not in created_r.calls[1].request.content
+    assert updated_p.call_count == 1
+    assert updated_r.called
+    with pytest.raises(ReflectionError, match="returned"):
+        _named_catalog_payload(["nope"], path="/priority/7")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_dialect_get_priority_rejects_non_object():
+    from stint.exceptions import ReflectionError
+    from tests.test_dialect import _cloud_engine as dialect_engine
+
+    respx.get(f"{CLOUD_ROOT}/priority/7").mock(return_value=httpx.Response(200, json=["nope"]))
+    async with dialect_engine() as eng:
+        with pytest.raises(ReflectionError, match="returned"):
+            await eng.dialect.get_priority("7")
+
+
+def _mark(state: StateFile, kind: str, alias: str, name: str) -> None:
+    from stint.state.file import PendingCreate
+
+    state.pending_creates[f"{kind}:{alias}"] = PendingCreate(kind=kind, alias=alias, name=name)
+
+
+async def _run_op(engine: Engine, state: StateFile, body):
+    from stint.migrations.context import MigrationContext, reset_context, set_context
+
+    ctx = MigrationContext(engine=engine, state=state, direction="upgrade")
+    token = set_context(ctx)
+    try:
+        return await body()
+    finally:
+        reset_context(token)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_catalog_ops_create_adopt_update_and_resume():
+    from stint import op
+    from stint.exceptions import ConfigurationError
+    from stint.state.file import SimpleMapping
+    from tests.test_dialect import _cloud_engine as dialect_engine
+
+    respx.post(f"{CLOUD_ROOT}/priority").mock(return_value=httpx.Response(201, json={"id": "7"}))
+    respx.post(f"{CLOUD_ROOT}/resolution").mock(return_value=httpx.Response(201, json={"id": "8"}))
+    put_p = respx.put(f"{CLOUD_ROOT}/priority/7").mock(return_value=httpx.Response(204))
+    put_r = respx.put(f"{CLOUD_ROOT}/resolution/8").mock(return_value=httpx.Response(204))
+    respx.get(f"{CLOUD_ROOT}/resolution/8").mock(
+        return_value=httpx.Response(200, json={"id": "8", "name": "Fixed", "description": ""})
+    )
+    respx.get(f"{CLOUD_ROOT}/priority").mock(return_value=httpx.Response(200, json=[{"id": "1", "name": "High"}]))
+    respx.get(f"{CLOUD_ROOT}/resolution").mock(return_value=httpx.Response(200, json=[{"id": "10", "name": "Fixed"}]))
+    state = StateFile(env="dev", jira_url=BASE)
+    engine = dialect_engine()
+    try:
+        created = await _run_op(
+            engine,
+            state,
+            lambda: op.create_priority(alias="urgent", name="Urgent", description="Now", status_color="#f00"),
+        )
+        assert created == "7"
+        again = await _run_op(engine, state, lambda: op.create_priority(alias="urgent", name="Urgent"))
+        assert again == "7"
+        await _run_op(engine, state, lambda: op.update_priority(alias="urgent", description="Soon"))
+        await _run_op(engine, state, lambda: op.update_priority(alias="urgent"))
+        adopted = await _run_op(engine, state, lambda: op.adopt_priority(alias="high", name="High", priority_id="1"))
+        assert adopted == "1"
+        same = await _run_op(engine, state, lambda: op.adopt_priority(alias="high", name="High", priority_id="1"))
+        assert same == "1"
+        with pytest.raises(ConfigurationError, match="already mapped"):
+            await _run_op(engine, state, lambda: op.adopt_priority(alias="high", name="High", priority_id="2"))
+
+        created_r = await _run_op(
+            engine, state, lambda: op.create_resolution(alias="later", name="Later", description="Wait")
+        )
+        assert created_r == "8"
+        again_r = await _run_op(engine, state, lambda: op.create_resolution(alias="later", name="Later"))
+        assert again_r == "8"
+        state.resolutions["fixed"] = SimpleMapping(id="8")
+        await _run_op(engine, state, lambda: op.update_resolution(alias="fixed", description="Done"))
+        await _run_op(engine, state, lambda: op.update_resolution(alias="fixed", name="Fixed"))
+        await _run_op(engine, state, lambda: op.update_resolution(alias="fixed"))
+        adopted_r = await _run_op(
+            engine, state, lambda: op.adopt_resolution(alias="fixed_live", name="Fixed", resolution_id="10")
+        )
+        assert adopted_r == "10"
+        same_r = await _run_op(
+            engine, state, lambda: op.adopt_resolution(alias="fixed_live", name="Fixed", resolution_id="10")
+        )
+        assert same_r == "10"
+        with pytest.raises(ConfigurationError, match="already mapped"):
+            await _run_op(
+                engine, state, lambda: op.adopt_resolution(alias="fixed_live", name="Fixed", resolution_id="11")
+            )
+
+        resume = StateFile(env="dev", jira_url=BASE)
+        _mark(resume, "priority", "high", "High")
+        resumed = await _run_op(engine, resume, lambda: op.create_priority(alias="high", name="High"))
+        assert resumed == "1"
+        resume_r = StateFile(env="dev", jira_url=BASE)
+        _mark(resume_r, "resolution", "fixed", "Fixed")
+        resumed_r = await _run_op(engine, resume_r, lambda: op.create_resolution(alias="fixed", name="Fixed"))
+        assert resumed_r == "10"
+    finally:
+        await engine.close()
+    assert put_p.called
+    assert put_r.called
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_create_priority_requires_alias():
+    from stint import op
+    from stint.exceptions import ConfigurationError
+    from tests.test_dialect import _cloud_engine as dialect_engine
+
+    engine = dialect_engine()
+    try:
+        with pytest.raises(ConfigurationError, match="non-empty alias"):
+            await _run_op(engine, StateFile(env="dev", jira_url=BASE), lambda: op.create_priority(alias="", name="X"))
+        with pytest.raises(ConfigurationError, match="non-empty alias"):
+            await _run_op(engine, StateFile(env="dev", jira_url=BASE), lambda: op.create_resolution(alias="", name="X"))
+        with pytest.raises(ConfigurationError, match="non-empty alias"):
+            await _run_op(
+                engine,
+                StateFile(env="dev", jira_url=BASE),
+                lambda: op.adopt_priority(alias="", name="X", priority_id="1"),
+            )
+        with pytest.raises(ConfigurationError, match="non-empty alias"):
+            await _run_op(
+                engine,
+                StateFile(env="dev", jira_url=BASE),
+                lambda: op.adopt_resolution(alias="", name="X", resolution_id="1"),
+            )
+        with pytest.raises(ConfigurationError, match="not present in state"):
+            await _run_op(
+                engine, StateFile(env="dev", jira_url=BASE), lambda: op.update_priority(alias="missing", name="X")
+            )
+        with pytest.raises(ConfigurationError, match="not present in state"):
+            await _run_op(
+                engine,
+                StateFile(env="dev", jira_url=BASE),
+                lambda: op.update_resolution(alias="missing", name="X"),
+            )
+    finally:
+        await engine.close()
