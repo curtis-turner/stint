@@ -11,7 +11,7 @@ Declarative <strong>schema-as-code</strong> and <strong>ORM</strong> for work-ma
 
 `stint` is two tools in one, in the pattern of SQLAlchemy and Alembic:
 
-1. **Schema-as-code** — declare your Jira Cloud admin objects (custom fields, screens, screen schemes, field configurations, issue types, projects, security schemes) as Python classes in version control, then apply them through **versioned migrations**.
+1. **Schema-as-code** — declare your Jira Cloud admin objects (custom fields and field contexts, screens, screen schemes, field configurations, issue types, projects, components, versions, priorities, resolutions, roles, security schemes, permission schemes, notification schemes, workflows, workflow schemes, and automation rules) as Python classes in version control, then apply them through **versioned migrations**.
 2. **ORM** — use the *same* model classes to insert, read, update, and delete issues, with queries translated to JQL under the hood.
 
 The primary target is **Jira Cloud company-managed** projects. An experimental `jira_cloud_tmp` dialect supports team-managed projects via a terraform-style apply. See [Team-managed projects](guides/team-managed.md) for the risk record. Jira Data Center is out of scope.
@@ -101,8 +101,10 @@ Requires Python 3.11+.
 
     ---
 
-    Declare custom fields, screens, schemes, issue types, projects and
-    security schemes as Python. Register, validate, and version everything.
+    Declare custom fields, field contexts, screens, schemes, issue types,
+    projects, components, versions, priorities, resolutions, roles,
+    security schemes, permission schemes, notification schemes, workflows,
+    and automation rules as Python. Register, validate, and version everything.
 
     [:octicons-arrow-right-24: Schema guide](guides/schema.md)
 
