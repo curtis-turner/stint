@@ -8,6 +8,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `AutomationRule` accepts typed builders for the common Automation shapes: `FieldChanged`, `InitiatorNotIn`, `EditIssue` / `SetField` with `Smart` or `Id` values, `Comment`, and `IfBlock`. Builders validate at declaration and render the pinned wire shapes. The JSON payload path stays the escape hatch for the rest of the catalog.
 - Team-managed work types write declared field order and, when a `FieldConfiguration` is bound, required flags. The internal layout PUT persists both. Order follows `IssueType` attribute order. `hidden` stays company-managed. Fields Jira marks `canModifyRequired: false` keep the live required flag. Omitting the field configuration leaves live required flags unmanaged.
 - Notification schemes are declared with `NotificationScheme` and bound with `Project.__notification_scheme__`. Reflect reads `/rest/api/3/notificationscheme` with events and recipients. Declared recipients are added when missing; undeclared managed recipients are removed only with `--allow-delete`. Custom events and unmanaged recipient types stay in place.
 - `IssueType.__avatar__` declares a Jira avatar id. Company-managed create PUTs the id after POST, because Cloud ignores `avatarId` on create. Team-managed create and layout writes send the declared id. Omitting `__avatar__` leaves the live avatar unmanaged.

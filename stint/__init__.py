@@ -68,6 +68,16 @@ from stint.query import AsyncSession, CommitResult, Session, adf, and_, not_, or
 from stint.registry import registry
 from stint.schema import FieldConfiguration, IssueType, Project, Screen, ScreenScheme, ScreenTab
 from stint.schema.automation import AutomationRule, AutomationRuleScheme, ControlFieldGuard
+from stint.schema.automation_builders import (
+    Comment,
+    EditIssue,
+    FieldChanged,
+    Id,
+    IfBlock,
+    InitiatorNotIn,
+    SetField,
+    Smart,
+)
 from stint.schema.components import Component, ComponentReplacement, Version, VersionReplacement
 from stint.schema.issuetype import TimeTracking
 from stint.schema.notifications import (
@@ -115,6 +125,7 @@ __all__ = [
     "BasicAuth",
     "CascadingSelectField",
     "CheckboxesField",
+    "Comment",
     "CommitResult",
     "Component",
     "ComponentLead",
@@ -131,11 +142,16 @@ __all__ = [
     "CustomFieldSnapshot",
     "DateField",
     "DateTimeField",
+    "EditIssue",
     "Engine",
+    "FieldChanged",
     "FieldConfiguration",
     "FieldContext",
     "Group",
     "GroupField",
+    "Id",
+    "IfBlock",
+    "InitiatorNotIn",
     "IssueType",
     "LabelsField",
     "Migration",
@@ -177,6 +193,8 @@ __all__ = [
     "SelectField",
     "ServerInfoSnapshot",
     "Session",
+    "SetField",
+    "Smart",
     "Snapshot",
     "StateFile",
     "StateFileCorruptError",

@@ -441,6 +441,15 @@ async def test_company_managed_project_end_to_end(
                 assert "jira.issue.outgoing.email" in types
                 assert "jira.issue.outgoing.webhook" in types
                 assert str(rule.get("state", "")).upper() == "DISABLED"
+            typed_mapping = guard_state.automation_rules.get("it_typed")
+            if typed_mapping is None:
+                note_limit("company-managed typed automation rule was not recorded")
+            else:
+                typed_rule = await engine.dialect.get_rule(typed_mapping.id)
+                assert typed_rule.get("trigger", {}).get("type") == "jira.issue.field.changed"
+                typed_types = [component.get("type") for component in typed_rule.get("components", [])]
+                assert "jira.issue.comment" in typed_types
+                assert str(typed_rule.get("state", "")).upper() == "DISABLED"
         if features.roles:
             names = await live_role_names(engine)
             assert ids.role_name in names
@@ -679,6 +688,21 @@ async def test_team_managed_project_end_to_end(
             assert "jira.issue.outgoing.email" in types
             assert "jira.issue.outgoing.webhook" in types
             assert str(rule.get("state", "")).upper() == "DISABLED"
+        tmp_typed = tmp_state.automation_rules.get("it_tmp_typed")
+        if tmp_typed is None:
+            note_limit("team-managed typed automation rule was not recorded")
+        else:
+            tmp_engine = create_tmp_engine(
+                jira_credentials.tmp_engine_url,
+                auth=APITokenAuth(email=jira_credentials.email, token=jira_credentials.token),
+            )
+            install_live_429_retry(tmp_engine)
+            async with tmp_engine:
+                typed_rule = await tmp_engine.dialect.get_rule(tmp_typed.id)
+            assert typed_rule.get("trigger", {}).get("type") == "jira.issue.field.changed"
+            typed_types = [component.get("type") for component in typed_rule.get("components", [])]
+            assert "jira.issue.comment" in typed_types
+            assert str(typed_rule.get("state", "")).upper() == "DISABLED"
         run_stint(
             [
                 "stamp",
