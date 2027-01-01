@@ -34,6 +34,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Live-suite cleanup deletes every throwaway object that shares a name. Name lookup still refuses to guess when two Jira objects collide; cleanup now lists those copies and removes each one, and a listing error fails cleanup instead of leaving the leftovers in place.
 - Custom field delete waits for Cloud's async task. `DELETE /rest/api/3/field/{id}` answers 303 with a task bean; treating that 303 as finished left the field visible to a later lookup, including the live suite's check that a downgraded throwaway field is gone.
 - Company-managed reflect skips a project that returns 404 on `/project/{key}/component` or `/project/{key}/version` after the project listing, and warns. Unscoped `stint reflect` and scoped `reflect(state=...)` both keep going, matching project-role reflection.
+- Field-scheme reflect skips a scheme that returns 404 on `/config/fieldschemes/{id}/fields` after the scheme listing, and warns. Unscoped `stint reflect` and scoped `reflect(state=...)` both keep going, matching the project component/version skip.
 
 ## [0.41.2] - 2026-12-29
 

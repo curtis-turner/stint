@@ -7,6 +7,7 @@ the classic fallback for tenants that have not been migrated.
 """
 
 import json
+import warnings
 from typing import Any
 
 import httpx
@@ -14,6 +15,8 @@ import pytest
 import respx
 
 from stint import APITokenAuth, ConfigurationError, create_engine
+from stint.dialects.jira.cloud.fields_v2 import _warn_skipped_404_field_scheme_walks
+from stint.exceptions import TransportError
 
 BASE = "https://acme.atlassian.net"
 ROOT = f"{BASE}/rest/api/3"
@@ -745,3 +748,159 @@ async def test_get_field_scheme_fields_hides_unknown_field_rows():
     async with _engine() as eng:
         rows = [row async for row in eng.dialect.get_field_scheme_fields("1103")]
     assert [row["fieldId"] for row in rows] == ["summary"]
+
+
+def test_warn_skipped_404_field_scheme_walks_is_silent_when_empty():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _warn_skipped_404_field_scheme_walks("field scheme field listing(s)", [])
+
+
+def test_warn_skipped_404_field_scheme_walks_summarizes_overflow():
+    skipped = ["1 (A)", "2 (B)", "3 (C)", "4 (D)"]
+    with pytest.warns(UserWarning, match=r"4 field scheme field listing\(s\).*\(\+1 more\)"):
+        _warn_skipped_404_field_scheme_walks("field scheme field listing(s)", skipped)
+
+
+def _stub_surviving_field_scheme(*, stub_search: bool = True) -> None:
+    respx.get(f"{ROOT}/field").mock(return_value=httpx.Response(200, json=[{"id": "summary"}]))
+    if stub_search:
+        respx.get(f"{ROOT}/field/search").mock(return_value=httpx.Response(200, json=_paginated([])))
+    respx.get(f"{SCHEMES}/10000/fields").mock(
+        return_value=httpx.Response(
+            200,
+            json=_paginated([{"fieldId": "summary", "parameters": {"isRequired": True}}]),
+        )
+    )
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_field_scheme_walk_skips_scheme_that_404s():
+    _stub_probe(
+        respx.mock,
+        httpx.Response(
+            200,
+            json=_paginated(
+                [
+                    {"id": 10000, "name": "Platform", "description": ""},
+                    {"id": 10001, "name": "Gone", "description": ""},
+                ]
+            ),
+        ),
+    )
+    _stub_surviving_field_scheme()
+    respx.get(f"{SCHEMES}/10001/fields").mock(
+        return_value=httpx.Response(404, json={"errorMessages": ["The field scheme was not found."]})
+    )
+    async with _engine() as eng:
+        eng.dialect._use_field_schemes()
+        with pytest.warns(UserWarning, match=r"field scheme field listing"):
+            configurations = await eng.dialect._reflect_field_schemes_as_configurations()
+    assert configurations["10000"].name == "Platform"
+    assert configurations["10000"].items["summary"].required is True
+    assert "10001" not in configurations
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_field_scheme_walk_skips_unnamed_scheme_that_404s():
+    _stub_probe(
+        respx.mock,
+        httpx.Response(200, json=_paginated([{"id": 10001}])),
+    )
+    respx.get(f"{ROOT}/field").mock(return_value=httpx.Response(200, json=[]))
+    respx.get(f"{ROOT}/field/search").mock(return_value=httpx.Response(200, json=_paginated([])))
+    respx.get(f"{SCHEMES}/10001/fields").mock(return_value=httpx.Response(404, json={}))
+    async with _engine() as eng:
+        eng.dialect._use_field_schemes()
+        with pytest.warns(UserWarning, match=r"1 field scheme field listing\(s\).*10001"):
+            configurations = await eng.dialect._reflect_field_schemes_as_configurations()
+    assert configurations == {}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_field_scheme_walk_reraises_non_404_errors():
+    _stub_probe(
+        respx.mock,
+        httpx.Response(
+            200,
+            json=_paginated(
+                [
+                    {"id": 10000, "name": "Platform", "description": ""},
+                    {"id": 10001, "name": "Gone", "description": ""},
+                ]
+            ),
+        ),
+    )
+    _stub_surviving_field_scheme()
+    respx.get(f"{SCHEMES}/10001/fields").mock(return_value=httpx.Response(500, json={"error": "boom"}))
+    async with _engine() as eng:
+        eng.dialect._use_field_schemes()
+        with pytest.raises(TransportError):
+            await eng.dialect._reflect_field_schemes_as_configurations()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_v2_engine_reflect_skips_field_scheme_that_404s():
+    respx.get(f"{ROOT}/serverInfo").mock(
+        return_value=httpx.Response(
+            200,
+            json={"baseUrl": BASE, "version": "1001.0.0", "deploymentType": "Cloud"},
+        )
+    )
+    respx.get(f"{ROOT}/field/search").mock(return_value=httpx.Response(200, json=_paginated([])))
+    respx.get(f"{ROOT}/issuetype").mock(return_value=httpx.Response(200, json=[]))
+    respx.get(f"{ROOT}/project/search").mock(return_value=httpx.Response(200, json=_paginated([])))
+    for path in (
+        "/issuetypescheme/project",
+        "/issuetypescreenscheme/project",
+        "/screens",
+        "/screenscheme",
+        "/issuetypescheme",
+        "/issuetypescheme/mapping",
+        "/issuetypescreenscheme",
+        "/issuetypescreenscheme/mapping",
+        "/issuesecurityschemes/project",
+    ):
+        respx.get(f"{ROOT}{path}").mock(return_value=httpx.Response(200, json=_paginated([])))
+    respx.get(f"{ROOT}/issuesecurityschemes").mock(
+        return_value=httpx.Response(status_code=200, json=_paginated_security_schemes([]))
+    )
+    _stub_probe(
+        respx.mock,
+        httpx.Response(
+            200,
+            json=_paginated(
+                [
+                    {"id": 10000, "name": "Platform Field Scheme", "description": ""},
+                    {"id": 10001, "name": "Gone Field Scheme", "description": ""},
+                ]
+            ),
+        ),
+    )
+    from tests._stubs import stub_project_roles_and_permission_schemes, stub_workflows
+
+    stub_project_roles_and_permission_schemes(respx.mock, ROOT)
+    stub_workflows(respx.mock, ROOT)
+    respx.get(f"{SCHEMES}/projects").mock(return_value=httpx.Response(200, json=_paginated([])))
+    _stub_surviving_field_scheme(stub_search=False)
+    respx.get(f"{SCHEMES}/10001/fields").mock(
+        return_value=httpx.Response(404, json={"errorMessages": ["The field scheme was not found."]})
+    )
+
+    from stint.state.file import StateFile
+
+    async with _engine() as eng:
+        with pytest.warns(UserWarning, match=r"field scheme field listing"):
+            snap = await eng.reflect()
+        with pytest.warns(UserWarning, match=r"field scheme field listing"):
+            scoped = await eng.reflect(state=StateFile(env="dev", jira_url=BASE))
+
+    assert snap.field_configurations["10000"].name == "Platform Field Scheme"
+    assert "10001" not in snap.field_configurations
+    assert snap.field_configuration_schemes["10000"].name == "Platform Field Scheme"
+    assert scoped.field_configurations["10000"].name == "Platform Field Scheme"
+    assert "10001" not in scoped.field_configurations

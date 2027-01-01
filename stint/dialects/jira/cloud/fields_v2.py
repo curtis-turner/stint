@@ -53,6 +53,18 @@ _FIELD_DELETE_IN_PROGRESS = frozenset({"ENQUEUED", "RUNNING", "CANCEL_REQUESTED"
 _FIELD_DELETE_FAILED = frozenset({"FAILED", "CANCELLED", "KILLED", "ERROR", "DEAD"})
 
 
+def _warn_skipped_404_field_scheme_walks(kind: str, skipped: list[str]) -> None:
+    """One summary when a field-scheme field listing 404s during reflect."""
+    if not skipped:
+        return
+    shown = ", ".join(skipped[:3])
+    more = "" if len(skipped) <= 3 else f" (+{len(skipped) - 3} more)"
+    warnings.warn(
+        f"reflection skipped {len(skipped)} {kind} that returned 404: {shown}{more}",
+        stacklevel=2,
+    )
+
+
 class FieldsV2Mixin(CloudDialectBase):
     """Mixin: Custom fields, field configurations, and Field Schemes."""
 
@@ -375,7 +387,13 @@ class FieldsV2Mixin(CloudDialectBase):
         headers: list[Any] = []
         async for entry in self._iter_field_scheme_payloads():
             headers.append(common.parse_field_configuration_header(entry))
-        items_list = await asyncio.gather(*(self._reflect_field_configuration_items(header.id) for header in headers))
+        # return_exceptions keeps one vanished field scheme from failing the
+        # whole reflect; any other error still raises. A 404 on the field
+        # listing means the scheme disappeared after the scheme listing.
+        items_list = await asyncio.gather(
+            *(self._reflect_field_configuration_items(header.id) for header in headers),
+            return_exceptions=True,
+        )
         # A field scheme hides by omission. The classic model this snapshot
         # feeds treats every field as present unless flagged hidden, so the
         # fields the scheme did not associate are recorded as hidden. Without
@@ -384,7 +402,13 @@ class FieldsV2Mixin(CloudDialectBase):
         # failed; inventing a complement from nothing would hide every field.
         all_ids = await self._all_field_ids()
         result: dict[str, FieldConfigurationSnapshot] = {}
+        skipped_schemes: list[str] = []
         for header, items in zip(headers, items_list, strict=True):
+            if isinstance(items, BaseException):
+                if isinstance(items, NotFoundError):
+                    skipped_schemes.append(f"{header.id} ({header.name})" if header.name else header.id)
+                    continue
+                raise items
             if all_ids:
                 items = _unassociated_fields_as_hidden(items, all_ids)
             result[header.id] = FieldConfigurationSnapshot(
@@ -393,6 +417,7 @@ class FieldsV2Mixin(CloudDialectBase):
                 description=header.description,
                 items=items,
             )
+        _warn_skipped_404_field_scheme_walks("field scheme field listing(s)", skipped_schemes)
         return result
 
     async def _reflect_field_configuration_items(self, fc_id: str) -> dict[str, FieldConfigurationItemSnapshot]:
