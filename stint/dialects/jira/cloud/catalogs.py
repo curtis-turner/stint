@@ -65,12 +65,30 @@ class CatalogsMixin(CloudDialectBase):
         raw = await self.client.get_json(path)
         return _parse_named_catalog(raw, path=path, snapshot_cls=ResolutionSnapshot)
 
+    async def _system_priority_avatar_id(self) -> int:
+        """First system priority avatar. Cloud create requires ``avatarId`` or ``iconUrl``."""
+        path = f"{self.api_root}/avatar/priority/system"
+        raw = await self.client.get_json(path)
+        if not isinstance(raw, dict):
+            raise ReflectionError(f"{path} returned {type(raw).__name__}")
+        system = raw.get("system")
+        if not isinstance(system, list):
+            raise ReflectionError(f"{path} returned no system avatar list")
+        for entry in system:
+            if not isinstance(entry, dict):
+                continue
+            avatar_id = str(entry.get("id") or "")
+            if avatar_id.isdigit():
+                return int(avatar_id)
+        raise ReflectionError(f"{path} returned no system priority avatar")
+
     async def create_priority(self, *, name: str, description: str = "", status_color: str = "") -> str:
-        """``POST /rest/api/3/priority``. Cloud requires ``statusColor``."""
+        """``POST /rest/api/3/priority``. Cloud requires ``statusColor`` and an avatar."""
         path = f"{self.api_root}/priority"
-        body = {
+        body: dict[str, str | int] = {
             "name": name,
             "statusColor": status_color or DEFAULT_PRIORITY_STATUS_COLOR,
+            "avatarId": await self._system_priority_avatar_id(),
         }
         if description:
             body["description"] = description

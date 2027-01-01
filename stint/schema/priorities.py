@@ -53,8 +53,9 @@ class Priority:
     this exact name. An empty ``description`` or ``status_color`` means
     do not manage that field, so adopting a seeded priority does not
     rewrite Jira's text or color. Create sends ``status_color`` or
-    ``#808080`` because Cloud requires a color. Dropping the declaration
-    leaves the live priority in place.
+    ``#808080`` because Cloud requires a color, and a system priority
+    ``avatarId`` because Cloud requires an avatar. Dropping the
+    declaration leaves the live priority in place.
     """
 
     name: str

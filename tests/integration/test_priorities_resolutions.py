@@ -1,10 +1,11 @@
 """Live coverage for priority and resolution catalogs.
 
 GET /priority and GET /resolution need permission to access Jira. Create
-and update need Administer Jira. When this Free-plan tenant refuses a
-write, the suite records a LIVE LIMIT and continues. Throwaway catalog
-entries are deleted with the REST API after the test; product ops do not
-delete catalog entries. Priority schemes are Premium and out of scope.
+and update need Administer Jira. When this tenant refuses a write with
+403, the suite records a LIVE LIMIT and continues. A 400 is a payload
+or validation failure and fails the test. Throwaway catalog entries are
+deleted with the REST API after the test; product ops do not delete
+catalog entries. Priority schemes are Premium and out of scope.
 Automation rules are not used.
 """
 
@@ -75,7 +76,7 @@ async def test_priority_and_resolution_create_and_update(engine: Engine) -> None
                 name=resolution_name,
                 description="Throwaway resolution",
             )
-        except (PermissionError, StintError) as exc:
+        except PermissionError as exc:
             note_limit(f"priority/resolution create refused: {exc}")
             return
 
@@ -89,7 +90,7 @@ async def test_priority_and_resolution_create_and_update(engine: Engine) -> None
                 alias=f"it_res_{ids.marker}",
                 description="Updated throwaway resolution",
             )
-        except (PermissionError, StintError) as exc:
+        except PermissionError as exc:
             note_limit(f"priority/resolution update refused: {exc}")
             return
 

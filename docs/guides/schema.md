@@ -401,7 +401,8 @@ Reflect reads `GET /rest/api/3/priority` and `GET /rest/api/3/resolution`.
 Check matches declared names exactly against that catalog. An empty
 `description` or `status_color` leaves the live value unmanaged, so
 adopting a seeded name does not rewrite Jira's text or color. Create
-sends `status_color` or `#808080` because Cloud requires a color.
+sends `status_color` or `#808080` because Cloud requires a color, and a
+system priority `avatarId` because Cloud requires an avatar.
 Keep a stable `alias` when renaming. Dropping a declaration leaves the
 live catalog entry in place; `--allow-delete` does not remove it.
 Priority schemes are a Jira Premium surface and are out of scope; check

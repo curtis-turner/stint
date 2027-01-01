@@ -622,6 +622,9 @@ async def test_dialect_creates_updates_and_reads_catalogs():
     from stint.exceptions import ReflectionError
     from tests.test_dialect import _cloud_engine as dialect_engine
 
+    respx.get(f"{CLOUD_ROOT}/avatar/priority/system").mock(
+        return_value=httpx.Response(200, json={"system": [{"id": "10200", "isSystemAvatar": True}]})
+    )
     created_p = respx.post(f"{CLOUD_ROOT}/priority").mock(return_value=httpx.Response(201, json={"id": "7"}))
     created_r = respx.post(f"{CLOUD_ROOT}/resolution").mock(return_value=httpx.Response(201, json={"id": "8"}))
     updated_p = respx.put(f"{CLOUD_ROOT}/priority/7").mock(return_value=httpx.Response(204))
@@ -659,13 +662,39 @@ async def test_dialect_creates_updates_and_reads_catalogs():
     assert created_p.calls[0].request.read()
     first_priority = created_p.calls[0].request.content
     assert b"#f00" in first_priority
+    assert b'"avatarId":10200' in first_priority.replace(b" ", b"")
+    assert b"iconUrl" not in first_priority
     assert b"#808080" in created_p.calls[1].request.content
+    assert b'"avatarId":10200' in created_p.calls[1].request.content.replace(b" ", b"")
     assert b"description" not in created_p.calls[1].request.content
     assert b"description" not in created_r.calls[1].request.content
     assert updated_p.call_count == 1
     assert updated_r.called
     with pytest.raises(ReflectionError, match="returned"):
         _named_catalog_payload(["nope"], path="/priority/7")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_create_priority_requires_a_system_avatar():
+    from stint.exceptions import ReflectionError
+    from tests.test_dialect import _cloud_engine as dialect_engine
+
+    path = f"{CLOUD_ROOT}/avatar/priority/system"
+    respx.get(path).mock(return_value=httpx.Response(200, json=["nope"]))
+    async with dialect_engine() as eng:
+        with pytest.raises(ReflectionError, match="returned"):
+            await eng.dialect.create_priority(name="Urgent")
+    respx.get(path).mock(return_value=httpx.Response(200, json={"system": "nope"}))
+    async with dialect_engine() as eng:
+        with pytest.raises(ReflectionError, match="no system avatar list"):
+            await eng.dialect.create_priority(name="Urgent")
+    respx.get(path).mock(
+        return_value=httpx.Response(200, json={"system": ["skip", {"id": ""}, {"id": "abc"}, {"name": "x"}]})
+    )
+    async with dialect_engine() as eng:
+        with pytest.raises(ReflectionError, match="no system priority avatar"):
+            await eng.dialect.create_priority(name="Urgent")
 
 
 @pytest.mark.asyncio
@@ -705,6 +734,9 @@ async def test_catalog_ops_create_adopt_update_and_resume():
     from stint.state.file import SimpleMapping
     from tests.test_dialect import _cloud_engine as dialect_engine
 
+    respx.get(f"{CLOUD_ROOT}/avatar/priority/system").mock(
+        return_value=httpx.Response(200, json={"system": [{"id": "10200"}]})
+    )
     respx.post(f"{CLOUD_ROOT}/priority").mock(return_value=httpx.Response(201, json={"id": "7"}))
     respx.post(f"{CLOUD_ROOT}/resolution").mock(return_value=httpx.Response(201, json={"id": "8"}))
     put_p = respx.put(f"{CLOUD_ROOT}/priority/7").mock(return_value=httpx.Response(204))
