@@ -77,6 +77,18 @@ def _warn_skipped_404_custom_field_walks(kind: str, skipped: list[str]) -> None:
     )
 
 
+def _warn_skipped_404_field_configuration_walks(kind: str, skipped: list[str]) -> None:
+    """One summary when a classic field-configuration item listing 404s during reflect."""
+    if not skipped:
+        return
+    shown = ", ".join(skipped[:3])
+    more = "" if len(skipped) <= 3 else f" (+{len(skipped) - 3} more)"
+    warnings.warn(
+        f"reflection skipped {len(skipped)} {kind} that returned 404: {shown}{more}",
+        stacklevel=2,
+    )
+
+
 class FieldsV2Mixin(CloudDialectBase):
     """Mixin: Custom fields, field configurations, and Field Schemes."""
 
@@ -402,17 +414,29 @@ class FieldsV2Mixin(CloudDialectBase):
             headers: list[Any] = []
             async for entry in common.paginate(self.client, f"{self.api_root}/fieldconfiguration"):
                 headers.append(common.parse_field_configuration_header(entry))
+            # return_exceptions keeps one vanished field configuration from
+            # failing the whole reflect; any other error still raises. A 404
+            # on the item listing means the configuration disappeared after
+            # the configuration listing.
             items_list = await asyncio.gather(
-                *(self._reflect_field_configuration_items(header.id) for header in headers)
+                *(self._reflect_field_configuration_items(header.id) for header in headers),
+                return_exceptions=True,
             )
             result: dict[str, FieldConfigurationSnapshot] = {}
+            skipped_configurations: list[str] = []
             for header, items in zip(headers, items_list, strict=True):
+                if isinstance(items, BaseException):
+                    if isinstance(items, NotFoundError):
+                        skipped_configurations.append(f"{header.id} ({header.name})" if header.name else header.id)
+                        continue
+                    raise items
                 result[header.id] = FieldConfigurationSnapshot(
                     id=header.id,
                     name=header.name,
                     description=header.description,
                     items=items,
                 )
+            _warn_skipped_404_field_configuration_walks("field configuration item listing(s)", skipped_configurations)
             return result
 
         return await self._v1_or_v2(v1, self._reflect_field_schemes_as_configurations)
