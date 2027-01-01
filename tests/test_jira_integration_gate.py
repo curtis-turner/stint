@@ -1,5 +1,6 @@
 """Offline checks for the live Jira integration credential gate."""
 
+import inspect
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,6 +11,7 @@ import respx
 from stint import PATAuth, create_engine
 from stint.engine import Engine
 from stint.exceptions import PartialCommitError, PermissionError, TransportError
+from tests.integration import test_jira_cloud
 from tests.integration.create_fields import default_create_value
 from tests.integration.credentials import (
     credentials_configured,
@@ -78,6 +80,11 @@ def test_engine_url_keeps_an_existing_dialect_prefix(monkeypatch: pytest.MonkeyP
     assert creds.url == "https://example.atlassian.net"
     assert creds.engine_url == "jira_cloud+https://example.atlassian.net"
     assert creds.tmp_engine_url == "jira_cloud_tmp+https://example.atlassian.net"
+
+
+def test_live_tenant_lock_round_trip_does_not_force_unlock() -> None:
+    source = inspect.getsource(test_jira_cloud.test_tenant_lock_round_trip)
+    assert "force_unlock=True" not in source
 
 
 def test_orm_delete_permission_failure_accepts_partial_commit() -> None:

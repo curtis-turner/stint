@@ -99,11 +99,16 @@ async def test_project_search_returns_a_page(engine: Engine) -> None:
 
 
 async def test_tenant_lock_round_trip(engine: Engine) -> None:
-    """Acquire, refuse a second holder, then release the tenant lock marker."""
+    """Acquire, refuse a second holder, then release a tenant lock this test owns.
+
+    Acquire does not pass ``force_unlock``. An existing ``stint.apply.lock``
+    stays in place, so an overlapping live suite or ``--tenant-lock`` apply
+    keeps its marker.
+    """
     issue_types = await engine.client.get_json("/rest/api/3/issuetype")
     issue_type_id = choose_lock_issue_type_id(issue_types)
     path = f"/rest/api/3/issuetype/{issue_type_id}/properties/{PROPERTY_KEY}"
-    held = TenantLock(engine.client, env="integration", force_unlock=True)
+    held = TenantLock(engine.client, env="integration")
     waiter = TenantLock(engine.client, env="integration")
     try:
         await held.acquire()
