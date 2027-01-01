@@ -65,6 +65,18 @@ def _warn_skipped_404_field_scheme_walks(kind: str, skipped: list[str]) -> None:
     )
 
 
+def _warn_skipped_404_custom_field_walks(kind: str, skipped: list[str]) -> None:
+    """One summary when a custom-field context or option read 404s during reflect."""
+    if not skipped:
+        return
+    shown = ", ".join(skipped[:3])
+    more = "" if len(skipped) <= 3 else f" (+{len(skipped) - 3} more)"
+    warnings.warn(
+        f"reflection skipped {len(skipped)} {kind} that returned 404: {shown}{more}",
+        stacklevel=2,
+    )
+
+
 class FieldsV2Mixin(CloudDialectBase):
     """Mixin: Custom fields, field configurations, and Field Schemes."""
 
@@ -202,10 +214,30 @@ class FieldsV2Mixin(CloudDialectBase):
             payloads.append(entry)
         parsed = [common.parse_custom_field(entry) for entry in payloads]
         scoped = [cf for cf in parsed if scope is None or scope.includes_field(cf.id, cf.name)]
-        reflected = await asyncio.gather(*(self._reflect_field_contexts(cf.id, cf.type_id) for cf in scoped))
-        contexts_by_id = {cf.id: contexts for cf, contexts in zip(scoped, reflected, strict=True)}
+        # return_exceptions keeps one vanished field from failing the whole
+        # reflect; any other error still raises. A 404 on the context listing
+        # or on every remaining option read means the field disappeared after
+        # the field listing.
+        reflected = await asyncio.gather(
+            *(self._reflect_field_contexts(cf.id, cf.type_id) for cf in scoped),
+            return_exceptions=True,
+        )
+        contexts_by_id: dict[str, tuple[CustomFieldContextSnapshot, ...]] = {}
+        skipped_fields: list[str] = []
+        skipped_ids: set[str] = set()
+        for cf, contexts in zip(scoped, reflected, strict=True):
+            if isinstance(contexts, BaseException):
+                if isinstance(contexts, NotFoundError):
+                    skipped_fields.append(f"{cf.id} ({cf.name})" if cf.name else cf.id)
+                    skipped_ids.add(cf.id)
+                    continue
+                raise contexts
+            contexts_by_id[cf.id] = contexts
+        _warn_skipped_404_custom_field_walks("custom field context or option read(s)", skipped_fields)
         result: dict[str, CustomFieldSnapshot] = {}
         for cf in parsed:
+            if cf.id in skipped_ids:
+                continue
             contexts = contexts_by_id.get(cf.id, ())
             if contexts:
                 global_ctx = next((item for item in contexts if item.is_global), contexts[0])
@@ -257,6 +289,7 @@ class FieldsV2Mixin(CloudDialectBase):
         defaults = await self._context_default_beans(field_id)
         select_style = common.is_select_style(type_id)
         snapshots: list[CustomFieldContextSnapshot] = []
+        skipped_option_reads: list[str] = []
         for raw in raw_contexts:
             context_id = str(raw.get("id") or "")
             if not context_id:
@@ -264,7 +297,13 @@ class FieldsV2Mixin(CloudDialectBase):
             options: dict[str, str] = {}
             child_options: dict[str, dict[str, str]] = {}
             if select_style:
-                options, child_options = await self._reflect_context_options(field_id, context_id)
+                try:
+                    options, child_options = await self._reflect_context_options(field_id, context_id)
+                except NotFoundError:
+                    # The field or this context disappeared after the context
+                    # listing. Skip the vanished context; other errors raise.
+                    skipped_option_reads.append(f"{field_id}/{context_id}")
+                    continue
             snapshots.append(
                 CustomFieldContextSnapshot(
                     id=context_id,
@@ -283,6 +322,11 @@ class FieldsV2Mixin(CloudDialectBase):
                     ),
                 )
             )
+        if skipped_option_reads and not snapshots:
+            raise NotFoundError(
+                f"404 from {self.api_root}/field/{field_id}/context: listed contexts vanished during option reads"
+            )
+        _warn_skipped_404_custom_field_walks("custom field context option read(s)", skipped_option_reads)
         return tuple(snapshots)
 
     async def _context_project_maps(self, field_id: str) -> dict[str, tuple[str, ...]]:
