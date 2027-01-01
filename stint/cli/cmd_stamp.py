@@ -1,13 +1,15 @@
 """`stint stamp`: brownfield — bring existing Jira objects into state.
 
 Reflects the target env, matches each schema-declared alias to a Jira object
-by name (or key for projects), populates the state file. No writes.
+by name (or key for projects), populates the state file. Schema objects are
+not written. ``--tenant-lock`` writes and then deletes the advisory lock
+marker.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 from cyclopts import Parameter
 
@@ -21,12 +23,12 @@ from stint.cli.env_config import (
     require_resolved_connection,
     resolve_connection,
 )
-from stint.engine import create_engine, create_tmp_engine, resolve_dialect_name
+from stint.engine import TmpEngine, create_engine, create_tmp_engine, resolve_dialect_name
 from stint.exceptions import ConfigurationError
 from stint.migrations.loader import load_migrations
 from stint.registry import registry
 from stint.state.file import StateFile
-from stint.state.lock import StateLock
+from stint.state.tenant_lock import hold_apply_locks
 
 AuthMode = Literal["pat", "basic", "api-token"]
 DialectName = Literal["jira_cloud", "jira_cloud_tmp"]
@@ -72,6 +74,13 @@ async def stamp(
         bool,
         Parameter(negative=(), help="Break an existing state lock before acquiring. Use when a lock is stuck."),
     ] = False,
+    tenant_lock: Annotated[
+        bool,
+        Parameter(
+            negative=(),
+            help="Also take the optional tenant-side Jira lock so applies serialize across machines.",
+        ),
+    ] = False,
 ) -> int:
     """Brownfield: populate state by matching schema declarations to existing Jira objects."""
     if revision:
@@ -98,58 +107,67 @@ async def stamp(
     state_path = Path(state)
     # Fail before the (slow) reflect if the state can't be recorded.
     StateFile.ensure_writable(state_path)
-    with StateLock(state, force_unlock=force_unlock):
-        # Load inside the lock (H3): stamp populates and saves the same
+    auth_obj = _build_auth(auth, token_env, user_env)
+    tmp_project_key = project_key
+    if chosen_dialect == "jira_cloud_tmp":
+        if not tmp_project_key:
+            raise SystemExit("--project-key is required for --dialect jira_cloud_tmp")
+        # Validate the schema declaration before the (slow) reflect: both
+        # checks need only the loaded schema module.
+        project_cls = registry.projects.get(tmp_project_key)
+        if project_cls is None:
+            raise SystemExit(f"no Project with __key__ {tmp_project_key!r} found in schema {schema!r}")
+        if getattr(project_cls, "__style__", "company-managed") != "team-managed":
+            raise SystemExit(
+                f"project {tmp_project_key!r} is company-managed; --dialect jira_cloud_tmp only "
+                "stamps team-managed projects (run plain 'stint stamp' for those)."
+            )
+        engine = create_tmp_engine(base_url, auth=auth_obj, dialect=chosen_dialect, verify_ssl=not no_verify_ssl)
+    else:
+        engine = create_engine(base_url, auth=auth_obj, dialect=chosen_dialect, verify_ssl=not no_verify_ssl)
+    try:
+        # Lock before load (H3): stamp populates and saves the same
         # whole-file state the other commands lock, so the lock must span
         # load-stamp-save, not the reflect alone. That includes the (slow)
         # reflect; a narrow window between reflect and save would still let
         # a concurrent writer's mappings be clobbered by this save.
-        if _state_file_exists(state_path):
-            state_file = StateFile.load(state_path)
-            # Refuse a tenant/env mismatch (M7): stamp binds aliases to ids by
-            # name-matching, so a wrong-tenant file would record foreign ids.
-            state_file.validate_target(env=env, jira_url=base_url, state_path=state_path)
-        else:
-            state_file = StateFile(env=env, jira_url=base_url)
-        auth_obj = _build_auth(auth, token_env, user_env)
-        if chosen_dialect == "jira_cloud_tmp":
-            if not project_key:
-                raise SystemExit("--project-key is required for --dialect jira_cloud_tmp")
-            # Validate the schema declaration before the (slow) reflect: both
-            # checks need only the loaded schema module.
-            project_cls = registry.projects.get(project_key)
-            if project_cls is None:
-                raise SystemExit(f"no Project with __key__ {project_key!r} found in schema {schema!r}")
-            if getattr(project_cls, "__style__", "company-managed") != "team-managed":
-                raise SystemExit(
-                    f"project {project_key!r} is company-managed; --dialect jira_cloud_tmp only "
-                    "stamps team-managed projects (run plain 'stint stamp' for those)."
-                )
-            engine = create_tmp_engine(base_url, auth=auth_obj, dialect=chosen_dialect, verify_ssl=not no_verify_ssl)
-            try:
-                snapshot = await engine.reflect(project_key=project_key)
-            finally:
-                await engine.close()
-            # TMP state lives in tmp_projects, the only thing `apply` reads --
-            # and the CMP stamp algorithm can't fill it: it matches against
-            # CMP surfaces (global issue types, screens, schemes) a
-            # team-managed project doesn't have, and synthesizes CMP scheme
-            # objects. Route to the TMP stamp instead (imports deferred: see
-            # cmd_apply's module docstring for the isolation rule).
-            from stint.dialects.jira.tmp.desired import build_tmp_desired
-            from stint.dialects.jira.tmp.stamp import stamp_tmp
+        # Engine construction stays outside the lock so a constructor
+        # failure cannot leak the lock file.
+        async with hold_apply_locks(
+            state,
+            force_unlock=force_unlock,
+            tenant_lock=tenant_lock,
+            client=engine.client,
+            env=env,
+        ):
+            if _state_file_exists(state_path):
+                state_file = StateFile.load(state_path)
+                # Refuse a tenant/env mismatch (M7): stamp binds aliases to ids by
+                # name-matching, so a wrong-tenant file would record foreign ids.
+                state_file.validate_target(env=env, jira_url=base_url, state_path=state_path)
+            else:
+                state_file = StateFile(env=env, jira_url=base_url)
+            if isinstance(engine, TmpEngine):
+                tmp_key = cast("str", tmp_project_key)
+                snapshot = await engine.reflect(project_key=tmp_key)
+                # TMP state lives in tmp_projects, the only thing `apply` reads --
+                # and the CMP stamp algorithm can't fill it: it matches against
+                # CMP surfaces (global issue types, screens, schemes) a
+                # team-managed project doesn't have, and synthesizes CMP scheme
+                # objects. Route to the TMP stamp instead (imports deferred: see
+                # cmd_apply's module docstring for the isolation rule).
+                from stint.dialects.jira.tmp.desired import build_tmp_desired
+                from stint.dialects.jira.tmp.stamp import stamp_tmp
 
-            report = stamp_tmp(state_file, project_key, build_tmp_desired(project_cls), snapshot)
-        else:
-            engine = create_engine(base_url, auth=auth_obj, dialect=chosen_dialect, verify_ssl=not no_verify_ssl)
-            try:
+                report = stamp_tmp(state_file, tmp_key, build_tmp_desired(project_cls), snapshot)
+            else:
                 snapshot = await engine.reflect(state=state_file)
-            finally:
-                await engine.close()
-            report = run_stamp_alg(state_file, snapshot)
-        if revision:
-            state_file.set_applied_heads((revision,))
-        state_file.save(state_path)
+                report = run_stamp_alg(state_file, snapshot)
+            if revision:
+                state_file.set_applied_heads((revision,))
+            state_file.save(state_path)
+    finally:
+        await engine.close()
 
     for kind, alias, jira_id in report.matched:
         print(f"matched   {kind:<28} {alias!r:<30}-> {jira_id}")

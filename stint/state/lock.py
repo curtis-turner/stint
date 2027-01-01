@@ -25,6 +25,8 @@ Limitations:
   - Not safe across NFS without leases; the typical state file lives in a
     local git checkout, which is fine.
   - The lock is local. It does not serialize applies on different machines.
+    Optional cross-machine serialization is ``--tenant-lock`` (see
+    ``stint.state.tenant_lock``).
 """
 
 from __future__ import annotations

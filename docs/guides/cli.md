@@ -34,7 +34,8 @@ $ stint --help
 | `--token-env` / `--user-env` | Env-var names holding the token and username (default `STINT_TOKEN` / `STINT_USER`). |
 | `--dialect` | Dialect override for the URL-less case. |
 | `--no-verify-ssl` | Skip TLS verification (self-signed dev proxies). |
-| `--force-unlock` | On `upgrade`, `downgrade`, `stamp`, and `apply`: break an existing `<state>.lock` before acquiring. Same-host stale locks (dead PID) are reclaimed without this flag. See [State and locking](state-and-locking.md). |
+| `--force-unlock` | On `upgrade`, `downgrade`, `stamp`, and `apply`: break an existing `<state>.lock` before acquiring. Same-host stale locks (dead PID) are reclaimed without this flag. With `--tenant-lock`, also clears a stuck tenant lock. See [State and locking](state-and-locking.md). |
+| `--tenant-lock` | On `upgrade`, `downgrade`, `stamp`, and `apply`: also take the optional tenant-side advisory lock (Jira issue-type property `stint.apply.lock`) so applies serialize across machines. Off by default. |
 
 The migration commands (`revision`, `upgrade`, `downgrade`, `history`) and `stamp --revision` default `--migrations-dir` to `migrations/`.
 

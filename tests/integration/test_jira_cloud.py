@@ -26,6 +26,8 @@ from stint import (
 )
 from stint.dialects.jira import common
 from stint.engine import Engine
+from stint.state.lock import StateLockError
+from stint.state.tenant_lock import PROPERTY_KEY, TenantLock, choose_lock_issue_type_id
 from tests.integration.capabilities import (
     CmpFeatures,
     cli_error_excerpt,
@@ -94,6 +96,30 @@ async def test_project_search_returns_a_page(engine: Engine) -> None:
     assert isinstance(payload, dict)
     values = payload.get("values")
     assert isinstance(values, list)
+
+
+async def test_tenant_lock_round_trip(engine: Engine) -> None:
+    """Acquire, refuse a second holder, then release the tenant lock marker."""
+    issue_types = await engine.client.get_json("/rest/api/3/issuetype")
+    issue_type_id = choose_lock_issue_type_id(issue_types)
+    path = f"/rest/api/3/issuetype/{issue_type_id}/properties/{PROPERTY_KEY}"
+    held = TenantLock(engine.client, env="integration", force_unlock=True)
+    waiter = TenantLock(engine.client, env="integration")
+    try:
+        await held.acquire()
+        stored = await engine.client.get_json(path)
+        assert isinstance(stored, dict)
+        assert stored.get("key") == PROPERTY_KEY
+        with pytest.raises(StateLockError, match="tenant is locked"):
+            await waiter.acquire()
+    finally:
+        await held.release()
+        await waiter.release()
+    with pytest.raises(NotFoundError):
+        await engine.client.get_json(path)
+    async with TenantLock(engine.client, env="integration"):
+        again = await engine.client.get_json(path)
+        assert isinstance(again, dict)
 
 
 async def test_jql_search_returns_an_issues_list(engine: Engine) -> None:

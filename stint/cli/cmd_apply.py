@@ -41,7 +41,7 @@ from stint.engine import create_tmp_engine, resolve_dialect_name
 from stint.exceptions import ConfigurationError
 from stint.registry import registry
 from stint.state.file import ProjectMapping, StateFile, TmpProjectState
-from stint.state.lock import StateLock
+from stint.state.tenant_lock import hold_apply_locks
 
 if TYPE_CHECKING:
     from stint.dialects.jira.tmp.reconcile import TmpChange, UntrackedField
@@ -110,6 +110,13 @@ async def apply(
         bool,
         Parameter(negative=(), help="Break an existing state lock before acquiring. Use when a lock is stuck."),
     ] = False,
+    tenant_lock: Annotated[
+        bool,
+        Parameter(
+            negative=(),
+            help="Also take the optional tenant-side Jira lock so applies serialize across machines.",
+        ),
+    ] = False,
 ) -> int:
     """Reflect a team-managed project, diff it against schema, and apply."""
     state = default_state_path(state, env)
@@ -163,7 +170,13 @@ async def apply(
         # Lock before load (H3): a state file read before the lock can be
         # stale by the time we hold it, and the whole-file saves below would
         # clobber whatever another process applied in between.
-        with StateLock(state, force_unlock=force_unlock):
+        async with hold_apply_locks(
+            state,
+            force_unlock=force_unlock,
+            tenant_lock=tenant_lock,
+            client=tmp_eng.client,
+            env=env,
+        ):
             if _state_file_exists(state_path):
                 state_file = StateFile.load(state_path)
                 # Refuse a tenant/env mismatch (M7) — same wrong-tenant hazard
