@@ -132,14 +132,14 @@ giving you a chance to verify the TestPyPI upload first.
 
 **Dry run on TestPyPI** (pre-release):
 
-1. Bump `version` to a pre-release in `pyproject.toml` (e.g. `0.2.0a1`).
+1. Bump the version in `pyproject.toml`, `stint/__init__.py` (`__version__`), and `uv.lock` to a pre-release (e.g. `0.2.0a1`), and update `CHANGELOG.md`.
 2. Publish a GitHub release for that tag with **"Set as a pre-release"**
    ticked (the PEP 440 marker alone also triggers it).
 3. The pipeline builds and publishes to TestPyPI only.
 
 **Prod release** (final):
 
-1. Bump `version` to a final version (e.g. `0.2.0`) and update `CHANGELOG.md`.
+1. Bump the version in `pyproject.toml`, `stint/__init__.py` (`__version__`), and `uv.lock` to a final version (e.g. `0.2.0`), and update `CHANGELOG.md`.
 2. Publish a GitHub release for that tag as a normal (non-pre-release) release.
 3. The pipeline builds and publishes to PyPI prod (after approval, if the
    `pypi` environment has a required-reviewer rule).

@@ -30,6 +30,9 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Docs index pages list the current schema objects, including field contexts, components, versions, priorities, resolutions, roles, permission schemes, notification schemes, workflows, and automation rules.
+- Changelog history records that 0.41.1 was bumped in `47bbc95` (PR #191) and never tagged or released. Compare links cover every tagged version.
+- Workflow README cut steps name `pyproject.toml`, `stint/__init__.py`, `uv.lock`, and `CHANGELOG.md`.
 - The live tenant-lock round trip acquires without ``force_unlock``. The test no longer deletes a ``stint.apply.lock`` marker it does not own, so an overlapping live suite or ``--tenant-lock`` apply keeps its lock.
 - Live-suite cleanup deletes every throwaway object that shares a name. Name lookup still refuses to guess when two Jira objects collide; cleanup now lists those copies and removes each one, and a listing error fails cleanup instead of leaving the leftovers in place.
 - Custom field delete waits for Cloud's async task. `DELETE /rest/api/3/field/{id}` answers 303 with a task bean; treating that 303 as finished left the field visible to a later lookup, including the live suite's check that a downgraded throwaway field is gone.
@@ -73,6 +76,8 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `commit()` creates two or more pending issues with `POST /issue/bulk` in chunks of 50. A single insert still uses `POST /issue`. Updates and deletes in the same commit run in bounded waves. Unbounded `scalars()` reads ask for 100 issues per page.
 - Team-managed reflect reads every work-type layout together. `read_layout` reuses a successful read for the rest of the run, and a field, layout, or work-type write drops the cached layouts it changed. Template hunt also reads sibling layouts together.
 - The offline test suite skips HTTP retry sleeps, automation create-retry sleeps, and the 2s task-poll delay. Retry tests still assert the backoff schedule.
+
+0.41.1 was never released. Commit `47bbc95` (PR #191) bumped the package from 0.41.0 to 0.41.1 on 2026-12-28. No `v0.41.1` tag or GitHub release was published. The notes that bump collected shipped in 0.41.2.
 
 ## [0.41.0] - 2026-12-27
 
@@ -915,6 +920,8 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   #63).
 
 ## [0.19.0] - 2026-11-24
+
+0.19.0 was never tagged or published as a GitHub release. There is no `v0.19.0` tag. The notes below shipped in 0.20.0.
 
 ### Added
 
@@ -1926,7 +1933,30 @@ end-to-end against Jira Data Center and Jira Cloud.
 [0.41.2]: https://github.com/curtis-turner/stint/compare/v0.41.0...v0.41.2
 [0.41.0]: https://github.com/curtis-turner/stint/compare/v0.40.2...v0.41.0
 [0.40.2]: https://github.com/curtis-turner/stint/compare/v0.40.1...v0.40.2
+[0.40.1]: https://github.com/curtis-turner/stint/compare/v0.40.0...v0.40.1
+[0.40.0]: https://github.com/curtis-turner/stint/compare/v0.39.0...v0.40.0
+[0.39.0]: https://github.com/curtis-turner/stint/compare/v0.38.0...v0.39.0
+[0.38.0]: https://github.com/curtis-turner/stint/compare/v0.37.0...v0.38.0
+[0.37.0]: https://github.com/curtis-turner/stint/compare/v0.36.0...v0.37.0
+[0.36.0]: https://github.com/curtis-turner/stint/compare/v0.35.0...v0.36.0
+[0.35.0]: https://github.com/curtis-turner/stint/compare/v0.34.0...v0.35.0
+[0.34.0]: https://github.com/curtis-turner/stint/compare/v0.33.0...v0.34.0
+[0.33.0]: https://github.com/curtis-turner/stint/compare/v0.32.0...v0.33.0
+[0.32.0]: https://github.com/curtis-turner/stint/compare/v0.31.0...v0.32.0
+[0.31.0]: https://github.com/curtis-turner/stint/compare/v0.30.0...v0.31.0
+[0.30.0]: https://github.com/curtis-turner/stint/compare/v0.29.1...v0.30.0
+[0.29.1]: https://github.com/curtis-turner/stint/compare/v0.29.0...v0.29.1
+[0.29.0]: https://github.com/curtis-turner/stint/compare/v0.28.0...v0.29.0
+[0.28.0]: https://github.com/curtis-turner/stint/compare/v0.27.0...v0.28.0
+[0.27.0]: https://github.com/curtis-turner/stint/compare/v0.26.0...v0.27.0
+[0.26.0]: https://github.com/curtis-turner/stint/compare/v0.25.0...v0.26.0
+[0.25.0]: https://github.com/curtis-turner/stint/compare/v0.24.0...v0.25.0
+[0.24.0]: https://github.com/curtis-turner/stint/compare/v0.23.0...v0.24.0
+[0.23.0]: https://github.com/curtis-turner/stint/compare/v0.22.1...v0.23.0
+[0.22.1]: https://github.com/curtis-turner/stint/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/curtis-turner/stint/compare/v0.21.0...v0.22.0
+[0.21.0]: https://github.com/curtis-turner/stint/compare/v0.20.0...v0.21.0
+[0.20.0]: https://github.com/curtis-turner/stint/compare/v0.18.1...v0.20.0
 [0.18.1]: https://github.com/curtis-turner/stint/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/curtis-turner/stint/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/curtis-turner/stint/compare/v0.16.0...v0.17.0
@@ -1938,7 +1968,8 @@ end-to-end against Jira Data Center and Jira Cloud.
 [0.11.0]: https://github.com/curtis-turner/stint/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/curtis-turner/stint/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/curtis-turner/stint/compare/v0.8.0...v0.9.0
-[0.8.0]: https://github.com/curtis-turner/stint/compare/v0.7.0...v0.8.0
+[0.8.0]: https://github.com/curtis-turner/stint/compare/v0.7.1...v0.8.0
+[0.7.1]: https://github.com/curtis-turner/stint/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/curtis-turner/stint/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/curtis-turner/stint/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/curtis-turner/stint/compare/v0.5.0...v0.6.0
