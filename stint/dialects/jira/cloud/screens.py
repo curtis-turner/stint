@@ -27,6 +27,18 @@ from stint.state.snapshot import (
 )
 
 
+def _warn_skipped_404_screen_walks(kind: str, skipped: list[str]) -> None:
+    """One summary when a screen tab or field read 404s during reflect."""
+    if not skipped:
+        return
+    shown = ", ".join(skipped[:3])
+    more = "" if len(skipped) <= 3 else f" (+{len(skipped) - 3} more)"
+    warnings.warn(
+        f"reflection skipped {len(skipped)} {kind} that returned 404: {shown}{more}",
+        stacklevel=2,
+    )
+
+
 class ScreensMixin(CloudDialectBase):
     """Mixin: Screens, screen schemes, and issue-type screen schemes."""
 
@@ -41,6 +53,10 @@ class ScreensMixin(CloudDialectBase):
         scoped_headers = [
             header for header in headers if scope is None or scope.includes_screen(header.id, header.name)
         ]
+        # return_exceptions keeps one vanished screen from failing the whole
+        # reflect; any other error still raises. A 404 on the tabs listing or
+        # a per-tab field read means the screen or tab disappeared after the
+        # screen listing.
         tab_lists = await asyncio.gather(
             *(self._reflect_screen_tabs(header.id) for header in scoped_headers),
             return_exceptions=True,
@@ -48,6 +64,7 @@ class ScreensMixin(CloudDialectBase):
         tabs_by_id = {header.id: result for header, result in zip(scoped_headers, tab_lists, strict=True)}
         screens: dict[str, ScreenSnapshot] = {}
         skipped: list[str] = []
+        skipped_404: list[str] = []
         for header in headers:
             result = tabs_by_id.get(header.id)
             if result is None:
@@ -68,6 +85,9 @@ class ScreensMixin(CloudDialectBase):
                 if isinstance(result, BadRequestError):
                     skipped.append(f"{header.id} ({header.name!r})")
                     continue
+                if isinstance(result, NotFoundError):
+                    skipped_404.append(f"{header.id} ({header.name})" if header.name else header.id)
+                    continue
                 raise result
             screens[header.id] = ScreenSnapshot(
                 id=header.id,
@@ -75,6 +95,7 @@ class ScreensMixin(CloudDialectBase):
                 description=header.description,
                 tabs=tuple(result),
             )
+        _warn_skipped_404_screen_walks("screen tab or field read(s)", skipped_404)
         if skipped:
             # Summarize: a busy tenant has dozens of these, and listing every
             # id on one line buries the rest of reflection's output.
