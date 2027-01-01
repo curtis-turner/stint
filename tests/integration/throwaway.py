@@ -17,7 +17,7 @@ from typing import Any
 
 from stint.dialects.jira import common
 from stint.engine import Engine
-from stint.exceptions import ConflictError, NotFoundError, PermissionError, StintError
+from stint.exceptions import ConfigurationError, ConflictError, NotFoundError, PermissionError, StintError
 from stint.migrations.loader import load_migrations
 from stint.state.file import StateFile
 from tests.integration.capabilities import CmpFeatures
@@ -382,14 +382,43 @@ async def delete_project_issues(engine: Engine, project_key: str) -> None:
             await delete_quietly(lambda k=str(key): engine.dialect.delete_issue(k))
 
 
+def _matching_named_ids(named: list[tuple[str, str]], name: str) -> list[str]:
+    """Return every listed id whose name matches ``name``.
+
+    Exact spelling wins. A case-only difference still counts when no exact
+    spelling is present, matching ``find_named_id``.
+    """
+    matches = [object_id for object_id, object_name in named if object_id and object_name == name]
+    if matches:
+        return matches
+    folded = name.casefold()
+    return [object_id for object_id, object_name in named if object_id and object_name.casefold() == folded]
+
+
+async def _named_ids(engine: Engine, kind: str, name: str) -> list[str]:
+    """List every live id of ``kind`` that still uses ``name``."""
+    lister = getattr(engine.dialect, "_named_objects", None)
+    if not callable(lister):
+        raise ConfigurationError(f"cleanup cannot list {kind} objects named {name!r}")
+    named = await lister(kind)
+    if not isinstance(named, list):
+        raise ConfigurationError(f"cleanup listing for {kind} returned {type(named).__name__}")
+    pairs: list[tuple[str, str]] = []
+    for entry in named:
+        if isinstance(entry, tuple) and len(entry) == 2:
+            pairs.append((str(entry[0]), str(entry[1])))
+    return _matching_named_ids(pairs, name)
+
+
 async def delete_named(engine: Engine, kind: str, name: str, delete: Callable[[str], Awaitable[None]]) -> None:
-    """Delete a tenant object by unique name when it still exists."""
-    try:
-        object_id = await engine.dialect.find_named_id(kind, name)
-    except StintError:
-        return
-    if object_id:
-        await delete_quietly(lambda: delete(object_id))
+    """Delete every tenant object of ``kind`` that still uses ``name``.
+
+    ``find_named_id`` raises when two Jira objects share a name, so cleanup
+    lists matches itself and deletes each copy. A listing error is raised
+    rather than treated as a missing object.
+    """
+    for object_id in await _named_ids(engine, kind, name):
+        await delete_quietly(lambda i=object_id: delete(i))
 
 
 async def _project_id_for_key(engine: Engine, project_key: str) -> str | None:
@@ -427,41 +456,44 @@ async def cleanup_project(engine: Engine, *, project_key: str, project_id: str |
 
 async def cleanup_cmp_objects(engine: Engine, ids: ThrowawayIds, state_path: Path | None = None) -> None:
     """Delete company-managed tenant objects created for one throwaway run."""
+    errors: list[StintError] = []
+
+    async def named(kind: str, name: str, delete: Callable[[str], Awaitable[None]]) -> None:
+        try:
+            await delete_named(engine, kind, name, delete)
+        except StintError as exc:
+            errors.append(exc)
+
     if state_path is not None:
         await _cleanup_cmp_from_state(engine, state_path)
-    await delete_named(engine, "permission_scheme", ids.permission_scheme, engine.dialect.delete_permission_scheme)
-    await delete_named(engine, "security_scheme", ids.security_scheme, engine.dialect.delete_issue_security_scheme)
+    await named("permission_scheme", ids.permission_scheme, engine.dialect.delete_permission_scheme)
+    await named("security_scheme", ids.security_scheme, engine.dialect.delete_issue_security_scheme)
     await _delete_workflow_scheme_named(engine, ids.workflow_scheme)
     await _delete_workflow_named(engine, ids.workflow_name)
-    await delete_named(
-        engine, "field_configuration_scheme", ids.field_config_scheme, engine.dialect.delete_field_configuration_scheme
-    )
-    await delete_named(
-        engine, "issuetype_screen_scheme", ids.issue_type_screen_scheme, engine.dialect.delete_issuetype_screen_scheme
-    )
-    await delete_named(
-        engine,
+    await named("field_configuration_scheme", ids.field_config_scheme, engine.dialect.delete_field_configuration_scheme)
+    await named("issuetype_screen_scheme", ids.issue_type_screen_scheme, engine.dialect.delete_issuetype_screen_scheme)
+    await named(
         "issuetype_screen_scheme",
         ids.template_issue_type_screen_scheme,
         engine.dialect.delete_issuetype_screen_scheme,
     )
-    await delete_named(engine, "issuetype_scheme", ids.issue_type_scheme, engine.dialect.delete_issuetype_scheme)
-    await delete_named(
-        engine, "issuetype_scheme", ids.template_issue_type_scheme, engine.dialect.delete_issuetype_scheme
-    )
-    await delete_named(engine, "field_configuration", ids.field_config, engine.dialect.delete_field_configuration)
-    await delete_named(engine, "screen_scheme", ids.screen_scheme, engine.dialect.delete_screen_scheme)
+    await named("issuetype_scheme", ids.issue_type_scheme, engine.dialect.delete_issuetype_scheme)
+    await named("issuetype_scheme", ids.template_issue_type_scheme, engine.dialect.delete_issuetype_scheme)
+    await named("field_configuration", ids.field_config, engine.dialect.delete_field_configuration)
+    await named("screen_scheme", ids.screen_scheme, engine.dialect.delete_screen_scheme)
     for screen_name in (ids.create_screen, ids.edit_screen, ids.view_screen):
-        await delete_named(engine, "screen", screen_name, engine.dialect.delete_screen)
+        await named("screen", screen_name, engine.dialect.delete_screen)
     issue_type_id = await engine.dialect.find_issuetype_id_by_name(ids.issue_type_name)
     if issue_type_id:
         await delete_quietly(lambda: engine.dialect.delete_issuetype(issue_type_id))
     for field_name in ids.cmp_field_names():
-        await delete_named(engine, "custom_field", field_name, engine.dialect.delete_custom_field)
+        await named("custom_field", field_name, engine.dialect.delete_custom_field)
     await _delete_role_named(engine, ids.role_name)
     await _delete_role_named(engine, ids.role_keep_name)
     await _delete_statuses(engine, ids)
     await cleanup_project_prefixed_objects(engine, ids.key)
+    if errors:
+        raise errors[0]
 
 
 async def cleanup_tmp_objects(engine: Engine, ids: ThrowawayIds, state_path: Path | None = None) -> None:
