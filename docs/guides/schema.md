@@ -271,14 +271,16 @@ class Platform(Project):
     permission scheme grants `BROWSE_PROJECTS` only through project roles
     leave the lead unable to see the project they own (Jira's own UI flow
     adds the creator to a role; the REST create does not). Set
-    `__lead_role__` to an existing project role name and stint adds the
-    lead to it during apply. Company-managed projects only.
+    `__lead_role__` to a declared Role alias (or a brownfield Jira role
+    name) and stint adds the lead to it during apply. Company-managed
+    projects only.
 
 ## Security schemes
 
-Issue-security schemes are declared as dataclasses. Member emails and project
-role names resolve at apply time (accountId and role id). A level only grants
-visibility to its members.
+Issue-security schemes are declared as dataclasses. Member emails resolve
+to accountIds at apply time. A `projectRole` member names a declared Role
+alias, or a brownfield Jira role name, and apply resolves that to the
+role id. A level only grants visibility to its members.
 
 ```python
 from stint import SecurityLevel, SecurityLevelMember, SecurityScheme
@@ -420,6 +422,14 @@ from stint import Role
 Role(alias="service_desk", name="Service Desk", description="Customer-facing agents")
 ```
 
+Holders name a declared role by alias: `ProjectRole("service_desk")`,
+`__roles__ = {"service_desk": [...]}`. Renaming `Role.name` then updates
+the Jira role, and grants, membership, security members, workflow
+restricts, notification recipients, and automation allow-lists follow the
+tracked id. The current declared name still matches, so an existing
+schema keeps working until that rename. A role the schema does not
+declare is still named by its Jira name.
+
 Apply creates the role with no default actors. If the name already exists
 (Jira seeds `Administrators`), autogenerate emits `adopt_project_role`
 rather than create. A create adopts a live role only when a pending marker
@@ -450,15 +460,18 @@ membership is the lever that ties the security model together. Declare who is
 in which role on the project:
 
 ```python
-from stint import Project, Group, User
+from stint import Project, Group, Role, User
+
+Role(alias="admins", name="Administrators")
+Role(alias="viewers", name="Viewers")
 
 
 class Tracker(Project):
     __key__ = "TRK"
     __issuetypes__ = [Bug]
     __roles__ = {
-        "Administrators": [User("svc-automation@example.com")],
-        "Viewers": [Group("all-staff")],
+        "admins": [User("svc-automation@example.com")],
+        "viewers": [Group("all-staff")],
     }
 ```
 
@@ -482,19 +495,22 @@ permission-scheme statement: `EDIT_ISSUES` and `TRANSITION_ISSUES` granted to
 a narrow role, `BROWSE_PROJECTS` and `ADD_COMMENTS` to a wide one.
 
 ```python
-from stint import PermissionScheme, ProjectRole, Group, User
+from stint import PermissionScheme, ProjectRole, Group, Role, User
+
+Role(alias="admins", name="Administrators")
+Role(alias="viewers", name="Viewers")
 
 tracker_permissions = PermissionScheme(
     alias="tracker_permissions",
     name="Tracker Permission Scheme",
     copy_from="Default software scheme",  # optional: seed from an existing scheme
     grants={
-        "BROWSE_PROJECTS": [ProjectRole("Viewers"), ProjectRole("Administrators")],
-        "ADD_COMMENTS": [ProjectRole("Viewers"), ProjectRole("Administrators")],
-        "CREATE_ISSUES": [ProjectRole("Administrators")],
-        "EDIT_ISSUES": [ProjectRole("Administrators")],
-        "TRANSITION_ISSUES": [ProjectRole("Administrators")],
-        "ADMINISTER_PROJECTS": [ProjectRole("Administrators")],
+        "BROWSE_PROJECTS": [ProjectRole("viewers"), ProjectRole("admins")],
+        "ADD_COMMENTS": [ProjectRole("viewers"), ProjectRole("admins")],
+        "CREATE_ISSUES": [ProjectRole("admins")],
+        "EDIT_ISSUES": [ProjectRole("admins")],
+        "TRANSITION_ISSUES": [ProjectRole("admins")],
+        "ADMINISTER_PROJECTS": [ProjectRole("admins")],
     },
 )
 
@@ -502,12 +518,12 @@ tracker_permissions = PermissionScheme(
 class Tracker(Project):
     __permission_scheme__ = tracker_permissions
     __roles__ = {
-        "Administrators": [User("svc-automation@example.com")],
-        "Viewers": [Group("all-staff")],
+        "admins": [User("svc-automation@example.com")],
+        "viewers": [Group("all-staff")],
     }
 ```
 
-Holder types: `ProjectRole(name)`, `Group(name)`, `User(email-or-accountId)`,
+Holder types: `ProjectRole(alias-or-name)`, `Group(name)`, `User(email-or-accountId)`,
 `ApplicationRole(name)` (any logged-in user when unnamed), `Reporter`,
 `Assignee`, `ProjectLead`. Grant keys must be built-in Jira project permission
 keys or app-defined `appKey__permission` keys; `stint validate` rejects unknown
@@ -524,8 +540,9 @@ Grant policy (explicit, no silent default):
 - The project binding (`PUT /project/{key}/permissionscheme`) is diffed like
   every other scheme binding.
 
-`stint validate` cross-checks `ProjectRole` holders against the project's
-declared `__roles__` so a typo'd role name doesn't grant to nobody.
+`stint validate` cross-checks `ProjectRole` holders against declared
+`Role` aliases and names, and against the project's `__roles__`, so a
+typo'd holder doesn't grant to nobody.
 
 ## Notification schemes
 
@@ -583,7 +600,9 @@ company-managed objects referenced by name; a workflow scheme binds a default
 workflow plus per-issuetype overrides to the project.
 
 ```python
-from stint import Status, Transition, Workflow, WorkflowScheme, ProjectRole, Permission
+from stint import Status, Transition, Workflow, WorkflowScheme, ProjectRole, Permission, Role
+
+Role(alias="admins", name="Administrators")
 
 open_ = Status("Open", category="new")
 in_progress = Status("In Progress")
@@ -596,7 +615,7 @@ tracker_flow = Workflow(
     initial=open_,
     transitions=[
         Transition("Start", from_=[open_], to=in_progress),
-        Transition("Close", from_=[in_progress], to=done, restrict_to=[ProjectRole("Administrators")]),
+        Transition("Close", from_=[in_progress], to=done, restrict_to=[ProjectRole("admins")]),
         Transition("Reopen", from_=[done], to=open_, restrict_to=[Permission("ADMINISTER_PROJECTS")]),
     ],
 )
@@ -608,12 +627,13 @@ class Tracker(Project):
     __workflow_scheme__ = tracker_wfs
 ```
 
-Restrict holders: `ProjectRole(name)`, `Group(name)`, `User(email)`,
+Restrict holders: `ProjectRole(alias-or-name)`, `Group(name)`, `User(email)`,
 `Permission(key)`. They all map to one aggregate rule
 (`system:restrict-issue-transition`) whose criteria are OR-ed — a role member
 *or* a group member *or* someone holding the permission may transition.
-Role names resolve to Jira role ids and group names to group ids at apply
-time; unknown names fail loudly instead of restricting to nobody.
+Role aliases resolve through the tracked id, brownfield role names resolve
+to Jira role ids, and group names resolve to group ids at apply time;
+unknown holders fail loudly instead of restricting to nobody.
 
 ### Status properties
 
@@ -755,7 +775,7 @@ guard = ControlFieldGuard(
     # Explicit fields, ON the Edit screen. A multi-field guard expands to
     # one rule per field (aliases trk_control_guard.<field>).
     fields=[severity_field],
-    allowed_writers=[User("svc-automation@example.com"), ProjectRole("Administrators")],
+    allowed_writers=[User("svc-automation@example.com"), ProjectRole("admins")],
     on_violation=["revert", "comment"],  # also "notify" and "webhook"
 )
 

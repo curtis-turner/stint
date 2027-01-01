@@ -25,6 +25,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `Project.__roles__`, `ProjectRole` grants, security-level members, workflow restricts, notification recipients, and automation allow-lists name a declared `Role` by alias. Renaming `Role.name` updates the Jira role and those holders follow the tracked id. A role the schema does not declare is still looked up by Jira name. The current declared name still matches a declared role, so existing schemas keep working until they rename.
 - HTTP 429 responses are retried five times (was three) with the existing exponential backoff. `Retry-After` is still honored and capped at 60 seconds. After those retries the error says Jira rate-limited the request.
 
 ### Fixed

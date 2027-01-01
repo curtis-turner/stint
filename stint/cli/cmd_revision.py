@@ -466,7 +466,14 @@ async def _enforce_lockout_guard(
                 and change.actor_parameter.casefold() in {name.casefold() for name in account_groups}
             )
             if removes_account:
-                removed = change.role_name.casefold()
+                from stint.roles import live_role_name
+
+                removed = live_role_name(
+                    change.role_name,
+                    live_roles=getattr(snapshot, "project_roles", None) or {},
+                    state_roles=getattr(state_file, "project_roles", None),
+                    declared_roles=getattr(desired, "project_roles", None),
+                ).casefold()
                 account_roles = {name for name in account_roles if name.casefold() != removed}
         # Grant removals for this project: the scheme(s) it is bound to (live
         # id → managed alias) plus the scheme the schema rebinds it to.

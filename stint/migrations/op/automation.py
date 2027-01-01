@@ -23,7 +23,6 @@ from stint.migrations.op._helpers import (
     _resume_automation_uuid,
     _write_pending,
 )
-from stint.roles import role_named
 from stint.schema.automation import ref_placeholder, substitute_refs, unresolved_refs
 from stint.state.file import (
     AutomationRuleMapping,
@@ -446,8 +445,17 @@ async def _resolve_automation_refs(
         elif kind == "system":
             out[placeholder] = declared
         elif kind == "role":
-            roles = await dialect.global_project_role_ids()
-            role_id = role_named(roles, declared)
+            from stint.roles import resolve_declared_role_id, tracked_role_id
+
+            state_roles = getattr(state, "project_roles", None)
+            role_id = tracked_role_id(declared, state_roles)
+            if role_id is None:
+                roles = await dialect.global_project_role_ids()
+                role_id = resolve_declared_role_id(
+                    declared,
+                    live_roles=roles,
+                    state_roles=state_roles,
+                )
             if role_id is None:
                 raise ConfigurationError(
                     f"{op_name}: ref {ref_name!r} -> project role {declared!r} does not exist in Jira."

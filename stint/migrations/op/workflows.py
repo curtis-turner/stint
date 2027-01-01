@@ -55,6 +55,7 @@ async def _resolve_restrict_parameters(
     restrict_to: Iterable[Mapping[str, Any]],
     *,
     op_name: str,
+    state: Any = None,
 ) -> dict[str, Any] | None:
     """Resolve declared restrict holders into the aggregate
     ``system:restrict-issue-transition`` parameters.
@@ -86,6 +87,13 @@ async def _resolve_restrict_parameters(
         if is_holder_kind(str(h.get("holder_type", "")), HolderKind.USER):
             account_ids.append(await dialect.resolve_user(str(h.get("holder_parameter", ""))))
     role_map = await dialect.global_project_role_ids() if role_names else {}
+    if role_names:
+        from stint.roles import role_ids_by_declared
+
+        role_map = role_ids_by_declared(
+            role_map,
+            state_roles=getattr(state, "project_roles", None) if state is not None else None,
+        )
     folded_roles = casefold_role_index(role_map)
     unmatched_roles = sorted({n for n in role_names if n.casefold() not in folded_roles})
     if unmatched_roles:
@@ -391,7 +399,7 @@ async def create_workflow(
     resolved_restrict: dict[str, dict[str, Any] | None] = {}
     for t in transitions:
         resolved_restrict[str(t["name"])] = await _resolve_restrict_parameters(
-            dialect, t.get("restrict_to") or [], op_name="create_workflow"
+            dialect, t.get("restrict_to") or [], op_name="create_workflow", state=ctx.state
         )
     status_payload, status_ids = await _resolve_workflow_statuses(dialect, ctx, statuses, workflow_alias=alias)
     # The workflow's status NODES carry the declared properties (per the
@@ -482,7 +490,7 @@ async def update_workflow(
     resolved_restrict: dict[str, dict[str, Any] | None] = {}
     for t in transitions:
         resolved_restrict[str(t["name"])] = await _resolve_restrict_parameters(
-            dialect, t.get("restrict_to") or [], op_name="update_workflow"
+            dialect, t.get("restrict_to") or [], op_name="update_workflow", state=ctx.state
         )
     if not allow_lockout:
         await _guard_transition_changes(

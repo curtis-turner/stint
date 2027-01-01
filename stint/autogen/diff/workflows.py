@@ -9,7 +9,7 @@ from stint.autogen.desired import (
 )
 from stint.holders import HolderKind, is_holder_kind
 from stint.lockout import restrict_rule_parameters
-from stint.roles import casefold_role_index
+from stint.roles import resolve_declared_role_id
 
 if TYPE_CHECKING:
     from stint.state.file import StateFile
@@ -57,6 +57,8 @@ def _restrict_comparable(
     actual_params: dict[str, str] | None,
     declared: tuple[tuple[str, str], ...],
     snapshot: Snapshot,
+    desired: DesiredSnapshot | None = None,
+    state: StateFile | None = None,
 ) -> bool | None:
     """Three-way comparison of declared restrict holders against a live
     transition's restrict parameters.
@@ -71,11 +73,14 @@ def _restrict_comparable(
     declared_keys = sorted(p for t, p in declared if is_holder_kind(t, HolderKind.PERMISSION))
     declared_role_names = [p for t, p in declared if is_holder_kind(t, HolderKind.PROJECT_ROLE)]
     if declared_role_names:
-        # Role names are unique in Jira without regard to case.
-        roles_by_fold = casefold_role_index(snapshot.project_roles or {})
         declared_roles: list[str] | None = []
         for name in declared_role_names:
-            role_id = roles_by_fold.get(name.casefold())
+            role_id = resolve_declared_role_id(
+                name,
+                live_roles=snapshot.project_roles or {},
+                state_roles=getattr(state, "project_roles", None) if state is not None else None,
+                declared_roles=desired.project_roles if desired is not None else None,
+            )
             if role_id is None:
                 return None  # unresolvable role name
             declared_roles.append(role_id)
@@ -194,6 +199,8 @@ def _diff_workflows(
                 restrict_rule_parameters(live.conditions),
                 spec.restrict_to,
                 snapshot,
+                desired,
+                state,
             )
             if comparison is False:
                 needs_update = True

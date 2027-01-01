@@ -123,11 +123,16 @@ async def _resolve_permission_holder(
 ) -> str:
     """Resolve a declared holder value to Jira's ``holder.parameter`` form.
 
-    Users resolve emails via user search. projectRole holders resolve the
-    role *name* to a role id — Jira's projectRole holder parameter is the
-    id, and role ids are tenant-global (resolved via the global role
-    listing, no project needed).
+    Users resolve emails via user search. projectRole holders resolve a
+    declared Role alias through state, or a brownfield role name through
+    the global role listing. Jira's projectRole holder parameter is the id.
     """
+    from stint.holders import HolderKind, is_holder_kind
+    from stint.migrations.context import get_context
+    from stint.migrations.op._helpers import resolve_apply_role_id
+
+    if is_holder_kind(holder_type, HolderKind.PROJECT_ROLE) and holder_parameter:
+        return await resolve_apply_role_id(get_context(), holder_parameter)
     return await dialect.resolve_permission_holder(holder_type, holder_parameter)
 
 

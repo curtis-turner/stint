@@ -6,8 +6,8 @@
 ```python
 class Tracker(Project):
     __roles__ = {
-        "Administrators": [User("svc-automation@example.com")],
-        "Viewers":        [Group("all-staff")],
+        "admins":  [User("svc-automation@example.com")],
+        "viewers": [Group("all-staff")],
     }
 ```
 
@@ -66,6 +66,8 @@ class Role:
     This is not ``ProjectRole``. A grant, a security-level member, or a
     ``__roles__`` entry that names a role does not create it. A typo in a
     grant must not stand up a role every project on the site can use.
+    Holders name a declared role by alias so a rename follows the tracked
+    id. Name lookup stays for a role the schema does not declare.
 
     Declare the role explicitly. If a role with that name already exists
     (Jira seeds ``Administrators``), apply adopts it and records the id.

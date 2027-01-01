@@ -189,10 +189,16 @@ async def add_issue_security_level_member(
     # so a re-run of a member declared as an email must compare its resolved
     # form — a raw email versus recorded accountIds never matches and would
     # re-send the add every upgrade.
-    parameter = await ctx.engine.dialect.resolve_security_level_member(
-        member_type=member_type,
-        member_value=member_value,
-    )
+    from stint.holders import HolderKind, is_holder_kind
+    from stint.migrations.op._helpers import resolve_apply_role_id
+
+    if is_holder_kind(member_type, HolderKind.PROJECT_ROLE) and member_value:
+        parameter = await resolve_apply_role_id(ctx, member_value)
+    else:
+        parameter = await ctx.engine.dialect.resolve_security_level_member(
+            member_type=member_type,
+            member_value=member_value,
+        )
     recorded_token = parameter or member_type
     recorded_now = member_value in members or parameter in members or recorded_token in members
     if recorded_now:

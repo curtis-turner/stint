@@ -473,7 +473,23 @@ async def _guard_account_exempt(
             if mapping is not None and getattr(mapping, "id", ""):
                 memberships = await dialect.project_role_memberships(mapping.id, account_id)
                 held = {name.casefold() for name in memberships}
-                if held & {name.casefold() for name in role_names}:
+                from stint.roles import live_role_name, tracked_role_id
+
+                state_roles = getattr(state, "project_roles", None)
+                roles: dict[str, str] = {}
+                if any(tracked_role_id(declared, state_roles) for declared in role_names):
+                    getter = getattr(dialect, "global_project_role_ids", None)
+                    if getter is not None:
+                        roles = await getter()
+                live_names = [
+                    live_role_name(
+                        declared,
+                        live_roles=roles,
+                        state_roles=state_roles,
+                    )
+                    for declared in role_names
+                ]
+                if held & {name.casefold() for name in live_names}:
                     return True
                 break  # the first resolvable bound project is authoritative
     return False

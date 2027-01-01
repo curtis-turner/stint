@@ -40,7 +40,13 @@ from stint.fields import (
 )
 from stint.holders import HolderKind, holder_kind_key, is_holder_kind
 from stint.registry import registry
-from stint.roles import casefold_role_index, held_role_ids, role_named
+from stint.roles import (
+    casefold_role_index,
+    held_role_ids,
+    live_role_name,
+    resolve_declared_role_id,
+    role_named,
+)
 from stint.schema.permissions import ProjectRole
 from stint.schema.roles import Group, User
 from stint.schema.workflows import Permission
@@ -409,7 +415,13 @@ async def _check_roles(
     if proj_snap is None:
         return  # project existence already reported
     for role_name, actors in roles.items():
-        live = _role_named(proj_snap.roles, role_name)
+        live_name = live_role_name(
+            role_name,
+            live_roles=snapshot.project_roles or {},
+            state_roles=getattr(state, "project_roles", None),
+            declared_roles=registry.roles,
+        )
+        live = _role_named(proj_snap.roles, live_name)
         if live is None:
             report.errors.append(f"role {role_name!r} declared in __roles__ does not exist on project {report.project}")
             continue
@@ -542,7 +554,13 @@ async def _check_screen_lock_coverage(
                 f"guarded field(s) {sorted(guard_fields)} are unprotected until every rule is enabled."
             )
             continue
-        is_allowed = await allowed_writer_checker(dialect, list(guard.allowed_writers), project_id=proj_snap.id)
+        is_allowed = await allowed_writer_checker(
+            dialect,
+            list(guard.allowed_writers),
+            project_id=proj_snap.id,
+            state=state,
+            snapshot=snapshot,
+        )
         # The never-fight-the-service invariant: the declared actor — the
         # identity the guard's own reverts are authored as, and often the
         # automation identity other rules share — must be exempt.
@@ -1011,7 +1029,13 @@ async def _check_workflows(
                         resolved_users[value] = value
                 else:
                     resolved_users[value] = value
-            resolved = _declared_restrict_parameters(t.restrict_to, snapshot.project_roles, group_ids, resolved_users)
+            resolved = _declared_restrict_parameters(
+                t.restrict_to,
+                snapshot.project_roles,
+                group_ids,
+                resolved_users,
+                state=state,
+            )
             after[f"{wf_state.name}:{t.name}"] = resolved
             if resolved:
                 permission_keys.update(
@@ -1043,6 +1067,8 @@ def _declared_restrict_parameters(
     role_name_to_id: dict[str, str],
     group_name_to_id: dict[str, str],
     resolved_users: dict[str, str],
+    *,
+    state: Any = None,
 ) -> dict[str, str] | None:
     """Declared restrict holders → restrict-rule parameters (check-time
     form, best-effort). Unresolvable role/group names return None
@@ -1056,7 +1082,14 @@ def _declared_restrict_parameters(
     perms = [h.key for h in holders if isinstance(h, Permission)]
     if not (roles or groups or users or perms):
         return None
-    folded_roles = casefold_role_index(role_name_to_id)
+    from stint.roles import role_ids_by_declared
+
+    lookup = role_ids_by_declared(
+        role_name_to_id,
+        state_roles=getattr(state, "project_roles", None) if state is not None else None,
+        declared_roles=registry.roles,
+    )
+    folded_roles = casefold_role_index(lookup)
     role_ids = [folded_roles.get(n.casefold()) for n in roles]
     if roles and any(rid is None for rid in role_ids):
         return None
@@ -1161,7 +1194,17 @@ async def _check_permission_scheme(
             holder_type = holder_jira_type(holder)
             declared_value = holder_param(holder)
             try:
-                resolved = await dialect.resolve_permission_holder(holder_type, declared_value)
+                if is_holder_kind(holder_type, HolderKind.PROJECT_ROLE):
+                    resolved = resolve_declared_role_id(
+                        declared_value,
+                        live_roles=snapshot.project_roles or {},
+                        state_roles=getattr(state, "project_roles", None),
+                        declared_roles=registry.roles,
+                    )
+                    if resolved is None:
+                        resolved = await dialect.resolve_permission_holder(holder_type, declared_value)
+                else:
+                    resolved = await dialect.resolve_permission_holder(holder_type, declared_value)
             except ConfigurationError as exc:
                 report.warnings.append(
                     f"permission scheme {scheme.alias!r}: cannot resolve {holder_type} holder {declared_value!r}: {exc}"
@@ -1238,7 +1281,17 @@ async def _check_notification_scheme(
     unresolved_events: set[str] = set()
     for event_id, notification_type, parameter in scheme.declared_notifications():
         try:
-            resolved = await dialect.resolve_notification_recipient(notification_type, parameter)
+            if notification_type_key(notification_type) == "projectrole":
+                resolved = resolve_declared_role_id(
+                    parameter,
+                    live_roles=snapshot.project_roles or {},
+                    state_roles=getattr(state, "project_roles", None),
+                    declared_roles=registry.roles,
+                )
+                if resolved is None:
+                    resolved = await dialect.resolve_notification_recipient(notification_type, parameter)
+            else:
+                resolved = await dialect.resolve_notification_recipient(notification_type, parameter)
         except ConfigurationError as exc:
             report.warnings.append(
                 f"notification scheme {scheme.alias!r}: cannot resolve {notification_type} "
@@ -1344,10 +1397,23 @@ async def _check_security_scheme(
         for member in level.members:
             canonical = canonical_security_member_type(member.type) or member.type
             try:
-                resolved = await dialect.resolve_security_level_member(
-                    member_type=canonical,
-                    member_value=member.name,
-                )
+                if is_holder_kind(canonical, HolderKind.PROJECT_ROLE) and member.name:
+                    resolved = resolve_declared_role_id(
+                        member.name,
+                        live_roles=snapshot.project_roles or {},
+                        state_roles=getattr(state, "project_roles", None),
+                        declared_roles=registry.roles,
+                    )
+                    if resolved is None:
+                        resolved = await dialect.resolve_security_level_member(
+                            member_type=canonical,
+                            member_value=member.name,
+                        )
+                else:
+                    resolved = await dialect.resolve_security_level_member(
+                        member_type=canonical,
+                        member_value=member.name,
+                    )
             except ConfigurationError as exc:
                 report.warnings.append(
                     f"security scheme {scheme.alias!r}: cannot resolve {canonical} member {member.name!r}: {exc}"

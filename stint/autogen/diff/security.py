@@ -143,6 +143,8 @@ def _diff_security_schemes(
                 allow_delete=allow_delete,
                 member_params=member_params,
                 snapshot=snapshot,
+                desired=desired,
+                state=state,
             )
         project_keys = tuple(
             sorted(
@@ -213,6 +215,8 @@ def _resolve_declared_security_member(
     member: Any,
     member_params: dict[str, str] | None,
     snapshot: Snapshot,
+    desired: DesiredSnapshot | None = None,
+    state: StateFile | None = None,
 ) -> tuple[str, str, bool]:
     """Return ``(canonical type, resolved parameter, resolved)``.
 
@@ -231,7 +235,7 @@ def _resolve_declared_security_member(
             return canonical, value, False
         return canonical, resolved, True
     if is_holder_kind(canonical, HolderKind.PROJECT_ROLE) and value:
-        role_id = _project_role_id(snapshot, value)
+        role_id = _project_role_id(snapshot, value, desired=desired, state=state)
         if not role_id:
             return canonical, value, False
         return canonical, role_id, True
@@ -249,6 +253,8 @@ def _diff_security_level_members(
     allow_delete: bool,
     member_params: dict[str, str] | None,
     snapshot: Snapshot,
+    desired: DesiredSnapshot | None = None,
+    state: StateFile | None = None,
 ) -> None:
     """Add missing declared members; remove extra managed members.
 
@@ -262,7 +268,9 @@ def _diff_security_level_members(
     declared_keys: set[tuple[str, str]] = set()
     unresolved_types: set[str] = set()
     for member in declared:
-        canonical, parameter, resolved = _resolve_declared_security_member(member, member_params, snapshot)
+        canonical, parameter, resolved = _resolve_declared_security_member(
+            member, member_params, snapshot, desired, state
+        )
         if not resolved:
             unresolved_types.add(canonical)
             r.warnings.append(

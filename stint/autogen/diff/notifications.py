@@ -25,27 +25,30 @@ def _resolved_parameter(
     parameter: str,
     snapshot: Snapshot,
     member_params: dict[str, str] | None,
+    desired: DesiredSnapshot | None = None,
+    state: StateFile | None = None,
 ) -> str | None:
     """Live parameter for a declared recipient, or None when it cannot be resolved.
 
     Users resolve through ``member_params`` (email -> accountId) and fall
-    back to the declared value. Project roles resolve by name against the
-    snapshot. Groups and parameterless types pass through.
+    back to the declared value. Project roles resolve by alias through the
+    tracked id, then by Jira name. Groups and parameterless types pass
+    through.
     """
+    from stint.roles import resolve_declared_role_id
+
     key = notification_type_key(notification_type)
     if key == "user":
         if member_params and parameter in member_params:
             return member_params[parameter]
         return parameter
     if key == "projectrole":
-        role_id = snapshot.project_roles.get(parameter)
-        if role_id:
-            return role_id
-        folded = parameter.casefold()
-        for name, live_id in snapshot.project_roles.items():
-            if name.casefold() == folded:
-                return live_id
-        return None
+        return resolve_declared_role_id(
+            parameter,
+            live_roles=snapshot.project_roles or {},
+            state_roles=getattr(state, "project_roles", None) if state is not None else None,
+            declared_roles=desired.project_roles if desired is not None else None,
+        )
     return parameter
 
 
@@ -92,7 +95,7 @@ def _diff_notification_schemes(
         desired_keys: set[tuple[str, str, str]] = set()
         unresolved_events: set[str] = set()
         for event_id, notification_type, parameter in scheme.notifications:
-            resolved = _resolved_parameter(notification_type, parameter, snapshot, member_params)
+            resolved = _resolved_parameter(notification_type, parameter, snapshot, member_params, desired, state)
             if resolved is None:
                 r.warnings.append(
                     f"notification scheme {alias!r} project role {parameter!r} is not on the tenant; "

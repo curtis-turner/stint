@@ -251,6 +251,8 @@ async def allowed_writer_checker(
     writers: list[Any],
     *,
     project_id: str | None = None,
+    state: Any = None,
+    snapshot: Any = None,
 ) -> Any:
     """One shared allow-list for the guard-facing checks (``engine.check``
     drift detection and this audit).
@@ -266,7 +268,22 @@ async def allowed_writer_checker(
 
     user_ids = {await dialect.resolve_user(w.value) for w in writers if isinstance(w, User)}
     group_names = {w.name for w in writers if isinstance(w, Group)}
-    role_names = {w.name for w in writers if type(w).__name__ == "ProjectRole"}
+    from stint.registry import registry
+    from stint.roles import live_role_name
+
+    live_roles = getattr(snapshot, "project_roles", None) or {}
+    if not live_roles and hasattr(dialect, "global_project_role_ids"):
+        live_roles = await dialect.global_project_role_ids()
+    role_names = {
+        live_role_name(
+            w.name,
+            live_roles=live_roles,
+            state_roles=getattr(state, "project_roles", None) if state is not None else None,
+            declared_roles=registry.roles,
+        )
+        for w in writers
+        if type(w).__name__ == "ProjectRole"
+    }
     groups_cache: dict[str, frozenset[str]] = {}
     roles_cache: dict[str, set[str]] = {}
 
@@ -344,6 +361,7 @@ async def audit_control_fields(
             dialect,
             list(guard.allowed_writers),
             project_id=project_mapping.id if project_mapping else None,
+            state=state,
         )
     else:
         allowed_ids: set[str] = set()
