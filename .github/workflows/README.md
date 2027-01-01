@@ -3,8 +3,11 @@
 ## `ci.yml`
 
 Runs on every push to `main` and every pull request. The token is
-`contents: read`. In-progress runs on `main` are left alone; pull
-request runs cancel when a newer commit lands.
+`contents: read`. Workflow concurrency is per ref: in-progress runs on
+`main` are left alone; pull request runs cancel when a newer commit
+lands. `jira-integration` uses a separate repository-wide group, so
+only one live suite talks to Jira at a time. That live job is not
+cancelled mid-run.
 
 Jobs:
 
@@ -23,7 +26,10 @@ Jobs:
 - `jira-integration` on Python 3.13: live Jira Cloud checks. The job
   runs only when `jira-credentials` reports the three secrets present.
   Fork pull requests never receive those secrets, so the job skips and
-  the unit matrix stays green.
+  the unit matrix stays green. The job waits on the repository-wide
+  `jira-integration` concurrency group so a `main` run and a pull
+  request cannot share the tenant. A running live suite is left to
+  finish.
 
 `scripts/test-all.sh` reproduces the pytest matrix locally.
 

@@ -30,6 +30,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- CI `jira-integration` uses a repository-wide concurrency group, so a `main` push and a pull request cannot run the live Jira suite against the same tenant at the same time. A running live suite is not cancelled mid-run. Offline jobs keep the existing per-ref workflow concurrency.
 - Docs index pages list the current schema objects, including field contexts, components, versions, priorities, resolutions, roles, permission schemes, notification schemes, workflows, and automation rules.
 - Changelog history records that 0.41.1 was bumped in `47bbc95` (PR #191) and never tagged or released. Compare links cover every tagged version.
 - Workflow README cut steps name `pyproject.toml`, `stint/__init__.py`, `uv.lock`, and `CHANGELOG.md`.

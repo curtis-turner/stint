@@ -77,9 +77,15 @@ jobs:
     # Live Jira Cloud checks. GitHub leaves these secrets empty on fork
     # pull requests and when they have not been added yet; a skipped job
     # does not fail the required unit matrix.
+    # One live suite talks to the shared tenant at a time. The workflow
+    # group is per ref, so a main push and a pull request would otherwise
+    # overlap. Do not cancel a running live job: it mutates the tenant.
     needs: jira-credentials
     if: needs.jira-credentials.outputs.available == 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: jira-integration
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v8.1.0
