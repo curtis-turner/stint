@@ -1083,6 +1083,13 @@ class ProjectsMixin(CloudDialectBase):
                 if isinstance(entry, dict):
                     found_schemes.append((str(entry.get("id", "")), str(entry.get("name", ""))))
             return found_schemes
+        if kind in {"priority", "resolution"}:
+            payload = await self.client.get_json(f"{self.api_root}/{kind}")
+            if not isinstance(payload, list):
+                return []
+            return [
+                (str(entry.get("id", "")), str(entry.get("name", ""))) for entry in payload if isinstance(entry, dict)
+            ]
         paths = {
             "screen": "/screens",
             "screen_scheme": "/screenscheme",

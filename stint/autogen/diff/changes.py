@@ -585,6 +585,69 @@ class DeleteProjectRole(Change):
 
 
 @dataclass
+class CreatePriority(Change):
+    """Create a tenant priority. Cloud requires a status color."""
+
+    alias: str
+    name: str
+    description: str = ""
+    status_color: str = ""
+
+
+@dataclass
+class AdoptPriority(Change):
+    """Record an existing priority's id. Does not create."""
+
+    alias: str
+    name: str
+    priority_id: str
+
+
+@dataclass
+class UpdatePriority(Change):
+    """Rename, redescribe, or recolor a priority stint already tracks.
+
+    ``description`` and ``status_color`` are None when the declaration
+    left them empty (do not manage).
+    """
+
+    alias: str
+    name: str | None = None
+    description: str | None = None
+    status_color: str | None = None
+
+
+@dataclass
+class CreateResolution(Change):
+    """Create a tenant resolution."""
+
+    alias: str
+    name: str
+    description: str = ""
+
+
+@dataclass
+class AdoptResolution(Change):
+    """Record an existing resolution's id. Does not create."""
+
+    alias: str
+    name: str
+    resolution_id: str
+
+
+@dataclass
+class UpdateResolution(Change):
+    """Rename or redescribe a resolution stint already tracks.
+
+    ``description`` is None when the declaration left it empty.
+    """
+
+    alias: str
+    name: str | None = None
+    description: str | None = None
+
+
+@dataclass
 class CreateComponent(Change):
     alias: str
     name: str
@@ -867,7 +930,9 @@ __all__ = [
     "AddSecurityLevelMember",
     "AdoptAutomationRule",
     "AdoptComponent",
+    "AdoptPriority",
     "AdoptProjectRole",
+    "AdoptResolution",
     "AdoptVersion",
     "AdoptWorkflow",
     "AdoptWorkflowScheme",
@@ -885,8 +950,10 @@ __all__ = [
     "CreateIssueTypeScreenScheme",
     "CreateNotificationScheme",
     "CreatePermissionScheme",
+    "CreatePriority",
     "CreateProject",
     "CreateProjectRole",
+    "CreateResolution",
     "CreateScreen",
     "CreateScreenScheme",
     "CreateVersion",
@@ -945,8 +1012,10 @@ __all__ = [
     "UpdateIssueTypeScreenScheme",
     "UpdateNotificationScheme",
     "UpdatePermissionScheme",
+    "UpdatePriority",
     "UpdateProject",
     "UpdateProjectRole",
+    "UpdateResolution",
     "UpdateScreen",
     "UpdateScreenScheme",
     "UpdateSecurityLevel",

@@ -457,6 +457,7 @@ class PrioritySnapshot:
     id: str
     name: str
     description: str = ""
+    status_color: str = ""
 
 
 @dataclass(frozen=True)

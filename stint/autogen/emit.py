@@ -29,7 +29,9 @@ from stint.autogen.diff import (
     AddSecurityLevelMember,
     AdoptAutomationRule,
     AdoptComponent,
+    AdoptPriority,
     AdoptProjectRole,
+    AdoptResolution,
     AdoptVersion,
     AdoptWorkflow,
     AdoptWorkflowScheme,
@@ -47,8 +49,10 @@ from stint.autogen.diff import (
     CreateIssueTypeScreenScheme,
     CreateNotificationScheme,
     CreatePermissionScheme,
+    CreatePriority,
     CreateProject,
     CreateProjectRole,
+    CreateResolution,
     CreateScreen,
     CreateScreenScheme,
     CreateVersion,
@@ -106,8 +110,10 @@ from stint.autogen.diff import (
     UpdateIssueTypeScreenScheme,
     UpdateNotificationScheme,
     UpdatePermissionScheme,
+    UpdatePriority,
     UpdateProject,
     UpdateProjectRole,
+    UpdateResolution,
     UpdateScreen,
     UpdateScreenScheme,
     UpdateSecurityLevel,
@@ -281,9 +287,16 @@ _PHASE: dict[type, int] = {
     # Roles have no parents and grants/actors resolve them by name or id.
     CreateProjectRole: 9,
     AdoptProjectRole: 9,
+    # Catalogs have no parents. Creates sit with the other tenant objects.
+    CreatePriority: 9,
+    AdoptPriority: 9,
+    CreateResolution: 9,
+    AdoptResolution: 9,
     # A rename must land before grants, actors, and other holders that
     # resolve the role by its new name.
     UpdateProjectRole: 44,
+    UpdatePriority: 44,
+    UpdateResolution: 44,
     CreateCustomField: 10,
     CreateCustomFieldContext: 52,
     CreateIssueType: 11,
@@ -1004,6 +1017,70 @@ def _emit_update_project_role(change: Any, allow_lockout: bool = False) -> str:
     return _kwargs_call("op.update_project_role", kwargs)
 
 
+def _emit_create_priority(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [
+        f"alias={change.alias!r}",
+        f"name={change.name!r}",
+    ]
+    if change.description:
+        kwargs.append(f"description={change.description!r}")
+    if change.status_color:
+        kwargs.append(f"status_color={change.status_color!r}")
+    return _kwargs_call("op.create_priority", kwargs)
+
+
+def _emit_adopt_priority(change: Any, allow_lockout: bool = False) -> str:
+    return _kwargs_call(
+        "op.adopt_priority",
+        [
+            f"alias={change.alias!r}",
+            f"name={change.name!r}",
+            f"priority_id={change.priority_id!r}",
+        ],
+    )
+
+
+def _emit_update_priority(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    if change.status_color is not None:
+        kwargs.append(f"status_color={change.status_color!r}")
+    return _kwargs_call("op.update_priority", kwargs)
+
+
+def _emit_create_resolution(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [
+        f"alias={change.alias!r}",
+        f"name={change.name!r}",
+    ]
+    if change.description:
+        kwargs.append(f"description={change.description!r}")
+    return _kwargs_call("op.create_resolution", kwargs)
+
+
+def _emit_adopt_resolution(change: Any, allow_lockout: bool = False) -> str:
+    return _kwargs_call(
+        "op.adopt_resolution",
+        [
+            f"alias={change.alias!r}",
+            f"name={change.name!r}",
+            f"resolution_id={change.resolution_id!r}",
+        ],
+    )
+
+
+def _emit_update_resolution(change: Any, allow_lockout: bool = False) -> str:
+    kwargs = [f"alias={change.alias!r}"]
+    if change.name is not None:
+        kwargs.append(f"name={change.name!r}")
+    if change.description is not None:
+        kwargs.append(f"description={change.description!r}")
+    return _kwargs_call("op.update_resolution", kwargs)
+
+
 def _emit_delete_project_role(change: Any, allow_lockout: bool = False) -> str:
     kwargs = [f"alias={change.alias!r}"]
     if change.migrate_to:
@@ -1502,6 +1579,12 @@ _RENDERERS: dict[type, Any] = {
     AdoptProjectRole: _emit_adopt_project_role,
     UpdateProjectRole: _emit_update_project_role,
     DeleteProjectRole: _emit_delete_project_role,
+    CreatePriority: _emit_create_priority,
+    AdoptPriority: _emit_adopt_priority,
+    UpdatePriority: _emit_update_priority,
+    CreateResolution: _emit_create_resolution,
+    AdoptResolution: _emit_adopt_resolution,
+    UpdateResolution: _emit_update_resolution,
     CreateComponent: _emit_create_component,
     AdoptComponent: _emit_adopt_component,
     UpdateComponent: _emit_update_component,

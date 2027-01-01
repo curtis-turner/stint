@@ -212,6 +212,25 @@ class DesiredRole:
 
 
 @dataclass(frozen=True)
+class DesiredPriority:
+    """A declared tenant priority."""
+
+    alias: str
+    name: str
+    description: str
+    status_color: str
+
+
+@dataclass(frozen=True)
+class DesiredResolution:
+    """A declared tenant resolution."""
+
+    alias: str
+    name: str
+    description: str
+
+
+@dataclass(frozen=True)
 class DesiredRoleActors:
     """A declared ``Project.__roles__`` entry: role name -> declared actors.
 
@@ -384,6 +403,8 @@ class DesiredSnapshot:
     )
     security_schemes: dict[str, DesiredSecurityScheme] = field(default_factory=dict)
     project_roles: dict[str, DesiredRole] = field(default_factory=dict)
+    priorities: dict[str, DesiredPriority] = field(default_factory=dict)
+    resolutions: dict[str, DesiredResolution] = field(default_factory=dict)
     # dropped role alias/name -> remaining role alias/name
     role_replacements: dict[str, str] = field(default_factory=dict)
     components: dict[str, DesiredComponent] = field(default_factory=dict)
@@ -436,6 +457,8 @@ class _Scope:
     automation_rules: frozenset[str]  # aliases
     automation_rule_schemes: frozenset[str]  # aliases
     project_roles: frozenset[str]  # Role aliases
+    priorities: frozenset[str]
+    resolutions: frozenset[str]
     components: frozenset[str]
     versions: frozenset[str]
 
@@ -473,6 +496,8 @@ def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
             automation_rules=frozenset(reg.automation_rules),
             automation_rule_schemes=frozenset(reg.automation_rule_schemes),
             project_roles=frozenset(reg.roles),
+            priorities=frozenset(reg.priorities),
+            resolutions=frozenset(reg.resolutions),
             components=frozenset(reg.components),
             versions=frozenset(reg.versions),
         )
@@ -576,6 +601,10 @@ def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
     # scope even when no project references the name yet (M5). A grant that
     # merely mentions ProjectRole does not create a Role.
     project_roles = {alias for alias, role in reg.roles.items() if _declared_in_module(role)}
+    # Priorities and resolutions are tenant-global, like roles. A declaration
+    # in the schema module is in scope even when no project references it.
+    priorities = {alias for alias, item in reg.priorities.items() if _declared_in_module(item)}
+    resolutions = {alias for alias, item in reg.resolutions.items() if _declared_in_module(item)}
     scoped_keys = set(projects)
     components = {
         alias
@@ -602,6 +631,8 @@ def _scope_registry(reg: Registry, project_module: str | None) -> _Scope:
         automation_rules=frozenset(automation_rules),
         automation_rule_schemes=frozenset(automation_rule_schemes),
         project_roles=frozenset(project_roles),
+        priorities=frozenset(priorities),
+        resolutions=frozenset(resolutions),
         components=frozenset(components),
         versions=frozenset(versions),
     )
@@ -766,6 +797,24 @@ def build_desired_snapshot(
             alias=alias,
             name=role.name,
             description=role.description,
+        )
+    # ── Priorities and resolutions ───────────────────────────────────
+    for alias, priority in reg.priorities.items():
+        if alias not in scope.priorities:
+            continue
+        desired.priorities[alias] = DesiredPriority(
+            alias=alias,
+            name=priority.name,
+            description=priority.description,
+            status_color=priority.status_color,
+        )
+    for alias, resolution in reg.resolutions.items():
+        if alias not in scope.resolutions:
+            continue
+        desired.resolutions[alias] = DesiredResolution(
+            alias=alias,
+            name=resolution.name,
+            description=resolution.description,
         )
     replacements = getattr(reg, "role_replacements", {}) or {}
     for dropped, replacement in replacements.items():

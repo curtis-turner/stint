@@ -383,21 +383,30 @@ still use it.
 ## Priorities and resolutions
 
 Priority and resolution names are tenant-global catalogs. Declare the
-names the schema depends on so `stint check` can fail when the tenant
-renames or removes them:
+names the schema depends on. Apply creates a missing name, adopts a
+live name that already exists, and updates declared description or
+priority color. `stint check` still fails when a declared name is
+missing:
 
 ```python
 from stint import Priority, Resolution
 
 Priority(name="High")
+Priority(alias="urgent", name="Urgent", description="Drop everything", status_color="#FF0000")
 Resolution(name="Fixed")
+Resolution(alias="wont_do", name="Won't Do", description="Out of scope")
 ```
 
 Reflect reads `GET /rest/api/3/priority` and `GET /rest/api/3/resolution`.
-Check matches declared names exactly against that catalog. stint does
-not create, update, or delete priorities or resolutions. Priority
-schemes are a Jira Premium surface and are out of scope; check uses the
-global catalog, not per-project scheme membership.
+Check matches declared names exactly against that catalog. An empty
+`description` or `status_color` leaves the live value unmanaged, so
+adopting a seeded name does not rewrite Jira's text or color. Create
+sends `status_color` or `#808080` because Cloud requires a color, and a
+system priority `avatarId` because Cloud requires an avatar.
+Keep a stable `alias` when renaming. Dropping a declaration leaves the
+live catalog entry in place; `--allow-delete` does not remove it.
+Priority schemes are a Jira Premium surface and are out of scope; check
+uses the global catalog, not per-project scheme membership.
 
 ## Project roles
 
