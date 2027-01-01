@@ -38,6 +38,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `stint check` skips a project or project role that returns 404 on `/project/{id}/role` or `/project/{id}/role/{roleId}` during the lockout membership walk, and warns. Unscoped `stint reflect` and scoped `reflect(state=...)` already skip that 404 on the role walk.
 - Company-managed reflect skips a custom field or context that returns 404 on `/field/{id}/context` or `/field/{id}/context/{contextId}/option` after the field listing, and warns. Unscoped `stint reflect` and scoped `reflect(state=...)` / `stint check` both keep going, matching the field-scheme skip.
 - Classic field-configuration reflect skips a configuration that returns 404 on `/fieldconfiguration/{id}/fields` after the configuration listing, and warns. Unscoped `stint reflect` and scoped `reflect(state=...)` / `stint check` both keep going, matching the field-scheme skip. Direct reads of a named configuration still raise 404.
+- Company-managed reflect skips an issue-security scheme that returns 404 on `/issuesecurityschemes/{id}` or `/issuesecurityschemes/level/member` after the scheme listing, and warns. It also skips a project that returns 404 on `/project/{id}/permissionscheme` after the project listing. Unscoped `stint reflect` and scoped `reflect(state=...)` / `stint check` both keep going, matching the field-scheme skip. Direct reads of a named scheme or project binding still raise 404.
 
 ## [0.41.2] - 2026-12-29
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import warnings
 from typing import Any
 
 from stint.dialects.jira import common
@@ -22,6 +23,18 @@ from stint.holders import HolderKind, is_holder_kind
 from stint.state.snapshot import (
     PermissionSchemeSnapshot,
 )
+
+
+def _warn_skipped_404_permission_scheme_walks(kind: str, skipped: list[str]) -> None:
+    """One summary when a project permission-scheme binding 404s during reflect."""
+    if not skipped:
+        return
+    shown = ", ".join(skipped[:3])
+    more = "" if len(skipped) <= 3 else f" (+{len(skipped) - 3} more)"
+    warnings.warn(
+        f"reflection skipped {len(skipped)} {kind} that returned 404: {shown}{more}",
+        stacklevel=2,
+    )
 
 
 class PermissionsMixin(CloudDialectBase):
@@ -56,17 +69,29 @@ class PermissionsMixin(CloudDialectBase):
         if missing:
             # No bulk endpoint: one GET per project. Independent calls, so
             # they fan out. Cached per project for later lockout guards.
+            # return_exceptions keeps one vanished project from failing the
+            # whole reflect; any other error still raises. A 404 means the
+            # project disappeared after the project listing. Skip without
+            # caching so a later direct read still raises 404.
             payloads = await asyncio.gather(
                 *(
                     self.client.get_json(f"{self.api_root}/project/{project_id}/permissionscheme")
                     for project_id in missing
-                )
+                ),
+                return_exceptions=True,
             )
+            skipped_projects: list[str] = []
             for project_id, payload in zip(missing, payloads, strict=True):
+                if isinstance(payload, BaseException):
+                    if isinstance(payload, NotFoundError):
+                        skipped_projects.append(project_id)
+                        continue
+                    raise payload
                 if isinstance(payload, dict) and payload.get("id") is not None:
                     self._permission_scheme_bindings_cache[project_id] = str(payload["id"])
                 else:
                     self._permission_scheme_bindings_cache[project_id] = None
+            _warn_skipped_404_permission_scheme_walks("project permission-scheme binding(s)", skipped_projects)
         return {
             project_id: scheme_id
             for project_id in project_ids

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import warnings
 from typing import Any
 
 from stint.dialects.jira import common
@@ -24,6 +25,18 @@ from stint.state.snapshot import (
     SecurityLevelSnapshot,
     SecuritySchemeSnapshot,
 )
+
+
+def _warn_skipped_404_issue_security_walks(kind: str, skipped: list[str]) -> None:
+    """One summary when an issue-security scheme level read 404s during reflect."""
+    if not skipped:
+        return
+    shown = ", ".join(skipped[:3])
+    more = "" if len(skipped) <= 3 else f" (+{len(skipped) - 3} more)"
+    warnings.warn(
+        f"reflection skipped {len(skipped)} {kind} that returned 404: {shown}{more}",
+        stacklevel=2,
+    )
 
 
 def _security_member_snapshot(member: dict[str, Any], page: int) -> tuple[str, SecurityLevelMemberSnapshot]:
@@ -139,11 +152,28 @@ class SecurityMixin(CloudDialectBase):
         scoped_schemes = [
             scheme for scheme in schemes if scope is None or scope.includes_security(scheme.id, scheme.name)
         ]
+        # return_exceptions keeps one vanished scheme from failing the whole
+        # reflect; any other error still raises. A 404 on the level read
+        # means the scheme disappeared after the scheme listing.
         levels_list = await asyncio.gather(
-            *(self._reflect_issue_security_levels(scheme.id) for scheme in scoped_schemes)
+            *(self._reflect_issue_security_levels(scheme.id) for scheme in scoped_schemes),
+            return_exceptions=True,
         )
-        levels_by_id = {scheme.id: levels for scheme, levels in zip(scoped_schemes, levels_list, strict=True)}
+        levels_by_id: dict[str, dict[str, SecurityLevelSnapshot]] = {}
+        skipped_schemes: list[str] = []
+        vanished_ids: set[str] = set()
+        for scheme, levels in zip(scoped_schemes, levels_list, strict=True):
+            if isinstance(levels, BaseException):
+                if isinstance(levels, NotFoundError):
+                    skipped_schemes.append(f"{scheme.id} ({scheme.name})" if scheme.name else scheme.id)
+                    vanished_ids.add(scheme.id)
+                    continue
+                raise levels
+            levels_by_id[scheme.id] = levels
+        _warn_skipped_404_issue_security_walks("issue security scheme level read(s)", skipped_schemes)
         for scheme in schemes:
+            if scheme.id in vanished_ids:
+                continue
             levels = levels_by_id.get(scheme.id)
             result[scheme.id] = dataclasses.replace(
                 scheme,
