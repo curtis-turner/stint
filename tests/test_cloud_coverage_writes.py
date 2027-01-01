@@ -11,7 +11,7 @@ import respx
 
 from stint.client.auth import APITokenAuth
 from stint.client.http import JiraHTTPClient
-from stint.dialects.jira.cloud import JiraCloudDialect
+from stint.dialects.jira.cloud import JiraCloudDialect, fields_v2
 from stint.exceptions import BadRequestError, ConfigurationError, ConflictError, ReflectionError, TransportError
 from stint.state.snapshot import FieldConfigurationItemSnapshot
 
@@ -824,3 +824,82 @@ def test_reorder_nonconvergence_is_defensive():
     # Direct helper: Last/First/after already covered; keep import used.
     assert FieldConfigurationItemSnapshot(field_id="x").field_id == "x"
     _ = dialect
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_delete_custom_field_polls_async_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cloud field delete answers 303; wait until the task is COMPLETE."""
+    monkeypatch.setattr(fields_v2, "_FIELD_DELETE_POLL_DELAY", 0)
+    dialect = _dialect()
+    task_url = f"{ROOT}/task/field-del"
+    try:
+        respx.delete(f"{ROOT}/field/2").mock(return_value=httpx.Response(303, headers={"Location": task_url}))
+        polls = {"n": 0}
+
+        def _task(_request: httpx.Request) -> httpx.Response:
+            polls["n"] += 1
+            if polls["n"] == 1:
+                return httpx.Response(200, json={"status": "ENQUEUED", "self": task_url})
+            return httpx.Response(200, json={"status": "COMPLETE", "self": task_url})
+
+        respx.get(task_url).mock(side_effect=_task)
+        await dialect.delete_custom_field("2")
+        assert polls["n"] >= 2
+
+        respx.delete(f"{ROOT}/field/3").mock(
+            return_value=httpx.Response(303, json={"status": "COMPLETE", "self": f"{ROOT}/task/done"})
+        )
+        await dialect.delete_custom_field("3")
+    finally:
+        await _close(dialect)
+
+
+@pytest.mark.asyncio
+async def test_await_custom_field_delete_task_branches(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fields_v2, "_FIELD_DELETE_POLL_DELAY", 0)
+    monkeypatch.setattr(fields_v2, "_FIELD_DELETE_POLL_TIMEOUT", 0)
+    dialect = _dialect()
+    try:
+        await dialect._await_custom_field_delete("not-a-dict", "2")
+        await dialect._await_custom_field_delete({}, "2")
+        await dialect._await_custom_field_delete({"status": "COMPLETE"}, "2")
+        with pytest.raises(TransportError, match="task failed"):
+            await dialect._await_custom_field_delete({"status": "FAILED"}, "2")
+        with pytest.raises(TransportError, match="no self/location"):
+            await dialect._await_custom_field_delete({"status": "RUNNING"}, "2")
+        with pytest.raises(TransportError, match="no self/location"):
+            await dialect._await_custom_field_delete({"status": ""}, "2")
+        with pytest.raises(TransportError, match="unexpected status"):
+            await dialect._await_custom_field_delete({"status": "WEIRD", "self": "/task/1"}, "2")
+        with pytest.raises(TransportError, match="did not finish"):
+            await dialect._await_custom_field_delete({"status": "ENQUEUED", "self": "/task/1"}, "2")
+
+        monkeypatch.setattr(fields_v2, "_FIELD_DELETE_POLL_TIMEOUT", 60.0)
+        dialect.client.get_json = _async_return({"status": "COMPLETE"})  # type: ignore[method-assign]
+        await dialect._await_custom_field_delete({"location": "/task/1"}, "2")
+        dialect.client.get_json = _async_side_effect(["not-a-dict", {"status": "COMPLETE"}])  # type: ignore[method-assign]
+        await dialect._await_custom_field_delete({"status": "RUNNING", "self": "/task/1"}, "2")
+        dialect.client.get_json = _async_side_effect(  # type: ignore[method-assign]
+            [{"status": "CANCEL_REQUESTED", "self": "/task/1"}, {"status": "CANCELLED"}]
+        )
+        with pytest.raises(TransportError, match="task failed"):
+            await dialect._await_custom_field_delete({"status": "CANCEL_REQUESTED", "self": "/task/1"}, "2")
+    finally:
+        await _close(dialect)
+
+
+def _async_return(value: Any):
+    async def _inner(*_args: Any, **_kwargs: Any) -> Any:
+        return value
+
+    return _inner
+
+
+def _async_side_effect(values: list[Any]):
+    remaining = list(values)
+
+    async def _inner(*_args: Any, **_kwargs: Any) -> Any:
+        return remaining.pop(0)
+
+    return _inner

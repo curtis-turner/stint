@@ -45,6 +45,13 @@ from stint.state.snapshot import (
 
 _T = TypeVar("_T")
 
+# Cloud DELETE /field/{id} answers 303 with a task bean. Poll until the
+# field is actually gone; treating 303 as success left the field visible.
+_FIELD_DELETE_POLL_TIMEOUT = 60.0
+_FIELD_DELETE_POLL_DELAY = 0.5
+_FIELD_DELETE_IN_PROGRESS = frozenset({"ENQUEUED", "RUNNING", "CANCEL_REQUESTED"})
+_FIELD_DELETE_FAILED = frozenset({"FAILED", "CANCELLED", "KILLED", "ERROR", "DEAD"})
+
 
 class FieldsV2Mixin(CloudDialectBase):
     """Mixin: Custom fields, field configurations, and Field Schemes."""
@@ -559,9 +566,50 @@ class FieldsV2Mixin(CloudDialectBase):
         return created
 
     async def delete_custom_field(self, field_id: str) -> None:
-        await self.client.delete(f"{self.api_root}/field/{field_id}")
+        """Delete a custom field and wait for Cloud's async task.
+
+        ``DELETE /rest/api/3/field/{id}`` answers 303 with a task-progress
+        bean. Returning on that 303 left the field visible to a later
+        name lookup, which is what the live suite saw after downgrade.
+        A synchronous 204 still counts as done.
+        """
+        task = await self.client.delete_for_task(f"{self.api_root}/field/{field_id}")
+        await self._await_custom_field_delete(task, field_id)
         self._invalidate_all_field_ids()
         self._default_context_id_cache.pop(field_id, None)
+
+    async def _await_custom_field_delete(self, task: Any, field_id: str) -> None:
+        """Poll a custom-field delete task until COMPLETE or a terminal failure."""
+        if not isinstance(task, dict) or not task:
+            return
+        deadline = asyncio.get_running_loop().time() + _FIELD_DELETE_POLL_TIMEOUT
+        while True:
+            raw_status = task.get("status")
+            status = str(raw_status).upper() if raw_status not in (None, "") else None
+            if status == "COMPLETE":
+                return
+            if status in _FIELD_DELETE_FAILED:
+                raise TransportError(f"custom field {field_id} delete task failed: {str(task)[:300]}")
+            poll_path = task.get("self") or task.get("location")
+            if not poll_path:
+                detail = status or "no status"
+                raise TransportError(
+                    f"custom field {field_id} delete is not complete ({detail}) and the "
+                    f"task carries no self/location link to poll: {str(task)[:300]}"
+                )
+            if status is not None and status not in _FIELD_DELETE_IN_PROGRESS:
+                raise TransportError(
+                    f"custom field {field_id} delete task failed: unexpected status {status}: {str(task)[:300]}"
+                )
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TransportError(
+                    f"custom field {field_id} delete did not finish within "
+                    f"{_FIELD_DELETE_POLL_TIMEOUT:.0f}s; check {poll_path}"
+                )
+            await asyncio.sleep(_FIELD_DELETE_POLL_DELAY)
+            nxt = await self.client.get_json(str(poll_path))
+            if isinstance(nxt, dict):
+                task = nxt
 
     async def update_custom_field(
         self,
