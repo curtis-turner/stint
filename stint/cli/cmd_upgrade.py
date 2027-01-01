@@ -21,7 +21,7 @@ from stint.migrations.loader import load_migrations
 from stint.migrations.runner import downgrade as run_downgrade
 from stint.migrations.runner import upgrade as run_upgrade
 from stint.state.file import StateFile
-from stint.state.lock import StateLock
+from stint.state.tenant_lock import hold_apply_locks
 
 AuthMode = Literal["pat", "basic", "api-token"]
 DialectName = Literal["jira_cloud", "jira_cloud_tmp"]
@@ -53,6 +53,13 @@ async def upgrade(
         bool,
         Parameter(negative=(), help="Break an existing state lock before acquiring. Use when a lock is stuck."),
     ] = False,
+    tenant_lock: Annotated[
+        bool,
+        Parameter(
+            negative=(),
+            help="Also take the optional tenant-side Jira lock so applies serialize across machines.",
+        ),
+    ] = False,
 ) -> int:
     """Run pending migrations against an env."""
     state = default_state_path(state, env)
@@ -73,7 +80,13 @@ async def upgrade(
         # Lock before load (H3): a state file read before the lock can be
         # stale by the time we hold it, and this file's whole-file saves
         # would clobber whatever another process applied in between.
-        with StateLock(state, force_unlock=force_unlock):
+        async with hold_apply_locks(
+            state,
+            force_unlock=force_unlock,
+            tenant_lock=tenant_lock,
+            client=engine.client,
+            env=env,
+        ):
             state_file = _load_or_init_state(state, env=env, jira_url=url)
             applied = await run_upgrade(engine, state_file, graph, state, target=to)
     finally:
@@ -116,6 +129,13 @@ async def downgrade(
         bool,
         Parameter(negative=(), help="Break an existing state lock before acquiring. Use when a lock is stuck."),
     ] = False,
+    tenant_lock: Annotated[
+        bool,
+        Parameter(
+            negative=(),
+            help="Also take the optional tenant-side Jira lock so applies serialize across machines.",
+        ),
+    ] = False,
 ) -> int:
     """Roll back to a prior revision."""
     state = default_state_path(state, env)
@@ -135,7 +155,13 @@ async def downgrade(
     target: str | None = None if revision == "base" else revision
     try:
         # Lock before load (H3) — same stale-state hazard as `upgrade` above.
-        with StateLock(state, force_unlock=force_unlock):
+        async with hold_apply_locks(
+            state,
+            force_unlock=force_unlock,
+            tenant_lock=tenant_lock,
+            client=engine.client,
+            env=env,
+        ):
             state_file = _load_or_init_state(state, env=env, jira_url=url)
             reversed_migrations = await run_downgrade(
                 engine,

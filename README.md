@@ -312,7 +312,8 @@ solution is planned.
   the local filesystem. The lock records hostname and PID. A same-host lock
   whose PID is gone is reclaimed automatically; `--force-unlock` breaks a
   lock that still looks live. The lock serializes applies on one machine,
-  not across teammates or CI on different machines.
+  not across teammates or CI on different machines. `--tenant-lock` optionally
+  adds a Jira entity-property lock so applies can serialize across machines.
 - **Coordinate writers.** Two people running `upgrade` against the same tenant
   at once can double-apply ops and diverge the state file. The supported
   multi-writer pattern is **CI on `main`**: pipeline concurrency serializes

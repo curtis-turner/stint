@@ -44,6 +44,30 @@ teammates or CI runners on different machines. Two applies against the
 same tenant at once can double-apply ops (Jira admin REST has no
 transactions) and diverge the state file.
 
+## Optional tenant lock
+
+`upgrade`, `downgrade`, `stamp`, and `apply` accept `--tenant-lock`. When
+that flag is set, stint also writes an advisory marker into Jira: the
+entity property `stint.apply.lock` on the lowest-id global issue type.
+Every Cloud tenant already has those issue types, so the lock works
+before the first project exists. The account needs Administer Jira, the
+same permission the configuration plane already requires.
+
+Acquire reads the property, writes a record with hostname, PID, acquire
+time, and a unique token, then reads it back. If another writer won the
+race, the command stops. Release deletes the property only when the token
+still matches. `--force-unlock` also clears a stuck tenant lock.
+
+The tenant lock is opt-in and advisory. Jira entity-property writes are
+last-write-wins, not compare-and-swap. A crashed holder leaves the
+property in place: this process cannot probe a PID on another machine.
+Pass `--force-unlock --tenant-lock` when you know no other apply is
+running.
+
+```console
+$ stint upgrade --env prod --tenant-lock
+```
+
 ## Multi-writer pattern: CI on main
 
 The supported way to share a tenant across people is to apply from CI on
@@ -53,6 +77,5 @@ to the application repository. Developers run `stint revision` and
 `stint check` locally; `stint upgrade` against a shared environment runs
 in that pipeline.
 
-A tenant-side advisory lock, which would serialize applies across
-machines through Jira itself, is tracked separately and is not part of
-this local lock.
+`--tenant-lock` is the optional extra when applies can start from more
+than one machine and CI concurrency is not the serializer.

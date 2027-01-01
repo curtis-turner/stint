@@ -8,7 +8,7 @@ Practical walkthroughs for the two halves of stint. Read in order if you're new;
 | [Schema as code](schema.md) | Custom fields, screens, schemes, issue types, projects, security schemes, validation |
 | [Team-managed projects](team-managed.md) | Experimental TMP dialect, internal APIs, opt-in risk |
 | [Migrations](migrations.md) | Revision graph, autogeneration, the `op` namespace, brownfield `stamp` |
-| [State and locking](state-and-locking.md) | State file, local lock, stale reclaim, `--force-unlock`, CI on `main` |
+| [State and locking](state-and-locking.md) | State file, local lock, optional tenant lock, `--force-unlock`, CI on `main` |
 | [Querying and writing](querying.md) | Sync/async sessions, identity mapping, dirty tracking, JQL, partial commits |
 | [CLI reference](cli.md) | Every command and the shared flags |
 
