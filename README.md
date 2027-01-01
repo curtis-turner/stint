@@ -247,39 +247,48 @@ Two full, runnable walkthroughs against a real Jira Cloud tenant, each about
   (full-replacement, no migration files) and a different command (`stint
   apply`, terraform-style plan + confirm).
 
-## What ships in 0.1
+## What ships
 
-- **Jira Cloud (only target in 0.1)**: company-managed and team-managed
-  projects, validated against a live Cloud tenant.
+- **Jira Cloud**: company-managed and team-managed projects, validated
+  against a live Cloud tenant.
 - Company-managed field configuration: stint probes each tenant for
   Atlassian's Field Schemes API (`/config/fieldschemes`) and routes
   field-configuration reads/writes to it automatically. Tenants still on
   the classic API keep using `/fieldconfiguration`; schema authors see no
   difference. This tracks Atlassian's May 2026 retirement of classic field
   configurations.
-- Schema plane: custom fields, screens, screen schemes, issue type
-  screen schemes, field configurations, field configuration schemes,
-  issue types, projects, issue security schemes, project role actors
-  (`__roles__`), and permission schemes (`__permission_scheme__`) — with
-  plan-time and apply-time lockout guards for the owning service account.
+- Schema plane: custom fields and field contexts, screens (including named
+  tabs), screen schemes, issue type screen schemes, field configurations,
+  field configuration schemes, issue types, projects, components, versions,
+  issue security schemes, project roles, project role actors (`__roles__`),
+  permission schemes (`__permission_scheme__`), notification schemes
+  (`__notification_scheme__`), workflows, workflow schemes
+  (`__workflow_scheme__`), automation rules, and the control-field guard —
+  with plan-time and apply-time lockout guards for the owning service
+  account. `Priority` and `Resolution` declare tenant catalog names the
+  schema depends on.
 - Migrations: autogenerate, multi-head merge, upgrade, downgrade,
-  brownfield stamp, idempotent ops, advisory lock, `429`/`503` retry.
-- Data plane: reads and writes, identity map, dirty tracking, ADF
-  wrapping for Cloud descriptions.
+  brownfield stamp, idempotent ops, advisory lock, optional tenant lock,
+  `429`/`503` retry.
+- Data plane: reads and writes, identity map, dirty tracking, ADF wrap on
+  Cloud writes and parse on reads.
 - Cloud team-managed projects: project create with style tracking, CMP-only
-  ops fail loud with a Jira UI deep link. Per-issuetype inline screen field
-  lists deferred until Atlassian exposes them through REST.
+  ops fail loud with a Jira UI deep link. Work types, project-scoped
+  fields, field order, and required flags apply through `stint apply`.
 
-## What does not ship in 0.1
+## What does not ship
 
-- Workflows and workflow schemes.
-- Notification schemes.
-- ADF parsing on reads (writes wrap plain text correctly).
+- Jira Data Center.
+- Priority schemes (Jira Premium). Check uses the global catalog.
+- Team-managed workflows, statuses, and transitions.
 - Backends other than Jira. The dialect protocol is the extension point.
 
 ## CLI
 
 ```
+stint validate   Run schema-level checks on a Python schema module.
+stint doctor     Read-only permission preflight for the authenticated account.
+stint check      Runtime schema check against the live tenant.
 stint reflect    Reflect a Jira instance into a snapshot and print it.
 stint revision   Create a migration (empty, --merge, or --autogenerate).
 stint stamp      Brownfield: match aliases against existing Jira, populate state.
@@ -288,7 +297,6 @@ stint downgrade  Roll back to a specific revision.
 stint apply      Reflect + diff + write in one run (team-managed / jira_cloud_tmp only).
 stint current    Show the env's current revision.
 stint history    List migrations in revision order.
-stint validate   Run schema-level checks on a Python schema module.
 ```
 
 ## State files
