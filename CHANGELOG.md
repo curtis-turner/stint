@@ -35,6 +35,7 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Custom field delete waits for Cloud's async task. `DELETE /rest/api/3/field/{id}` answers 303 with a task bean; treating that 303 as finished left the field visible to a later lookup, including the live suite's check that a downgraded throwaway field is gone.
 - Company-managed reflect skips a project that returns 404 on `/project/{key}/component` or `/project/{key}/version` after the project listing, and warns. Unscoped `stint reflect` and scoped `reflect(state=...)` both keep going, matching project-role reflection.
 - Field-scheme reflect skips a scheme that returns 404 on `/config/fieldschemes/{id}/fields` after the scheme listing, and warns. Unscoped `stint reflect` and scoped `reflect(state=...)` both keep going, matching the project component/version skip.
+- `stint check` skips a project or project role that returns 404 on `/project/{id}/role` or `/project/{id}/role/{roleId}` during the lockout membership walk, and warns. Unscoped `stint reflect` and scoped `reflect(state=...)` already skip that 404 on the role walk.
 
 ## [0.41.2] - 2026-12-29
 

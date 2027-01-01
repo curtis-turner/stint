@@ -34,7 +34,7 @@ from stint.state.snapshot import (
 
 
 def _warn_skipped_404_role_reads(kind: str, skipped: list[str]) -> None:
-    """One summary when a role listing or actor GET 404s during reflect."""
+    """One summary when a role listing or actor GET 404s during reflect or check."""
     if not skipped:
         return
     shown = ", ".join(skipped[:3])
@@ -892,8 +892,12 @@ class ProjectsMixin(CloudDialectBase):
     async def project_role_memberships(self, project_id: str, account_id: str) -> set[str]:
         """Names of the project roles ``account_id`` is an actor of.
 
-        Used by the lockout guard (plan time and op time). Cached per
-        (project, account) for the life of the dialect instance.
+        Used by the lockout guard (plan time and op time) and by
+        ``stint check``. Cached per (project, account) for the life of the
+        dialect instance. A 404 on the project role listing or on one
+        role's actor read means that project or role disappeared mid-walk:
+        skip it and warn, matching project-role reflection. Other errors
+        still raise.
         """
         cache_key = (project_id, account_id)
         cached = self._role_membership_cache.get(cache_key)
@@ -901,16 +905,30 @@ class ProjectsMixin(CloudDialectBase):
             return cached
         groups = {name.casefold() for name in await self.user_groups(account_id)}
         memberships: set[str] = set()
-        role_items = list((await self.get_project_roles(project_id)).items())
+        try:
+            roles = await self.get_project_roles(project_id)
+        except NotFoundError:
+            _warn_skipped_404_role_reads("project role listing(s)", [project_id])
+            self._role_membership_cache[cache_key] = memberships
+            return memberships
+        role_items = list(roles.items())
         actors_list = await asyncio.gather(
-            *(self.get_project_role_actors(project_id, role_id) for _role_name, role_id in role_items)
+            *(self.get_project_role_actors(project_id, role_id) for _role_name, role_id in role_items),
+            return_exceptions=True,
         )
-        for (role_name, _role_id), actors in zip(role_items, actors_list, strict=True):
+        skipped_roles: list[str] = []
+        for (role_name, role_id), actors in zip(role_items, actors_list, strict=True):
+            if isinstance(actors, BaseException):
+                if isinstance(actors, NotFoundError):
+                    skipped_roles.append(f"{project_id}/{role_id} ({role_name!r})")
+                    continue
+                raise actors
             held = any(a.type == "user" and a.parameter == account_id for a in actors) or any(
                 a.type == "group" and a.parameter.casefold() in groups for a in actors
             )
             if held:
                 memberships.add(role_name)
+        _warn_skipped_404_role_reads("project role actor read(s)", skipped_roles)
         self._role_membership_cache[cache_key] = memberships
         return memberships
 
