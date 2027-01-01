@@ -27,6 +27,10 @@ numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - HTTP 429 responses are retried five times (was three) with the existing exponential backoff. `Retry-After` is still honored and capped at 60 seconds. After those retries the error says Jira rate-limited the request.
 
+### Fixed
+
+- Company-managed reflect skips a project that returns 404 on `/project/{key}/component` or `/project/{key}/version` after the project listing, and warns. Unscoped `stint reflect` and scoped `reflect(state=...)` both keep going, matching project-role reflection.
+
 ## [0.41.2] - 2026-12-29
 
 ### Added
