@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import warnings
 from typing import Any
 
 from stint.dialects.jira import common
@@ -13,11 +14,24 @@ from stint.exceptions import (
     AuthenticationError,
     BadRequestError,
     ConfigurationError,
+    NotFoundError,
     PermissionError,
     ReflectionError,
 )
 from stint.registry import registry
 from stint.state.snapshot import ComponentSnapshot, ProjectSnapshot, VersionSnapshot
+
+
+def _warn_skipped_404_project_walks(kind: str, skipped: list[str]) -> None:
+    """One summary when a component or version listing 404s during reflect."""
+    if not skipped:
+        return
+    shown = ", ".join(skipped[:3])
+    more = "" if len(skipped) <= 3 else f" (+{len(skipped) - 3} more)"
+    warnings.warn(
+        f"reflection skipped {len(skipped)} {kind} that returned 404: {shown}{more}",
+        stacklevel=2,
+    )
 
 
 def _lead_account_id(payload: dict[str, Any]) -> str:
@@ -80,16 +94,35 @@ class ComponentsMixin(CloudDialectBase):
         scoped = [proj for proj in projects.values() if scope is None or scope.includes_project(proj.id, proj.key)]
         if not scoped:
             return {}, {}
-        component_bundles, version_bundles = await asyncio.gather(
-            asyncio.gather(*(self._reflect_project_components(proj) for proj in scoped)),
-            asyncio.gather(*(self._reflect_project_versions(proj) for proj in scoped)),
+        # return_exceptions keeps one vanished project from failing the whole
+        # reflect; any other error still raises. A 404 on either listing means
+        # the project disappeared after the project search.
+        component_results, version_results = await asyncio.gather(
+            asyncio.gather(
+                *(self._reflect_project_components(proj) for proj in scoped),
+                return_exceptions=True,
+            ),
+            asyncio.gather(
+                *(self._reflect_project_versions(proj) for proj in scoped),
+                return_exceptions=True,
+            ),
         )
         components: dict[str, ComponentSnapshot] = {}
         versions: dict[str, VersionSnapshot] = {}
-        for bundle in component_bundles:
-            components.update(bundle)
-        for bundle in version_bundles:
-            versions.update(bundle)
+        skipped_projects: list[str] = []
+        for proj, component_bundle, version_bundle in zip(scoped, component_results, version_results, strict=True):
+            component_missing = isinstance(component_bundle, NotFoundError)
+            version_missing = isinstance(version_bundle, NotFoundError)
+            if isinstance(component_bundle, BaseException) and not component_missing:
+                raise component_bundle
+            if isinstance(version_bundle, BaseException) and not version_missing:
+                raise version_bundle
+            if component_missing or version_missing:
+                skipped_projects.append(f"{proj.id} ({proj.key})")
+                continue
+            components.update(component_bundle)
+            versions.update(version_bundle)
+        _warn_skipped_404_project_walks("project component or version listing(s)", skipped_projects)
         return components, versions
 
     async def _reflect_project_components(self, project: ProjectSnapshot) -> dict[str, ComponentSnapshot]:

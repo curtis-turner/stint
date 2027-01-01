@@ -359,7 +359,9 @@ Version(
 `project` is the project key or the `Project` subclass. Apply creates the
 object after the project exists. If a same-named object is already on that
 project, autogenerate emits `adopt_component` / `adopt_version`. An empty
-component `lead` or version date is left unmanaged.
+component `lead` or version date is left unmanaged. Reflect skips a project
+that returns 404 on `/project/{key}/component` or `/project/{key}/version`
+after the project listing, and warns.
 
 A component or version the schema drops stays in Jira until revision runs
 with `--allow-delete`. If issues still use it, declare the remaining object
