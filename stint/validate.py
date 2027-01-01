@@ -137,8 +137,9 @@ def validate() -> list[str]:
         # __roles__, the names must match exactly (case-insensitive), so a
         # typo'd holder does not silently grant to a different role.
         roles = getattr(project_cls, "__roles__", None) or {}
-        declared_role_names = {name.lower() for name in roles}
-        declared_role_names.update(role.name.lower() for role in registry.roles.values())
+        from stint.roles import declared_holder_keys
+
+        declared_role_names = declared_holder_keys(roles, registry.roles)
         if ps is not None and declared_role_names:
             for permission, holders in (getattr(ps, "grants", {}) or {}).items():
                 for holder in holders:
@@ -195,12 +196,16 @@ def validate() -> list[str]:
     # case-insensitive cross-check as permission-scheme grants; project
     # roles are tenant-global), so a typo'd restrict does not silently
     # hand the transition to a different role.
-    declared_role_names = {
-        name.lower()
-        for project_cls in registry.projects.values()
-        for name in (getattr(project_cls, "__roles__", None) or {})
-    }
-    declared_role_names.update(role.name.lower() for role in registry.roles.values())
+    from stint.roles import declared_holder_keys
+
+    declared_role_names = declared_holder_keys(
+        (
+            name
+            for project_cls in registry.projects.values()
+            for name in (getattr(project_cls, "__roles__", None) or {})
+        ),
+        registry.roles,
+    )
     if declared_role_names:
         for wf_alias, workflow in registry.workflows.items():
             for transition in getattr(workflow, "transitions", ()) or ():

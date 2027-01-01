@@ -232,7 +232,7 @@ class DesiredResolution:
 
 @dataclass(frozen=True)
 class DesiredRoleActors:
-    """A declared ``Project.__roles__`` entry: role name -> declared actors.
+    """A declared ``Project.__roles__`` entry: role alias or name -> declared actors.
 
     ``actors`` entries are ``(type, value)`` pairs where ``type`` is
     ``"user"`` or ``"group"`` and ``value`` is the declared email/accountId
@@ -247,9 +247,11 @@ class DesiredRoleActors:
 class DesiredPermissionGrant:
     """One declared permission-scheme grant.
 
-    ``holder_parameter`` is the *declared* value: project role name, user
-    email/accountId, group name, or "" for parameterless holders. Ops
-    resolve role names to role ids and emails to accountIds at apply time.
+    ``holder_parameter`` is the *declared* value: Role alias or brownfield
+    project role name, user email/accountId, group name, or "" for
+    parameterless holders. Ops resolve aliases through the tracked id,
+    brownfield role names to role ids, and emails to accountIds at apply
+    time.
     """
 
     permission: str

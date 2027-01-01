@@ -153,6 +153,49 @@ async def _live_role_id(ctx: MigrationContext, name: str) -> str | None:
     return str(found) if found else None
 
 
+async def resolve_apply_role_id(
+    ctx: MigrationContext,
+    declared: str,
+    *,
+    project_id: str | None = None,
+) -> str:
+    """Role id for a declared alias or brownfield name at apply time.
+
+    ``stint upgrade`` does not load the schema, so a tracked alias resolves
+    through state. An undeclared role still looks up by Jira name.
+    """
+    from stint.roles import tracked_role_id
+
+    tracked = tracked_role_id(declared, ctx.state.project_roles)
+    if tracked:
+        return tracked
+    if project_id is not None:
+        return await ctx.engine.dialect.resolve_project_role_id(project_id, declared)
+    return await ctx.engine.dialect.get_global_role_id(declared)
+
+
+async def live_apply_role_name(
+    ctx: MigrationContext,
+    declared: str,
+    *,
+    project_id: str | None = None,
+) -> str:
+    """Current Jira name for a declared alias, or ``declared`` when untracked."""
+    from stint.roles import tracked_role_id
+
+    tracked = tracked_role_id(declared, ctx.state.project_roles)
+    if not tracked:
+        return declared
+    if project_id is not None:
+        roles = await ctx.engine.dialect.get_project_roles(project_id)
+    else:
+        roles = await ctx.engine.dialect.global_project_role_ids()
+    for name, role_id in roles.items():
+        if str(role_id) == tracked:
+            return name
+    return declared
+
+
 def _refuse_tmp(
     project: Any,
     project_alias: str,
@@ -226,5 +269,7 @@ __all__ = [
     "_resume_automation_uuid",
     "_resume_named",
     "_write_pending",
+    "live_apply_role_name",
+    "resolve_apply_role_id",
     "unsupported",
 ]

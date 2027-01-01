@@ -67,7 +67,7 @@ class SecurityLevelMember:
 
     - ``user`` — email or raw accountId (emails resolve at apply time)
     - ``group`` — group name
-    - ``projectRole`` — project role *name* (resolved to the role id at apply)
+    - ``projectRole`` — Role alias, or a brownfield Jira role name (resolved to the role id at apply)
     - ``applicationRole`` — application key, or empty for any logged-in user
     - ``reporter`` / ``assignee`` / ``projectLead`` — no parameter
 

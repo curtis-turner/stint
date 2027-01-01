@@ -107,7 +107,7 @@ def _diff_automation_rules(
             )
             continue
 
-        comparison = _rule_payload_comparable(want, actual, state, member_params, snapshot)
+        comparison = _rule_payload_comparable(want, actual, state, member_params, snapshot, desired)
         # The payload's name is dropped by the normalization (the op's name
         # parameter owns it), so a declared rename is detected here.
         name_drift = mapping.name != want.name
@@ -216,6 +216,7 @@ def _rule_payload_comparable(
     state: StateFile,
     member_params: dict[str, str] | None,
     snapshot: Snapshot,
+    desired: DesiredSnapshot | None = None,
 ) -> bool | None:
     """Three-way payload comparison (True equal / False drift / None unknown).
 
@@ -224,7 +225,7 @@ def _rule_payload_comparable(
     ids need a live lookup): the apply-time resolution is authoritative, the
     diff degrades to a skip warning like the workflow restrict comparison.
     """
-    resolved = _diff_resolve_refs(want.refs, state, member_params, snapshot)
+    resolved = _diff_resolve_refs(want.refs, state, member_params, snapshot, desired)
     mapping_refs = state.automation_rules[want.alias].refs if want.alias in state.automation_rules else {}
     if resolved is None and mapping_refs:
         # Fall back to the refs a previous apply resolved (recorded in
@@ -262,6 +263,7 @@ def _diff_resolve_refs(
     state: StateFile,
     member_params: dict[str, str] | None,
     snapshot: Snapshot,
+    desired: DesiredSnapshot | None = None,
 ) -> dict[str, str] | None:
     """Resolve declared refs to substitution values for the diff, or None.
 
@@ -288,7 +290,7 @@ def _diff_resolve_refs(
                 return None
             out[placeholder] = resolved
         elif kind == "role":
-            resolved = _project_role_id(snapshot, declared)
+            resolved = _project_role_id(snapshot, declared, desired=desired, state=state)
             if resolved is None:
                 return None
             out[placeholder] = resolved

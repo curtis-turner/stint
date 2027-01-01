@@ -6,8 +6,9 @@
 
 Holder types a grant list accepts:
 
-- ``ProjectRole("Name")`` — members of a project role (managed with
-  ``Project.__roles__``).
+- ``ProjectRole("alias")`` — members of a declared project role, keyed by
+  the ``Role`` alias. A role the schema does not declare uses its Jira
+  name. Membership is managed with ``Project.__roles__``.
 - ``Group("name")`` / ``User("email-or-accountId")`` — shared value types
   from ``stint.schema.roles``.
 - ``ApplicationRole("jira-software")`` — users with access to an
@@ -118,10 +119,12 @@ _PARAMETERLESS_HOLDER_TYPES: frozenset[str] = frozenset(
 
 @dataclass(frozen=True)
 class ProjectRole:
-    """Grant holder: members of the named project role.
+    """Grant holder: members of a project role.
 
-    Declared by role *name*; resolved to Jira's role id (the ``holder``
-    parameter the permission-scheme API uses) at apply time.
+    When the schema declares a ``Role``, pass that role's alias so a later
+    rename follows the tracked id. A role the schema does not declare is
+    named by its Jira name. Apply resolves either form to the role id the
+    permission-scheme API uses.
     """
 
     name: str

@@ -25,6 +25,8 @@ from stint.migrations.op._helpers import (
     _require_existing,
     _resume_named,
     _write_pending,
+    live_apply_role_name,
+    resolve_apply_role_id,
 )
 from stint.state.file import (
     ProjectMapping,
@@ -152,9 +154,10 @@ async def _add_lead_to_role(ctx: Any, project_id: str, role_name: str, account_i
     POST /project grants the lead no role; tenants whose default permission
     scheme grants BROWSE_PROJECTS only through project roles leave the lead
     unable to browse the project they own (see Project.__lead_role__)."""
+    live_name = await live_apply_role_name(ctx, role_name, project_id=project_id)
     await ctx.engine.dialect.add_project_role_actor(
         project_id,
-        role_name=role_name,
+        role_name=live_name,
         account_id=account_id,
     )
 
@@ -299,7 +302,7 @@ async def add_project_role_actor(
     actor_type = kind.value
     parameter = await ctx.engine.dialect.resolve_user(actor_value) if kind is HolderKind.USER else actor_value
     recorded = project.role_actors.setdefault(role_name, [])
-    role_id = await ctx.engine.dialect.resolve_project_role_id(project.id, role_name)
+    role_id = await resolve_apply_role_id(ctx, role_name, project_id=project.id)
     recorded_now = any(m.get("type") == actor_type and m.get("parameter") == parameter for m in recorded)
     if recorded_now:
         live = await ctx.engine.dialect.get_project_role_actors(project.id, role_id)
@@ -345,15 +348,16 @@ async def remove_project_role_actor(
     actor_type = kind.value
     dialect = ctx.engine.dialect
     if not allow_lockout:
+        live_name = await live_apply_role_name(ctx, role_name, project_id=project.id)
         await _guard_role_removal(
             dialect,
             project_id=project.id,
-            role_name=role_name,
+            role_name=live_name,
             actor_type=actor_type,
             actor_parameter=actor_parameter,
             required=required_permissions or list(DEFAULT_ROLE_GUARD_PERMISSIONS),
         )
-    role_id = await dialect.resolve_project_role_id(project.id, role_name)
+    role_id = await resolve_apply_role_id(ctx, role_name, project_id=project.id)
     if is_holder_kind(actor_type, HolderKind.USER):
         await dialect.remove_project_role_actor(project.id, role_id=role_id, user=actor_parameter)
     else:

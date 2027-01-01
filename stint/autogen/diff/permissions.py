@@ -9,7 +9,7 @@ from stint.autogen.desired import (
 )
 from stint.autogen.diff.notifications import live_notification_uses_role
 from stint.holders import HolderKind, holder_kind_key, is_holder_kind
-from stint.roles import casefold_role_index, role_named
+from stint.roles import casefold_role_index, live_role_name, resolve_declared_role_id, role_named
 from stint.schema.notifications import notification_type_key
 
 if TYPE_CHECKING:
@@ -88,7 +88,9 @@ def _diff_permission_schemes(
         declared_resolved: set[tuple[str, str, str]] = set()
         unresolved_role_permissions: set[str] = set()
         for grant in want.grants:
-            resolved = _resolve_grant_parameter(grant.holder_type, grant.holder_parameter, member_params, snapshot)
+            resolved = _resolve_grant_parameter(
+                grant.holder_type, grant.holder_parameter, member_params, snapshot, desired, state
+            )
             if resolved is None:
                 # The role name is not in the snapshot, so the live role id
                 # cannot be matched. Removing a live projectRole grant for
@@ -149,27 +151,44 @@ def _resolve_grant_parameter(
     holder_parameter: str,
     member_params: dict[str, str] | None,
     snapshot: Snapshot,
+    desired: DesiredSnapshot | None = None,
+    state: StateFile | None = None,
 ) -> str | None:
     """Resolve a declared grant holder parameter to Jira's holder form.
 
     Users: email → accountId via ``member_params`` (fallback: the declared
-    value, assumed already-resolved). projectRole: role name → role id via
-    the snapshot's global role map, or None when the name is unresolved.
-    An unresolved role still emits the grant so apply-time lookup can fail
-    loudly, and the caller must not treat "" as that role's id. Everything
-    else passes through.
+    value, assumed already-resolved). projectRole: alias or name → role id
+    via the tracked id, declared Role, or snapshot name map. None when the
+    holder is unresolved. An unresolved role still emits the grant so
+    apply-time lookup can fail loudly, and the caller must not treat "" as
+    that role's id. Everything else passes through.
     """
     if is_holder_kind(holder_type, HolderKind.USER):
         return (member_params or {}).get(holder_parameter, holder_parameter)
     if is_holder_kind(holder_type, HolderKind.PROJECT_ROLE):
-        return _project_role_id(snapshot, holder_parameter)
+        return _project_role_id(snapshot, holder_parameter, desired=desired, state=state)
     return holder_parameter
 
 
-def _project_role_id(snapshot: Snapshot, name: str) -> str | None:
-    """Role id for a declared name. Jira role names are unique without regard to case."""
-    role_id = role_named(snapshot.project_roles or {}, name)
-    return str(role_id) if role_id else None
+def _project_role_id(
+    snapshot: Snapshot,
+    name: str,
+    *,
+    desired: DesiredSnapshot | None = None,
+    state: StateFile | None = None,
+) -> str | None:
+    """Role id for a declared alias or name.
+
+    A declared ``Role`` alias follows the tracked id. The current declared
+    name still matches. A role the schema does not declare is looked up by
+    Jira name, case-insensitively.
+    """
+    return resolve_declared_role_id(
+        name,
+        live_roles=snapshot.project_roles or {},
+        state_roles=getattr(state, "project_roles", None) if state is not None else None,
+        declared_roles=desired.project_roles if desired is not None else None,
+    )
 
 
 # ── Project role actors ──────────────────────────────────────────────
@@ -407,7 +426,13 @@ def _diff_project_roles(
             r.warnings.append(f"project {alias!r}: state references id {existing_id!r} but it's not present in Jira")
             continue
         for role in want.roles:
-            live_actors = role_named(actual.roles, role.role_name)
+            live_name = live_role_name(
+                role.role_name,
+                live_roles=snapshot.project_roles or {},
+                state_roles=state.project_roles,
+                declared_roles=desired.project_roles,
+            )
+            live_actors = role_named(actual.roles, live_name)
             actual_actors = {(a.type, a.parameter) for a in (live_actors or ()) if a.parameter}
             if not actual_actors and live_actors is None:
                 r.warnings.append(

@@ -46,6 +46,10 @@ def _notification_is_live(
 
 
 async def _resolve_notification_recipient(dialect: Any, notification_type: str, parameter: str) -> str:
+    if notification_type_key(notification_type) == "projectrole" and parameter:
+        from stint.migrations.op._helpers import resolve_apply_role_id
+
+        return await resolve_apply_role_id(get_context(), parameter)
     return await dialect.resolve_notification_recipient(notification_type, parameter)
 
 

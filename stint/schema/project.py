@@ -22,13 +22,13 @@ def _validate_roles(project_name: str, style: str, roles: Any, lead_role: str | 
     if not isinstance(roles, dict) or not roles:
         raise ConfigurationError(
             f"Project {project_name!r} has an invalid __roles__ {roles!r}; "
-            f"use a non-empty mapping of role name -> list of User/Group actors."
+            f"use a non-empty mapping of role alias or name -> list of User/Group actors."
         )
     for role_name, actors in roles.items():
         if not isinstance(role_name, str) or not role_name.strip():
             raise ConfigurationError(
                 f"Project {project_name!r} has an invalid role name {role_name!r} in __roles__; "
-                f"use the name of an existing Jira project role."
+                f"use a declared Role alias, or the name of an existing Jira project role."
             )
         if not isinstance(actors, (list, tuple)) or not actors:
             raise ConfigurationError(
@@ -230,18 +230,18 @@ class Project(BaseModel, metaclass=ProjectMeta):
       Jira Cloud accountId at apply time via the user-search API. A raw
       accountId (no ``@``) is passed through unchanged. Resolution needs the
       "Browse users and groups" permission.
-    - ``__lead_role__``: optional name of an existing Jira project role
-      (e.g. ``"Browse"``) the lead is added to at apply time. ``POST
+    - ``__lead_role__``: optional Role alias (or a brownfield Jira role
+      name, e.g. ``"Browse"``) the lead is added to at apply time. ``POST
       /project`` does not grant the lead any role, and tenants whose
       permission scheme grants ``BROWSE_PROJECTS`` only through project
       roles leave the lead unable to see the project they own (adding the
       lead to a role is what Jira's own UI flow does). CMP only.
-    - ``__roles__``: optional mapping of project role name -> list of
-      ``User``/``Group`` actors. stint reflects each declared role's live
-      actors and diffs membership into add/remove actor ops; roles that
-      are not declared are left unmanaged. Declaring the lead's role here
-      (with the lead as a ``User`` actor) is the general form of
-      ``__lead_role__``. CMP only.
+    - ``__roles__``: optional mapping of Role alias (or a brownfield Jira
+      role name) -> list of ``User``/``Group`` actors. stint reflects each
+      declared role's live actors and diffs membership into add/remove
+      actor ops; roles that are not declared are left unmanaged. Declaring
+      the lead's role here (with the lead as a ``User`` actor) is the
+      general form of ``__lead_role__``. CMP only.
     - ``__permission_scheme__``: optional PermissionScheme declaration to
       create/keep in sync and associate with this project at apply time.
       CMP only.
