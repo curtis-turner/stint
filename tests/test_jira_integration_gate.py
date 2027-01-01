@@ -3,9 +3,13 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
+import respx
 
-from stint.exceptions import PartialCommitError, PermissionError
+from stint import PATAuth, create_engine
+from stint.engine import Engine
+from stint.exceptions import PartialCommitError, PermissionError, TransportError
 from tests.integration.create_fields import default_create_value
 from tests.integration.credentials import (
     credentials_configured,
@@ -14,11 +18,15 @@ from tests.integration.credentials import (
 )
 from tests.integration.orm import is_delete_permission_failure
 from tests.integration.throwaway import (
+    delete_named,
     new_throwaway,
     project_key_for,
     write_cmp_schema,
     write_tmp_schema,
 )
+
+BASE = "https://jira.example.com"
+CLOUD_ROOT = f"{BASE}/rest/api/3"
 
 
 def test_credentials_are_absent_when_required_variables_are_unset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -127,3 +135,81 @@ def test_throwaway_schema_files_use_unique_names(tmp_path: Path) -> None:
     tmp_auto = tmp_schema.read_text()
     assert "FieldChanged" in tmp_auto
     assert "tmp_typed" in tmp_auto
+
+
+def _cloud_engine() -> Engine:
+    return create_engine(f"jira_cloud+{BASE}", auth=PATAuth("tok"))
+
+
+def _field_search(fields: list[dict[str, str]]) -> dict[str, object]:
+    return {"values": fields, "isLast": True, "startAt": 0, "maxResults": 50}
+
+
+@respx.mock
+async def test_delete_named_removes_every_throwaway_when_names_collide() -> None:
+    engine = _cloud_engine()
+    deleted: list[str] = []
+    respx.get(f"{CLOUD_ROOT}/field/search").mock(
+        return_value=httpx.Response(
+            200,
+            json=_field_search(
+                [
+                    {"id": "customfield_1", "name": "stint it note abc"},
+                    {"id": "customfield_2", "name": "stint it note abc"},
+                    {"id": "customfield_3", "name": "other"},
+                ]
+            ),
+        )
+    )
+
+    def _record(request: httpx.Request) -> httpx.Response:
+        deleted.append(request.url.path.rsplit("/", 1)[-1])
+        return httpx.Response(204)
+
+    respx.delete(url__regex=rf"^{CLOUD_ROOT}/field/customfield_\d+$").mock(side_effect=_record)
+    try:
+        await delete_named(engine, "custom_field", "stint it note abc", engine.dialect.delete_custom_field)
+    finally:
+        await engine.close()
+    assert deleted == ["customfield_1", "customfield_2"]
+
+
+@respx.mock
+async def test_delete_named_raises_when_lookup_fails() -> None:
+    engine = _cloud_engine()
+    respx.get(f"{CLOUD_ROOT}/field/search").mock(return_value=httpx.Response(500, json={"errorMessages": ["boom"]}))
+    delete = respx.delete(url__regex=rf"^{CLOUD_ROOT}/field/customfield_\d+$").mock(return_value=httpx.Response(204))
+    try:
+        with pytest.raises(TransportError):
+            await delete_named(engine, "custom_field", "stint it note abc", engine.dialect.delete_custom_field)
+    finally:
+        await engine.close()
+    assert delete.call_count == 0
+
+
+@respx.mock
+async def test_delete_named_removes_the_one_live_match() -> None:
+    engine = _cloud_engine()
+    deleted: list[str] = []
+    respx.get(f"{CLOUD_ROOT}/field/search").mock(
+        return_value=httpx.Response(
+            200,
+            json=_field_search(
+                [
+                    {"id": "customfield_9", "name": "stint it note abc"},
+                    {"id": "customfield_3", "name": "other"},
+                ]
+            ),
+        )
+    )
+
+    def _record(request: httpx.Request) -> httpx.Response:
+        deleted.append(request.url.path.rsplit("/", 1)[-1])
+        return httpx.Response(204)
+
+    respx.delete(url__regex=rf"^{CLOUD_ROOT}/field/customfield_\d+$").mock(side_effect=_record)
+    try:
+        await delete_named(engine, "custom_field", "stint it note abc", engine.dialect.delete_custom_field)
+    finally:
+        await engine.close()
+    assert deleted == ["customfield_9"]
